@@ -1,0 +1,429 @@
+//! Datenmodell – Feldnamen und Reihenfolge entsprechen der C#-Version (XmlSerializer).
+
+use std::collections::BTreeSet;
+
+pub const RDP: &str = "RDP";
+pub const SSH: &str = "SSH";
+/// Verbindung nutzt die Standard-Zugangsdaten
+pub const CRED_DEFAULT: &str = "";
+/// Verbindung ohne Zugangsdaten (Client fragt nach)
+pub const CRED_NONE: &str = "-";
+
+pub const CLEANUP_ON_EXIT: &str = "onexit";
+pub const CLEANUP_AFTER_60: &str = "after60";
+pub const CLEANUP_KEEP: &str = "keep";
+pub const LAUNCH_DEFAULT_RDP: &str = "default";
+pub const LAUNCH_FILE: &str = "file";
+
+/// Zeitstempel für „nie“ im .NET-Format
+pub const NEVER: &str = "0001-01-01T00:00:00";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setting {
+    pub key: String,
+    pub value: String,
+}
+
+pub fn get_setting<'a>(list: &'a [Setting], key: &str) -> Option<&'a str> {
+    list.iter().find(|s| s.key == key).map(|s| s.value.as_str())
+}
+
+pub fn set_setting(list: &mut Vec<Setting>, key: &str, value: Option<&str>) {
+    list.retain(|s| s.key != key);
+    if let Some(v) = value {
+        list.push(Setting { key: key.to_string(), value: v.to_string() });
+    }
+}
+
+/// Schutz vor Options-Injektion (z. B. Host „-oProxyCommand=…“ bei ssh): nur Zeichen, die in Hostnamen/IPs vorkommen
+pub fn host_problem(host: &str) -> Option<String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Some("Bitte einen Host angeben.".into());
+    }
+    if host.starts_with('-') || host.starts_with('/') {
+        return Some("Der Host darf nicht mit „-“ oder „/“ beginnen.".into());
+    }
+    host.chars()
+        .find(|ch| !(ch.is_alphanumeric() || ".-_:[]%".contains(*ch)))
+        .map(|ch| format!("Der Host enthält ein unzulässiges Zeichen („{ch}“)."))
+}
+
+/// Jump-Host(s) für ssh -J: [benutzer@]host[:port], mehrere durch Komma getrennt
+pub fn jump_problem(jump: &str) -> Option<String> {
+    for part in jump.split(',') {
+        let p = part.trim();
+        if p.is_empty() || p.starts_with('-') {
+            return Some(format!("Jump-Host ungültig („{part}“)."));
+        }
+        if let Some(ch) = p.chars().find(|ch| !(ch.is_alphanumeric() || ".-_:[]%@".contains(*ch))) {
+            return Some(format!("Der Jump-Host enthält ein unzulässiges Zeichen („{ch}“)."));
+        }
+    }
+    None
+}
+
+/// Zeitstempel (UTC) für Modified/Löschmarken – Format siehe docs/SYNC.md §1.1
+pub fn now_utc() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+/// Zeitstempel als Mikrosekunden seit 1970 (UTC); fehlend/„nie“ = i64::MIN
+pub fn ts(s: &str) -> i64 {
+    let s = s.trim();
+    if s.is_empty() || s.starts_with("0001-01-01") {
+        return i64::MIN;
+    }
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return t.timestamp_micros();
+    }
+    // .NET ohne Zeitzone (DateTimeKind.Unspecified) als UTC behandeln
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").map(|t| t.and_utc().timestamp_micros()).unwrap_or(i64::MIN)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tombstone {
+    pub id: String,
+    pub when: String,
+}
+
+/// Ordnerpfad normalisieren: Ebenen an „/“ trennen, trimmen, leere entfernen, mit „ / “ verbinden
+pub fn normalize_folder(p: &str) -> String {
+    p.split('/').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / ")
+}
+
+/// Liegt eine Verbindung mit Ordner `group` im Ordner `folder` (einschließlich Unterordner)?
+pub fn in_folder(group: &str, folder: &str) -> bool {
+    folder.is_empty() || group == folder || group.starts_with(&format!("{folder} / "))
+}
+
+pub fn new_id() -> String {
+    let mut b = [0u8; 16];
+    rand::fill(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Credential {
+    pub id: String,
+    pub name: String,
+    pub user_name: String,
+    pub domain: String,
+    pub password: String,
+    pub private_key: String,
+    pub public_key: String,
+    pub key_passphrase: String,
+    pub key_file: String,
+    pub notes: String,
+    pub modified: String,
+}
+
+impl Credential {
+    pub fn new() -> Self {
+        Credential { id: new_id(), modified: now_utc(), ..Default::default() }
+    }
+
+    /// Inhaltlich gleich (ohne Modified)?
+    pub fn same_content(&self, o: &Credential) -> bool {
+        self.id == o.id
+            && self.name == o.name
+            && self.user_name == o.user_name
+            && self.domain == o.domain
+            && self.password == o.password
+            && self.private_key == o.private_key
+            && self.public_key == o.public_key
+            && self.key_passphrase == o.key_passphrase
+            && self.key_file == o.key_file
+            && self.notes == o.notes
+    }
+
+    pub fn has_key(&self) -> bool {
+        !self.private_key.is_empty() || !self.key_file.is_empty()
+    }
+
+    /// DOMÄNE\Benutzer für RDP
+    pub fn rdp_user(&self) -> String {
+        if self.user_name.is_empty() {
+            return String::new();
+        }
+        if self.domain.is_empty() || self.user_name.contains('\\') || self.user_name.contains('@') {
+            return self.user_name.clone();
+        }
+        format!("{}\\{}", self.domain, self.user_name)
+    }
+
+    pub fn display_name(&self) -> String {
+        let user = self.rdp_user();
+        let mut n = if self.name.is_empty() { user.clone() } else { self.name.clone() };
+        if !self.name.is_empty() && !user.is_empty() && self.name != user {
+            n = format!("{n}  ({user})");
+        }
+        if n.is_empty() { "(ohne Namen)".into() } else { n }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub group: String,
+    pub host: String,
+    pub port: u16,
+    pub credential_id: String,
+    pub notes: String,
+    pub options: Vec<Setting>,
+    pub last_used: String,
+    pub modified: String,
+}
+
+impl Connection {
+    pub fn new(kind: &str) -> Self {
+        Connection {
+            id: new_id(),
+            name: String::new(),
+            kind: kind.to_string(),
+            group: String::new(),
+            host: String::new(),
+            port: 0,
+            credential_id: CRED_DEFAULT.into(),
+            notes: String::new(),
+            options: Vec::new(),
+            last_used: NEVER.into(),
+            modified: now_utc(),
+        }
+    }
+
+    pub fn is_rdp(&self) -> bool {
+        self.kind == RDP
+    }
+
+    pub fn default_port(&self) -> u16 {
+        if self.is_rdp() { 3389 } else { 22 }
+    }
+
+    pub fn host_display(&self) -> String {
+        if self.port > 0 { format!("{}:{}", self.host, self.port) } else { self.host.clone() }
+    }
+
+    pub fn last_used_display(&self) -> String {
+        if self.last_used.starts_with("0001") || self.last_used.is_empty() {
+            return String::new();
+        }
+        match chrono::DateTime::parse_from_rfc3339(&self.last_used) {
+            Ok(t) => t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string(),
+            Err(_) => self.last_used.chars().take(16).collect::<String>().replace('T', " "),
+        }
+    }
+
+    pub fn touch(&mut self) {
+        // .NET schreibt 7 Nachkommastellen; chrono kann 6 – beides liest XmlSerializer
+        self.last_used = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f%:z").to_string();
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VaultData {
+    pub version: i32,
+    pub credentials: Vec<Credential>,
+    pub connections: Vec<Connection>,
+    pub rdp_defaults: Vec<Setting>,
+    pub ssh_defaults: Vec<Setting>,
+    pub default_rdp_credential_id: String,
+    pub default_ssh_credential_id: String,
+    pub credential_cleanup: String,
+    pub rdp_launch_mode: String,
+    pub folders: Vec<String>,
+    pub deleted: Vec<Tombstone>,
+    pub settings_modified: String,
+}
+
+impl Default for VaultData {
+    fn default() -> Self {
+        VaultData {
+            version: 1,
+            credentials: Vec::new(),
+            connections: Vec::new(),
+            rdp_defaults: Vec::new(),
+            ssh_defaults: Vec::new(),
+            default_rdp_credential_id: String::new(),
+            default_ssh_credential_id: String::new(),
+            credential_cleanup: CLEANUP_ON_EXIT.into(),
+            rdp_launch_mode: LAUNCH_DEFAULT_RDP.into(),
+            folders: Vec::new(),
+            deleted: Vec::new(),
+            settings_modified: String::new(),
+        }
+    }
+}
+
+impl VaultData {
+    pub fn find_credential(&self, id: &str) -> Option<&Credential> {
+        if id.is_empty() || id == CRED_NONE {
+            return None;
+        }
+        self.credentials.iter().find(|c| c.id == id)
+    }
+
+    /// Löst „Standard“ zur tatsächlichen Anmeldung auf
+    pub fn resolve_credential(&self, c: &Connection) -> Option<&Credential> {
+        if c.credential_id == CRED_NONE {
+            return None;
+        }
+        if c.credential_id == CRED_DEFAULT {
+            let id = if c.is_rdp() { &self.default_rdp_credential_id } else { &self.default_ssh_credential_id };
+            return self.find_credential(id);
+        }
+        self.find_credential(&c.credential_id)
+    }
+
+    pub fn defaults_for(&self, kind: &str) -> &Vec<Setting> {
+        if kind == RDP { &self.rdp_defaults } else { &self.ssh_defaults }
+    }
+
+    pub fn defaults_for_mut(&mut self, kind: &str) -> &mut Vec<Setting> {
+        if kind == RDP { &mut self.rdp_defaults } else { &mut self.ssh_defaults }
+    }
+
+    pub fn groups(&self) -> Vec<String> {
+        let set: BTreeSet<String> = self.connections.iter().map(|c| c.group.clone()).filter(|g| !g.is_empty()).collect();
+        set.into_iter().collect()
+    }
+
+    pub fn usage_count(&self, cred_id: &str) -> usize {
+        let mut n = self.connections.iter().filter(|c| c.credential_id == cred_id).count();
+        if self.default_rdp_credential_id == cred_id {
+            n += self.connections.iter().filter(|c| c.is_rdp() && c.credential_id == CRED_DEFAULT).count();
+        }
+        if self.default_ssh_credential_id == cred_id {
+            n += self.connections.iter().filter(|c| !c.is_rdp() && c.credential_id == CRED_DEFAULT).count();
+        }
+        n
+    }
+
+    /// Löschmarke setzen bzw. aktualisieren (für den Abgleich mit anderen Rechnern)
+    pub fn tombstone(&mut self, id: &str) {
+        let when = now_utc();
+        match self.deleted.iter_mut().find(|t| t.id == id) {
+            Some(t) => t.when = when,
+            None => self.deleted.push(Tombstone { id: id.to_string(), when }),
+        }
+    }
+
+    pub fn delete_connections(&mut self, ids: &[String]) {
+        self.connections.retain(|c| !ids.contains(&c.id));
+        for id in ids {
+            self.tombstone(id);
+        }
+    }
+
+    /// Alle Ordner (ausdrücklich angelegte + aus Verbindungen, inkl. Elternordner), sortiert
+    pub fn all_folders(&self) -> Vec<String> {
+        let mut set: BTreeSet<String> = BTreeSet::new();
+        for p in self.folders.iter().map(|f| normalize_folder(f)).chain(self.connections.iter().map(|c| normalize_folder(&c.group))) {
+            let parts: Vec<&str> = p.split(" / ").filter(|s| !s.is_empty()).collect();
+            for i in 1..=parts.len() {
+                set.insert(parts[..i].join(" / "));
+            }
+        }
+        let mut v: Vec<String> = set.into_iter().collect();
+        v.sort_by_key(|a| a.to_lowercase());
+        v
+    }
+
+    pub fn add_folder(&mut self, path: &str) {
+        let p = normalize_folder(path);
+        if !p.is_empty() && !self.folders.contains(&p) {
+            self.folders.push(p.clone());
+            self.deleted.retain(|t| t.id != format!("folder:{p}"));
+            self.tombstone(&format!("folder+:{p}"));
+        }
+    }
+
+    /// Ordner umbenennen/verschieben (inkl. Unterordner und Verbindungen)
+    pub fn rename_folder(&mut self, old: &str, new: &str) {
+        let (old, new) = (normalize_folder(old), normalize_folder(new));
+        if old.is_empty() || old == new {
+            return;
+        }
+        let map = |p: &str| -> Option<String> {
+            if p == old {
+                Some(new.clone())
+            } else {
+                p.strip_prefix(&format!("{old} / ")).map(|rest| normalize_folder(&format!("{new} / {rest}")))
+            }
+        };
+        let affected: Vec<String> = self.all_folders().into_iter().filter(|f| in_folder(f, &old)).collect();
+        for f in &mut self.folders {
+            if let Some(n) = map(f) {
+                *f = n;
+            }
+        }
+        let now = now_utc();
+        for c in &mut self.connections {
+            if let Some(n) = map(&c.group) {
+                c.group = n;
+                c.modified = now.clone();
+            }
+        }
+        for f in affected {
+            self.tombstone(&format!("folder:{f}"));
+            if let Some(n) = map(&f) {
+                self.deleted.retain(|t| t.id != format!("folder:{n}"));
+                self.tombstone(&format!("folder+:{n}"));
+                if !self.folders.contains(&n) {
+                    self.folders.push(n);
+                }
+            }
+        }
+        self.folders.sort();
+        self.folders.dedup();
+    }
+
+    /// Leeren Ordner löschen; Fehlertext, wenn noch Verbindungen darin liegen
+    pub fn delete_folder(&mut self, path: &str) -> Result<(), String> {
+        let p = normalize_folder(path);
+        let n = self.connections.iter().filter(|c| in_folder(&normalize_folder(&c.group), &p)).count();
+        if n > 0 {
+            return Err(format!("Der Ordner enthält noch {n} Verbindung(en). Bitte zuerst verschieben oder löschen."));
+        }
+        let affected: Vec<String> = self.all_folders().into_iter().filter(|f| in_folder(f, &p)).collect();
+        self.folders.retain(|f| !in_folder(&normalize_folder(f), &p));
+        for f in affected {
+            self.tombstone(&format!("folder:{f}"));
+        }
+        Ok(())
+    }
+
+    /// Nach dem Löschen von Zugangsdaten: verwaiste Verweise auf „Standard“ zurücksetzen
+    pub fn fix_credential_refs(&mut self) {
+        let ids: BTreeSet<String> = self.credentials.iter().map(|c| c.id.clone()).collect();
+        for c in &mut self.connections {
+            if c.credential_id != CRED_DEFAULT && c.credential_id != CRED_NONE && !ids.contains(&c.credential_id) {
+                c.credential_id = CRED_DEFAULT.into();
+            }
+        }
+        if !ids.contains(&self.default_rdp_credential_id) {
+            self.default_rdp_credential_id.clear();
+        }
+        if !ids.contains(&self.default_ssh_credential_id) {
+            self.default_ssh_credential_id.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert!(host_problem("srv1.firma.local").is_none());
+        assert!(host_problem("fe80::1%12").is_none() && host_problem("[::1]").is_none());
+        assert!(host_problem("-oProxyCommand=calc").is_some());
+        assert!(host_problem("srv1 -oProxyCommand=calc").is_some());
+        assert!(host_problem("a\"b").is_some() && host_problem("a;b").is_some() && host_problem("").is_some());
+        assert!(jump_problem("admin@bastion.firma.de:2222,jump2").is_none());
+        assert!(jump_problem("-oProxyCommand=calc").is_some() && jump_problem("a@b,-oX=y").is_some() && jump_problem("a b").is_some());
+    }
+}

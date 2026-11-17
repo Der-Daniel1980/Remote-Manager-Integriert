@@ -1,0 +1,224 @@
+//! Zusammenführen zweier Tresorstände (lokal + Nextcloud) – Regeln siehe docs/SYNC.md §3.
+
+use crate::model::*;
+use std::collections::{HashMap, HashSet};
+
+/// Neueste Löschmarke je Id aus beiden Seiten
+fn merged_tombstones(a: &[Tombstone], b: &[Tombstone]) -> Vec<Tombstone> {
+    let mut map: HashMap<String, Tombstone> = HashMap::new();
+    for t in a.iter().chain(b.iter()) {
+        match map.get(&t.id) {
+            Some(cur) if ts(&cur.when) >= ts(&t.when) => {}
+            _ => {
+                map.insert(t.id.clone(), t.clone());
+            }
+        }
+    }
+    let mut v: Vec<Tombstone> = map.into_values().collect();
+    v.sort_by(|x, y| x.id.cmp(&y.id));
+    v
+}
+
+fn deleted_after(tombs: &[Tombstone], id: &str, modified: &str) -> bool {
+    tombs.iter().any(|t| t.id == id && ts(&t.when) >= ts(modified))
+}
+
+/// Gemeinsame Logik für Verbindungen und Anmeldungen
+fn merge_items<T: Clone>(
+    local: &[T],
+    remote: &[T],
+    tombs: &[Tombstone],
+    id: impl Fn(&T) -> &str,
+    modified: impl Fn(&T) -> &str,
+    combine: impl Fn(&T, &T) -> T,
+) -> Vec<T> {
+    let remote_by_id: HashMap<&str, &T> = remote.iter().map(|r| (id(r), r)).collect();
+    let local_ids: HashSet<&str> = local.iter().map(|l| id(l)).collect();
+    let mut out = Vec::new();
+    for l in local {
+        let item = match remote_by_id.get(id(l)) {
+            Some(r) => combine(l, r),
+            None => l.clone(),
+        };
+        if !deleted_after(tombs, id(&item), modified(&item)) {
+            out.push(item);
+        }
+    }
+    for r in remote {
+        if !local_ids.contains(id(r)) && !deleted_after(tombs, id(r), modified(r)) {
+            out.push(r.clone());
+        }
+    }
+    out
+}
+
+pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
+    let tombs = merged_tombstones(&local.deleted, &remote.deleted);
+    let mut out = local.clone();
+
+    out.connections = merge_items(
+        &local.connections,
+        &remote.connections,
+        &tombs,
+        |c| &c.id,
+        |c| &c.modified,
+        |l, r| {
+            let mut win = if ts(&r.modified) > ts(&l.modified) { r.clone() } else { l.clone() };
+            if ts(&r.last_used) > ts(&win.last_used) {
+                win.last_used = r.last_used.clone();
+            }
+            if ts(&l.last_used) > ts(&win.last_used) {
+                win.last_used = l.last_used.clone();
+            }
+            win
+        },
+    );
+    out.credentials = merge_items(&local.credentials, &remote.credentials, &tombs, |c| &c.id, |c| &c.modified, |l, r| {
+        if ts(&r.modified) > ts(&l.modified) { r.clone() } else { l.clone() }
+    });
+
+    if ts(&remote.settings_modified) > ts(&local.settings_modified) {
+        out.rdp_defaults = remote.rdp_defaults.clone();
+        out.ssh_defaults = remote.ssh_defaults.clone();
+        out.default_rdp_credential_id = remote.default_rdp_credential_id.clone();
+        out.default_ssh_credential_id = remote.default_ssh_credential_id.clone();
+        out.credential_cleanup = remote.credential_cleanup.clone();
+        out.rdp_launch_mode = remote.rdp_launch_mode.clone();
+        out.settings_modified = remote.settings_modified.clone();
+    }
+
+    let mut folders: Vec<String> = Vec::new();
+    for f in local.folders.iter().chain(remote.folders.iter()) {
+        let f = normalize_folder(f);
+        if f.is_empty() || folders.contains(&f) {
+            continue;
+        }
+        // Löschmarke folder:<Pfad> gilt, außer der Ordner wurde danach neu angelegt (folder+:<Pfad> neuer)
+        let when = |id: String| tombs.iter().find(|t| t.id == id).map(|t| ts(&t.when));
+        let deleted = match (when(format!("folder:{f}")), when(format!("folder+:{f}"))) {
+            (Some(d), Some(c)) => c <= d,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if !deleted {
+            folders.push(f);
+        }
+    }
+    out.folders = folders;
+    out.deleted = tombs;
+    out.version = local.version.max(remote.version);
+    out.fix_credential_refs();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> String {
+        format!("2026-11-03T{s}.000000Z")
+    }
+
+    fn conn(id: &str, name: &str, modified: &str) -> Connection {
+        let mut c = Connection::new(RDP);
+        c.id = id.into();
+        c.name = name.into();
+        c.host = "h".into();
+        c.modified = at(modified);
+        c
+    }
+
+    #[test]
+    fn rules() {
+        let mut a = VaultData::default();
+        let mut b = VaultData::default();
+        // neu je Seite
+        a.connections.push(conn("a1", "nur A", "10:00:00"));
+        b.connections.push(conn("b1", "nur B", "10:00:00"));
+        // beidseitig geändert: neuer gewinnt, LastUsed = max
+        let mut x_a = conn("x", "alt", "10:00:00");
+        x_a.last_used = at("12:00:00");
+        let mut x_b = conn("x", "neu", "11:00:00");
+        x_b.last_used = at("09:00:00");
+        a.connections.push(x_a);
+        b.connections.push(x_b);
+        // Löschung (11:00) schlägt ältere Änderung (10:00)
+        a.connections.push(conn("d1", "gelöscht", "10:00:00"));
+        b.deleted.push(Tombstone { id: "d1".into(), when: at("11:00:00") });
+        // neuere Änderung (12:00) schlägt ältere Löschung (11:00)
+        b.connections.push(conn("d2", "wieder da", "12:00:00"));
+        a.deleted.push(Tombstone { id: "d2".into(), when: at("11:00:00") });
+        // Einstellungen nach SettingsModified
+        a.settings_modified = at("08:00:00");
+        a.credential_cleanup = CLEANUP_ON_EXIT.into();
+        b.settings_modified = at("09:00:00");
+        b.credential_cleanup = CLEANUP_KEEP.into();
+        // Ordner: Vereinigung minus Löschmarken
+        a.folders = vec!["Firma / DC".into(), "Alt".into()];
+        b.folders = vec!["Firma / Fileserver".into()];
+        b.deleted.push(Tombstone { id: "folder:Alt".into(), when: at("11:00:00") });
+        // Verweis auf Anmeldung, die auf der anderen Seite gelöscht wurde
+        let mut cred = Credential::new();
+        cred.id = "c1".into();
+        cred.modified = at("08:00:00");
+        a.credentials.push(cred);
+        a.connections[0].credential_id = "c1".into();
+        b.deleted.push(Tombstone { id: "c1".into(), when: at("09:00:00") });
+
+        let m = merge(&a, &b);
+        let name = |id: &str| m.connections.iter().find(|c| c.id == id).map(|c| c.name.clone());
+        assert_eq!(name("a1").as_deref(), Some("nur A"));
+        assert_eq!(name("b1").as_deref(), Some("nur B"));
+        assert_eq!(name("x").as_deref(), Some("neu"));
+        assert_eq!(m.connections.iter().find(|c| c.id == "x").unwrap().last_used, at("12:00:00"));
+        assert!(name("d1").is_none(), "Löschung gewinnt");
+        assert_eq!(name("d2").as_deref(), Some("wieder da"), "neuere Änderung gewinnt");
+        assert_eq!(m.credential_cleanup, CLEANUP_KEEP);
+        assert_eq!(m.folders, vec!["Firma / DC".to_string(), "Firma / Fileserver".to_string()]);
+        assert!(m.credentials.is_empty());
+        assert_eq!(m.connections.iter().find(|c| c.id == "a1").unwrap().credential_id, CRED_DEFAULT, "Verweis repariert");
+        // Reihenfolge: lokal zuerst, dann neue von entfernt
+        assert_eq!(m.connections.first().unwrap().id, "a1");
+        assert_eq!(m.connections.last().unwrap().id, "d2");
+    }
+
+    #[test]
+    fn folders() {
+        let mut d = VaultData::default();
+        let mut c = Connection::new(RDP);
+        c.group = "Firma Muster / Domaincontroller".into();
+        d.connections.push(c);
+        d.add_folder("Firma Muster/  Fileserver ");
+        assert_eq!(d.all_folders(), vec!["Firma Muster", "Firma Muster / Domaincontroller", "Firma Muster / Fileserver"]);
+        d.rename_folder("Firma Muster", "Kunden / Muster");
+        assert_eq!(d.connections[0].group, "Kunden / Muster / Domaincontroller");
+        assert!(d.all_folders().contains(&"Kunden / Muster / Fileserver".to_string()));
+        assert!(d.deleted.iter().any(|t| t.id == "folder:Firma Muster"));
+        assert!(d.delete_folder("Kunden / Muster").is_err(), "nicht leer");
+        assert!(d.delete_folder("Kunden / Muster / Fileserver").is_ok());
+        assert!(!d.all_folders().contains(&"Kunden / Muster / Fileserver".to_string()));
+    }
+
+    #[test]
+    fn folder_recreated_after_delete() {
+        // A löscht den leeren Ordner, B hat ihn noch → nach dem Abgleich weg
+        let mut a = VaultData::default();
+        a.add_folder("Leer");
+        let mut b = a.clone();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.delete_folder("Leer").unwrap();
+        let m = merge(&b, &a);
+        assert!(!m.folders.contains(&"Leer".to_string()), "Löschung setzt sich durch");
+        // danach auf B wieder angelegt → bleibt, obwohl A die alte Löschmarke noch hat
+        b = m;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        b.add_folder("Leer");
+        assert!(merge(&a, &b).folders.contains(&"Leer".to_string()));
+        assert!(merge(&b, &a).folders.contains(&"Leer".to_string()));
+        // und erneut gelöscht → wieder weg
+        let mut c = merge(&a, &b);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        c.delete_folder("Leer").unwrap();
+        assert!(!merge(&b, &c).folders.contains(&"Leer".to_string()));
+    }
+}

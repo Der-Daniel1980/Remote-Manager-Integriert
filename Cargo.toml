@@ -1,0 +1,58 @@
+[package]
+name = "remote-manager"
+version = "1.0.0"
+edition = "2024"
+description = "RDP- und SSH-Verbindungsmanager mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
+
+[lib]
+name = "rmcore"
+path = "src/lib.rs"
+
+[[bin]]
+name = "remote-manager"
+path = "src/main.rs"
+
+[[bin]]
+name = "remote-manager-ssh"
+path = "src/bin/remote-manager-ssh.rs"
+
+[dependencies]
+aes = "0.9.4"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+base64 = "0.23.1"
+cbc = { version = "0.2.1", features = ["alloc", "block-padding"] }
+chrono = "0.4.45"
+dirs = "7.0.0"
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "wayland", "x11"] }
+egui_extras = { version = "0.37.0", default-features = false }
+# nur um die Symbolschriften (▶ ☁ 📁 🔒 …) einzuschalten – seit egui 0.37 nicht mehr in „default_fonts“
+egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+hmac = "0.13.0"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+quick-xml = "0.42.0"
+rand = "0.10.3"
+rfd = "0.17.2"
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+zeroize = "1.9.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 4
