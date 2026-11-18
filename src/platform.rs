@@ -97,6 +97,68 @@ mod win {
         dpapi(data, &format!("RemoteManager|{purpose}"), false)
     }
 
+    // ---------- Proxy wie in den Windows-Internetoptionen ----------
+
+    /// Proxy-Einstellung des angemeldeten Benutzers (Internetoptionen) und – bei PAC-Datei bzw. automatischer Suche – der
+    /// daraus für `url` ermittelte Proxy. Ergebnis im WinHTTP-Format („host:port“, mehrere mit „;“, ggf. „https=…“) samt
+    /// Ausnahmeliste; None = direkt bzw. nichts eingestellt. curl selbst kennt nur Umgebungsvariablen – ohne das hier
+    /// liefe es in Firmennetzen mit PAC-Datei direkt ins Leere (Zeitüberschreitung).
+    pub fn system_proxy(url: &str) -> Option<(String, String)> {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::Networking::WinHttp::*;
+        fn take(p: windows_sys::core::PWSTR) -> String {
+            if p.is_null() {
+                return String::new();
+            }
+            let mut n = 0;
+            // SAFETY: von WinHTTP geliefert, nullterminiert; danach mit GlobalFree freigegeben
+            let s = unsafe {
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+            };
+            unsafe { GlobalFree(p as _) };
+            s
+        }
+        let mut ie = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
+        // SAFETY: Struktur ist für den Aufruf vorbereitet; die Zeichenketten gibt take() frei
+        if unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut ie) } == 0 {
+            return None;
+        }
+        let (auto_detect, pac, manual, bypass) = (ie.fAutoDetect != 0, take(ie.lpszAutoConfigUrl), take(ie.lpszProxy), take(ie.lpszProxyBypass));
+        if auto_detect || !pac.is_empty() {
+            let agent = wide("RemoteManager");
+            // SAFETY: einfache WinHTTP-Sitzung nur zum Auswerten der PAC-Datei, unten wieder geschlossen
+            let session = unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, null(), null(), 0) };
+            if !session.is_null() {
+                // höchstens wenige Sekunden auf die PAC-Datei warten (außerhalb des Firmennetzes ist sie nicht erreichbar)
+                unsafe { WinHttpSetTimeouts(session, 3000, 3000, 3000, 3000) };
+                let url_w = wide(url);
+                let pac_w = wide(&pac);
+                let mut opts = WINHTTP_AUTOPROXY_OPTIONS {
+                    dwFlags: if pac.is_empty() { WINHTTP_AUTOPROXY_AUTO_DETECT } else { WINHTTP_AUTOPROXY_CONFIG_URL },
+                    dwAutoDetectFlags: if pac.is_empty() { WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A } else { 0 },
+                    lpszAutoConfigUrl: if pac.is_empty() { null() } else { pac_w.as_ptr() },
+                    lpvReserved: null_mut(),
+                    dwReserved: 0,
+                    fAutoLogonIfChallenged: 1,
+                };
+                let mut info = WINHTTP_PROXY_INFO::default();
+                // SAFETY: alle Zeiger leben bis nach dem Aufruf; Ergebnis-Zeichenketten gibt take() frei
+                let ok = unsafe { WinHttpGetProxyForUrl(session, url_w.as_ptr(), &mut opts, &mut info) } != 0;
+                unsafe { WinHttpCloseHandle(session) };
+                if ok {
+                    let (proxy, bypass) = (take(info.lpszProxy), take(info.lpszProxyBypass));
+                    return (info.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY && !proxy.is_empty()).then_some((proxy, bypass));
+                }
+            }
+            // PAC nicht erreichbar/auswertbar: wie Windows auf einen fest eingetragenen Proxy zurückfallen
+        }
+        (!manual.is_empty()).then_some((manual, bypass))
+    }
+
+
     pub fn store_auto_unlock(vault: &Path, key: &[u8; 32]) -> Result<(), String> {
         let (_, full) = crate::vault::path_id(vault);
         let enc = protect(key, &format!("AutoUnlock|{full}"))?;

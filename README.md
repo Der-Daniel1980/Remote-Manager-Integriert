@@ -38,6 +38,9 @@ Sicherheit:
   in der Nextcloud unter „Sicherheit → Geräte & Sitzungen“ jederzeit widerrufen.
 - Nur `https://`; Zertifikate werden gegen den Zertifikatsspeicher des Systems geprüft (auch Firmen-Proxys). Die Verbindung
   läuft über das System-`curl`, Zugangsdaten gehen über stdin, nie über die Kommandozeile.
+- Proxy: unter Windows wie in den Internetoptionen (PAC-Datei, automatische Suche oder fester Proxy samt Ausnahmen; Anmeldung
+  am Proxy mit dem Windows-Konto), unter Linux `HTTPS_PROXY`/`NO_PROXY`. Eine gesetzte `HTTPS_PROXY` hat immer Vorrang.
+  Prüfen im Firmennetz: `RM_PROXY_LIVE=https://<nextcloud> cargo test --test proxy_live -- --nocapture`.
 - Verknüpfte Schlüsseldateien lassen sich mit „In den Tresor übernehmen“ (Zugangsdaten) bzw. beim Verbinden in den Tresor holen –
   dann sind sie auf allen Rechnern verfügbar.
 

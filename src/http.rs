@@ -1,5 +1,7 @@
-//! HTTP über das Programm `curl` (in Windows 10/11 und jedem Linux vorhanden; nutzt Zertifikatsspeicher und Proxy des
-//! Systems). Adresse, Kopfzeilen und Zugangsdaten gehen über stdin an curl, nie über die Kommandozeile.
+//! HTTP über das Programm `curl` (in Windows 10/11 und jedem Linux vorhanden; nutzt den Zertifikatsspeicher des Systems).
+//! Proxy: gesetzte Umgebungsvariablen (`HTTPS_PROXY` …) wie bei curl üblich; sonst unter Windows der Proxy aus den
+//! Internetoptionen (PAC-Datei, automatische Suche oder fester Eintrag) – den kennt curl nicht von selbst.
+//! Adresse, Kopfzeilen und Zugangsdaten gehen über stdin an curl, nie über die Kommandozeile.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -97,7 +99,12 @@ fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
     cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nnoproxy = \"127.0.0.1,localhost\"\nuser-agent = \"RemoteManager\"\n";
     if cfg!(windows) {
         cfg += "ssl-revoke-best-effort\n";
-        if std::env::var_os("HTTPS_PROXY").or_else(|| std::env::var_os("https_proxy")).is_some() {
+        let env_proxy = std::env::var_os("HTTPS_PROXY").or_else(|| std::env::var_os("https_proxy")).is_some();
+        let system = if env_proxy || is_local_http(r.url) { None } else { system_proxy_for(r.url) };
+        if let Some(p) = &system {
+            cfg += &format!("proxy = {}\n", q(p)?);
+        }
+        if env_proxy || system.is_some() {
             // Anmeldung am Firmen-Proxy mit dem Windows-Konto (Negotiate/NTLM), nur falls der Proxy danach fragt
             cfg += "proxy-anyauth\nproxy-user = \":\"\n";
         }
@@ -153,6 +160,79 @@ fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
     Ok(Resp { status, headers, body })
 }
 
+/// Host einer Adresse (ohne Benutzer, Port, Klammern)
+#[cfg_attr(not(windows), allow(dead_code))]
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if let Some(v6) = authority.strip_prefix('[') { v6.split(']').next().unwrap_or("") } else { authority.split(':').next().unwrap_or("") };
+    host.to_lowercase()
+}
+
+/// Steht der Host auf der Ausnahmeliste der Internetoptionen? „<local>“ = Namen ohne Punkt, sonst Muster mit „*“,
+/// getrennt durch „;“, Leerzeichen oder Zeilenumbruch
+pub fn proxy_bypassed(host: &str, list: &str) -> bool {
+    fn wild(pat: &str, s: &str) -> bool {
+        match pat.split_once('*') {
+            None => pat == s,
+            Some((head, tail)) => s.starts_with(head) && (0..=s.len() - head.len()).any(|i| s.is_char_boundary(head.len() + i) && wild(tail, &s[head.len() + i..])),
+        }
+    }
+    let host = host.to_lowercase();
+    list.split([';', ' ', '\t', '\r', '\n']).map(str::trim).filter(|p| !p.is_empty()).any(|p| {
+        let p = p.to_lowercase();
+        if p == "<local>" {
+            !host.contains('.') && !host.contains(':')
+        } else {
+            let p = p.split_once("://").map(|(_, r)| r).unwrap_or(&p);
+            wild(p, &host)
+        }
+    })
+}
+
+/// Erster passender Proxy aus einer WinHTTP-Liste („host:port;…“ oder „http=…;https=…“) als Adresse für curl
+pub fn pick_proxy(list: &str, https: bool) -> Option<String> {
+    let entries: Vec<&str> = list.split([';', ' ']).map(str::trim).filter(|e| !e.is_empty()).collect();
+    let wanted = if https { "https=" } else { "http=" };
+    let chosen = entries
+        .iter()
+        .find_map(|e| e.strip_prefix(wanted))
+        .or_else(|| entries.iter().find(|e| !e.contains('=')).copied())
+        .or_else(|| entries.iter().find_map(|e| e.strip_prefix("http=")))?;
+    let chosen = chosen.trim_start_matches("http://").trim_end_matches('/');
+    (!chosen.is_empty() && !chosen.eq_ignore_ascii_case("direct")).then(|| format!("http://{chosen}"))
+}
+
+/// Proxy für eine Adresse nach den Windows-Einstellungen (je Host 5 Minuten gemerkt – die PAC-Auswertung kostet Zeit)
+#[cfg(windows)]
+pub fn system_proxy_for(url: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<HashMap<String, (Instant, Option<String>)>>> = Mutex::new(None);
+    let host = host_of(url);
+    if host.is_empty() {
+        return None;
+    }
+    if let Some((at, p)) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(&host).cloned())) {
+        if at.elapsed() < Duration::from_secs(300) {
+            return p;
+        }
+    }
+    let found = crate::platform::system_proxy(url).and_then(|(list, bypass)| if proxy_bypassed(&host, &bypass) { None } else { pick_proxy(&list, url.starts_with("https:")) });
+    if let Ok(mut c) = CACHE.lock() {
+        c.get_or_insert_with(HashMap::new).insert(host, (Instant::now(), found.clone()));
+    }
+    found
+}
+
+/// Unter Linux gelten die Proxy-Umgebungsvariablen (curl liest sie selbst)
+#[cfg(not(windows))]
+pub fn system_proxy_for(_url: &str) -> Option<String> {
+    None
+}
+
 /// Unverschlüsseltes http ist nur zum eigenen Rechner erlaubt (Tests): Host genau „127.0.0.1“ oder „localhost“.
 /// Ein bloßer Vergleich des Anfangs ließe auch „http://localhost.fremd.example“ oder „http://localhost:1@fremd.example“ durch.
 pub fn is_local_http(url: &str) -> bool {
@@ -184,6 +264,18 @@ mod tests {
         assert_eq!(enc("Mein Tresor.rmv"), "Mein%20Tresor.rmv");
         assert_eq!(form(&[("a", "1 2"), ("b", "x&y=z")]), "a=1%202&b=x%26y%3Dz");
         assert!(is_local_http("http://127.0.0.1:18555/x") && is_local_http("http://localhost") && is_local_http("http://localhost:8080?a=1"));
+        // Proxy aus den Windows-Einstellungen
+        assert_eq!(pick_proxy("proxy.firma.example:9090", true).as_deref(), Some("http://proxy.firma.example:9090"));
+        assert_eq!(pick_proxy("http=p1:80;https=p2:8443", true).as_deref(), Some("http://p2:8443"));
+        assert_eq!(pick_proxy("http=p1:80;https=p2:8443", false).as_deref(), Some("http://p1:80"));
+        assert_eq!(pick_proxy("ftp=f:21;http=p1:80", true).as_deref(), Some("http://p1:80"));
+        assert_eq!(pick_proxy("p1:80; p2:80", true).as_deref(), Some("http://p1:80"));
+        assert_eq!(pick_proxy("", true), None);
+        assert_eq!(host_of("https://user:pw@NC.Example.de:443/remote.php?x"), "nc.example.de");
+        assert_eq!(host_of("https://[fe80::1]:8443/"), "fe80::1");
+        assert!(proxy_bypassed("intranet", "<local>") && !proxy_bypassed("nc.example.de", "<local>"));
+        assert!(proxy_bypassed("srv.firma.example", "*.firma.example;<local>") && proxy_bypassed("10.1.2.3", "10.*") && !proxy_bypassed("nc.example.de", "*.firma.example;10.*"));
+        assert!(proxy_bypassed("graph.microsoft.com", "https://graph.microsoft.com") && proxy_bypassed("a.b", "*"));
         for bad in ["http://localhost.fremd.example", "http://127.0.0.1.fremd.example/", "http://localhost:1@fremd.example/", "http://localhost@fremd.example", "https://localhost", "http://fremd.example"] {
             assert!(!is_local_http(bad), "{bad}");
         }
