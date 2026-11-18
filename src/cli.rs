@@ -5,6 +5,7 @@
 
 use crate::model::*;
 use crate::paths;
+use crate::pm::{self, Provider};
 use crate::vault::{auto_unlock_enabled, Vault, VaultError};
 use base64::Engine;
 use sha2::Digest;
@@ -18,8 +19,9 @@ pub const PASSWORD_ENV: &str = "RM_MASTER_PASSWORD";
 const USAGE: &str = "Aufruf: remote-manager-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
 add connection --type ssh|rdp --name <n> --host <h> [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
 set connection <name|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-default | --credential-none] [--notes <t>] | \
-delete connection <name|id> | add credential --label <l> --user <u> [--domain <d>] [--key-file <pfad>] [--password-stdin] | \
-delete credential <bezeichnung|id> [--force] | backup | export";
+delete connection <name|id> | add credential --label <l> [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id>] | \
+set credential <bezeichnung|id> [--label <l>] [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id> | --local] | \
+delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | backup | export";
 
 // ---------- Ausgabe ----------
 
@@ -136,6 +138,13 @@ enum CredChoice {
     Fixed(String),
 }
 
+/// Woher das Kennwort kommt (docs/PASSWORTMANAGER.md §6)
+enum SourceChoice {
+    /// im Tresor; `true` = Kennwort von stdin, sonst leer
+    Local(bool),
+    External(Provider, String),
+}
+
 enum Command {
     Status,
     ListConnections { folder: Option<String> },
@@ -144,7 +153,9 @@ enum Command {
     AddConnection { kind: &'static str, name: String, host: String, port: u16, folder: String, credential: CredChoice, notes: String },
     SetConnection { target: String, name: Option<String>, host: Option<String>, port: Option<u16>, folder: Option<String>, credential: Option<CredChoice>, notes: Option<String> },
     DeleteConnection { target: String },
-    AddCredential { label: String, user: String, domain: String, key_file: String, password_stdin: bool },
+    AddCredential { label: String, user: String, domain: String, key_file: String, source: SourceChoice },
+    SetCredential { target: String, label: Option<String>, user: Option<String>, domain: Option<String>, key_file: Option<String>, source: Option<SourceChoice> },
+    ListPm(Provider),
     DeleteCredential { target: String, force: bool },
     Backup,
 }
@@ -243,6 +254,36 @@ fn credential_choice(p: &mut Parsed, with_default: bool) -> Result<Option<CredCh
     })
 }
 
+/// Höchstens eine der Angaben zur Quelle des Kennworts; `with_local`: „--local“ erlaubt (nur bei `set`)
+fn source_choice(p: &mut Parsed, with_local: bool) -> Result<Option<SourceChoice>, Fail> {
+    let stdin = p.flag("--password-stdin");
+    let bw = p.take("--bitwarden");
+    let pb = p.take("--passbolt");
+    let local = with_local && p.flag("--local");
+    if [stdin, bw.is_some(), pb.is_some(), local].iter().filter(|x| **x).count() > 1 {
+        return Err(Fail::usage(if with_local {
+            "Bitte nur eine der Optionen „--password-stdin“, „--bitwarden“, „--passbolt“ und „--local“ angeben."
+        } else {
+            "Bitte nur eine der Optionen „--password-stdin“, „--bitwarden“ und „--passbolt“ angeben."
+        }));
+    }
+    let external = |provider: Provider, id: String| -> Result<SourceChoice, Fail> {
+        // die Kennung selbst wird nicht wiederholt (AUTOMATION.md §2.4)
+        if valid_source_id(&id) {
+            Ok(SourceChoice::External(provider, id))
+        } else {
+            Err(Fail::usage("Die Kennung des Eintrags ist ungültig (erlaubt sind Buchstaben, Ziffern und „-“, nicht am Anfang; höchstens 64 Zeichen)."))
+        }
+    };
+    Ok(match (bw, pb) {
+        (Some(id), _) => Some(external(Provider::Bitwarden, id)?),
+        (_, Some(id)) => Some(external(Provider::Passbolt, id)?),
+        _ if stdin => Some(SourceChoice::Local(true)),
+        _ if local => Some(SourceChoice::Local(false)),
+        _ => None,
+    })
+}
+
 /// Aufruf zerlegen: (Tresorpfad aus `--vault`, Befehl). Alle Fehler im Aufruf fallen hier auf, bevor der Tresor angefasst wird.
 fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
     let mut rest = args;
@@ -278,6 +319,14 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
         ("list", Some("folders")) => {
             parse_args(tail, &[], 0)?;
             Command::ListFolders
+        }
+        ("list", Some("bitwarden")) => {
+            parse_args(tail, &[], 0)?;
+            Command::ListPm(Provider::Bitwarden)
+        }
+        ("list", Some("passbolt")) => {
+            parse_args(tail, &[], 0)?;
+            Command::ListPm(Provider::Passbolt)
         }
         ("add", Some("connection")) => {
             let allowed = [("--type", true), ("--name", true), ("--host", true), ("--port", true), ("--folder", true), ("--credential", true), ("--credential-none", false), ("--notes", true)];
@@ -326,23 +375,44 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
         }
         ("delete", Some("connection")) => Command::DeleteConnection { target: parse_args(tail, &[], 1)?.target("Verbindung")? },
         ("add", Some("credential")) => {
-            let allowed = [("--label", true), ("--user", true), ("--domain", true), ("--key-file", true), ("--password-stdin", false)];
+            let allowed = [("--label", true), ("--user", true), ("--domain", true), ("--key-file", true), ("--password-stdin", false), ("--bitwarden", true), ("--passbolt", true)];
             let mut p = parse_args(tail, &allowed, 0)?;
-            Command::AddCredential {
-                label: not_blank(p.required("--label")?, "Die Bezeichnung")?,
-                user: p.required("--user")?,
-                domain: p.take("--domain").unwrap_or_default(),
-                key_file: p.take("--key-file").unwrap_or_default(),
-                password_stdin: p.flag("--password-stdin"),
+            let label = not_blank(p.required("--label")?, "Die Bezeichnung")?;
+            let source = source_choice(&mut p, false)?.unwrap_or(SourceChoice::Local(false));
+            // aus einem Passwortmanager darf der Benutzer fehlen – er kommt beim Verbinden aus dem Eintrag
+            let user = if matches!(source, SourceChoice::External(..)) { p.take("--user").unwrap_or_default() } else { p.required("--user")? };
+            Command::AddCredential { label, user, domain: p.take("--domain").unwrap_or_default(), key_file: p.take("--key-file").unwrap_or_default(), source }
+        }
+        ("set", Some("credential")) => {
+            let allowed = [
+                ("--label", true),
+                ("--user", true),
+                ("--domain", true),
+                ("--key-file", true),
+                ("--password-stdin", false),
+                ("--bitwarden", true),
+                ("--passbolt", true),
+                ("--local", false),
+            ];
+            let mut p = parse_args(tail, &allowed, 1)?;
+            if p.options.is_empty() {
+                return Err(Fail::usage("Bitte mindestens ein Feld angeben, das geändert werden soll (z. B. --user)."));
+            }
+            Command::SetCredential {
+                target: p.target("Zugangsdaten")?,
+                label: p.take("--label").map(|l| not_blank(l, "Die Bezeichnung")).transpose()?,
+                user: p.take("--user"),
+                domain: p.take("--domain"),
+                key_file: p.take("--key-file"),
+                source: source_choice(&mut p, true)?,
             }
         }
         ("delete", Some("credential")) => {
             let mut p = parse_args(tail, &[("--force", false)], 1)?;
             Command::DeleteCredential { target: p.target("Zugangsdaten")?, force: p.flag("--force") }
         }
-        ("list", _) => return Err(Fail::usage("Nach „list“ gehört connections, credentials oder folders.")),
-        ("add" | "delete", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört connection oder credential."))),
-        ("set", _) => return Err(Fail::usage("Nach „set“ gehört connection.")),
+        ("list", _) => return Err(Fail::usage("Nach „list“ gehört connections, credentials, folders, bitwarden oder passbolt.")),
+        ("add" | "delete" | "set", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört connection oder credential."))),
         _ => return Err(Fail::usage(format!("Unbekannter Befehl. {USAGE}"))),
     };
     Ok((vault, command))
@@ -407,6 +477,8 @@ fn credential_json(d: &VaultData, c: &Credential) -> J {
         ("hasKey", J::Bool(c.has_key())),
         ("keyFile", J::str(&c.key_file)),
         ("keyFingerprint", J::Str(key_fingerprint(&c.public_key))),
+        ("source", J::str(if c.source.is_empty() { "local" } else { &c.source })),
+        ("sourceId", if c.source_id.is_empty() { J::Null } else { J::str(&c.source_id) }),
         ("assigned", J::count(assigned(d, &c.id))),
         ("defaultFor", J::Arr(default_for.iter().filter(|(id, _)| **id == c.id).map(|(_, kind)| J::str(kind)).collect())),
     ])
@@ -585,14 +657,55 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
             d.delete_connections(std::slice::from_ref(&id));
             Ok(vec![("deleted", J::Obj(vec![("id", J::Str(id)), ("name", J::Str(name))]))])
         }),
-        Command::AddCredential { label, user, domain, key_file, password_stdin } => {
+        Command::AddCredential { label, user, domain, key_file, source } => {
             // vor der Schreibsperre lesen – die Eingabe kann auf sich warten lassen
-            let password = if password_stdin { read_line(stdin)? } else { String::new() };
+            let password = if matches!(source, SourceChoice::Local(true)) { read_line(stdin)? } else { String::new() };
             change(&mut vault, |d| {
-                d.credentials.push(Credential { name: label, user_name: user, domain, key_file, password, ..Credential::new() });
+                let mut c = Credential { name: label, user_name: user, domain, key_file, password, ..Credential::new() };
+                if let SourceChoice::External(provider, id) = source {
+                    c.source = provider.source().to_string();
+                    c.source_id = id;
+                }
+                d.credentials.push(c);
                 Ok(vec![("credential", credential_json(d, &d.credentials[d.credentials.len() - 1]))])
             })
         }
+        Command::SetCredential { target, label, user, domain, key_file, source } => {
+            let password = if matches!(source, Some(SourceChoice::Local(true))) { read_line(stdin)? } else { String::new() };
+            change(&mut vault, |d| {
+                let i = pick_credential(d, &target)?;
+                let c = &mut d.credentials[i];
+                if let Some(label) = label {
+                    c.name = label;
+                }
+                if let Some(user) = user {
+                    c.user_name = user;
+                }
+                if let Some(domain) = domain {
+                    c.domain = domain;
+                }
+                if let Some(key_file) = key_file {
+                    c.key_file = key_file;
+                }
+                match source {
+                    // Umstellen auf einen Passwortmanager löscht ein gespeichertes Kennwort (PASSWORTMANAGER.md §1)
+                    Some(SourceChoice::External(provider, id)) => {
+                        c.source = provider.source().to_string();
+                        c.source_id = id;
+                        c.password.clear();
+                    }
+                    Some(SourceChoice::Local(_)) => {
+                        c.source.clear();
+                        c.source_id.clear();
+                        c.password = password;
+                    }
+                    None => {}
+                }
+                c.modified = now_after(&c.modified);
+                Ok(vec![("credential", credential_json(d, &d.credentials[i]))])
+            })
+        }
+        Command::ListPm(provider) => list_pm(&path, provider),
         Command::DeleteCredential { target, force } => change(&mut vault, |d| {
             let c = &d.credentials[pick_credential(d, &target)?];
             let (id, label, used) = (c.id.clone(), c.name.clone(), assigned(d, &c.id));
@@ -611,6 +724,42 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
             Ok(vec![("backup", J::path(&vault.manual_backup(&lock)?))])
         }
     }
+}
+
+/// Einträge eines Passwortmanagers (nie mit Kennwort) – PASSWORTMANAGER.md §6. Reihenfolge der Prüfungen: Programm
+/// (error), Passwort bzw. Passphrase (locked, wenn keins), Entsperren und Liste (Anmeldefehler → locked, sonst error).
+fn list_pm(vault: &Path, provider: Provider) -> Result<Fields, Fail> {
+    let fail = |e: pm::PmError| Fail::new(if e.needs_input() { "locked" } else { "error" }, e.message(provider));
+    let cfg = pm::Config::load(vault, provider);
+    let tool = pm::Tool::find(provider, &cfg).map_err(fail)?;
+    let (var, code_var) = match provider {
+        Provider::Bitwarden => ("RM_BITWARDEN_PASSWORD", None),
+        Provider::Passbolt => ("RM_PASSBOLT_PASSPHRASE", Some("RM_PASSBOLT_TOTP")),
+    };
+    let secret = match pm::remembered(vault, provider) {
+        Some(s) => s,
+        None => match std::env::var(var).ok().filter(|s| !s.is_empty()) {
+            Some(s) => zeroize::Zeroizing::new(s),
+            None => {
+                return Err(Fail::new(
+                    "locked",
+                    format!("{}: kein gemerktes {} auf diesem Rechner und {var} ist nicht gesetzt.", provider.label(), provider.secret_name()),
+                ));
+            }
+        },
+    };
+    let code = zeroize::Zeroizing::new(code_var.and_then(|v| std::env::var(v).ok()).unwrap_or_default());
+    let access = pm::open(provider, vault, &cfg, tool, &secret, &code).map_err(fail)?;
+    let listed = pm::list(&access);
+    if provider == Provider::Bitwarden {
+        pm::bw_lock(&access.tool, &access.secret);
+    }
+    let entries = listed.map_err(fail)?;
+    let list = entries
+        .iter()
+        .map(|e| J::Obj(vec![("id", J::str(&e.id)), ("name", J::str(&e.name)), ("user", J::str(&e.user)), ("uri", J::str(&e.uri)), ("type", J::str(if e.ssh_key { "ssh-key" } else { "login" }))]))
+        .collect();
+    Ok(vec![("entries", J::Arr(list))])
 }
 
 /// Einen Aufruf ausführen. `args` ohne den Programmnamen; `stdin` wird nur für `--password-stdin` gelesen.
@@ -676,6 +825,21 @@ mod tests {
             &["delete", "credential"],
             &["delete", "credential", "a", "--yes"],
             &["backup", "now"],
+            // Passwortmanager (PASSWORTMANAGER.md §6)
+            &["add", "credential", "--label", "l", "--bitwarden", "a b"],
+            &["add", "credential", "--label", "l", "--bitwarden", "--help"],
+            &["add", "credential", "--label", "l", "--passbolt", ""],
+            &["add", "credential", "--label", "l", "--bitwarden", "x", "--passbolt", "y"],
+            &["add", "credential", "--label", "l", "--user", "u", "--password-stdin", "--passbolt", "y"],
+            &["add", "credential", "--label", "l", "--user", "u", "--local"],
+            &["set", "credential"],
+            &["set", "credential", "a"],
+            &["set", "credential", "a", "--label", " "],
+            &["set", "credential", "a", "--local", "--bitwarden", "x"],
+            &["set", "credential", "a", "--local", "--password-stdin"],
+            &["set", "credential", "a", "--passbolt", &"a".repeat(65)],
+            &["list", "bitwarden", "--search", "x"],
+            &["list", "passbolt", "extra"],
         ];
         for case in cases {
             let (code, out) = run(&args(case), &mut std::io::empty());

@@ -60,8 +60,9 @@ Bezeichnung der aktuell als Standard hinterlegten Anmeldung (oder `null`).
 Zugangsdaten:
 ```json
 {"id":"…","label":"…","user":"…","domain":"…","hasPassword":true,"hasKey":false,"keyFile":"…",
- "keyFingerprint":"SHA256:…|\"\"","assigned":2,"defaultFor":["rdp","ssh"]}
+ "keyFingerprint":"SHA256:…|\"\"","source":"local|bitwarden|passbolt","sourceId":"…|null","assigned":2,"defaultFor":["rdp","ssh"]}
 ```
+`source`/`sourceId`: Kennwort aus einem Passwortmanager ([PASSWORTMANAGER.md](PASSWORTMANAGER.md)).
 `assigned` = fest zugeordnete Verbindungen. `keyFingerprint` = SHA-256 des öffentlichen Schlüssels (Base64 ohne
 Auffüllung, mit Vorsatz `SHA256:`), leer wenn keiner im Tresor liegt.
 
@@ -75,7 +76,8 @@ Auffüllung, mit Vorsatz `SHA256:`), leer wenn keiner im Tresor liegt.
 | `add connection --type ssh\|rdp --name <n> --host <h> [--port <p>] [--folder "<A / B>"] [--credential "<bezeichnung\|id>" \| --credential-none] [--notes <t>]` | ohne `--credential`: Standard-Anmeldung | `connection`, `backup` |
 | `set connection <name\|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential "<bezeichnung\|id>" \| --credential-default \| --credential-none] [--notes <t>]` | nur angegebene Felder; `--port 0` = Standardport | `connection`, `backup` |
 | `delete connection <name\|id>` | mit Löschmarke | `deleted: {"id","name"}`, `backup` |
-| `add credential --label <l> --user <u> [--domain <d>] [--key-file <pfad>] [--password-stdin]` | Kennwort nur über stdin (eine Zeile); `--key-file` wird nur verknüpft | `credential`, `backup` |
+| `add credential --label <l> --user <u> [--domain <d>] [--key-file <pfad>] [--password-stdin \| --bitwarden <id> \| --passbolt <id>]` | Kennwort nur über stdin (eine Zeile); `--key-file` wird nur verknüpft; mit `--bitwarden`/`--passbolt` ist `--user` freiwillig | `credential`, `backup` |
+| `add credential … --bitwarden <id>` bzw. `--passbolt <id>`, `set credential <bezeichnung\|id> …`, `list bitwarden`, `list passbolt` | Passwortmanager, siehe [PASSWORTMANAGER.md](PASSWORTMANAGER.md) §6 | `credential`, `backup` bzw. `entries` |
 | `delete credential <bezeichnung\|id> [--force]` | ohne `--force` Fehler `in_use`, wenn `assigned > 0`; mit `--force` nutzen diese Verbindungen danach den Standard | `deleted: {"id","label","assigned"}`, `backup` |
 | `backup` (auch `export`) | Kopie `Sicherungen\<tresorname>-<JJJJMMTT-HHMMSS>.rmv` | `backup` |
 

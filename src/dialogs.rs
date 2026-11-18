@@ -1,11 +1,13 @@
 //! Dialoge (modal): Verbindung, Zugangsdaten, Standard-Einstellungen, mRemoteNG-Import, Nextcloud/OneDrive verbinden,
-//! Passwort ändern, Rückfragen.
+//! Passwort ändern, Rückfragen. Die Dialoge der Passwortmanager stehen in pmui.rs.
 
+use crate::pmui::{PmNext, PmPicker, PmSettings, PmUnlock};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
 use rmcore::onedrive;
 use rmcore::options;
+use rmcore::pm::{self, Provider};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +62,14 @@ pub enum Outcome {
     OdDownload { cfg: onedrive::Config, access: Option<String>, refresh_token: Option<String> },
     SyncPassword(Cloud, String),
     InputDone { kind: InputKind, value: String },
+    /// Einstellungen der Passwortmanager speichern, danach `PmNext`
+    PmSave(Box<PmSettings>, PmNext),
+    /// Entsperren-Dialog: Eingaben liegen im Dialog selbst (oberster Dialog)
+    PmUnlockSubmit,
+    /// Zugangsdaten: „Eintrag wählen …“ für die Zugangsdaten mit dieser Id
+    PmPick(Provider, String),
+    PmPicked(Provider, String, pm::Entry),
+    PmRefresh(Provider, String),
 }
 
 #[derive(Clone)]
@@ -84,6 +94,9 @@ pub enum Dialog {
     OdConnect(Box<OdConnect>),
     SyncPassword { cloud: Cloud, pw: String, error: String },
     Input { title: String, label: String, value: String, kind: InputKind, error: String },
+    PmSettings(Box<PmSettings>),
+    PmUnlock(Box<PmUnlock>),
+    PmPicker(Box<PmPicker>),
 }
 
 impl Dialog {
@@ -93,12 +106,14 @@ impl Dialog {
             Dialog::NcConnect(d) => d.error = text,
             Dialog::OdConnect(d) => d.error = text,
             Dialog::ChangePassword { error, .. } | Dialog::SyncPassword { error, .. } | Dialog::Input { error, .. } => *error = text,
+            Dialog::PmSettings(d) => d.error = text,
+            Dialog::PmUnlock(d) => d.error = text,
             _ => {}
         }
     }
 }
 
-fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let (dark, shadow) = {
         let style = ctx.style_of(ctx.theme());
         (style.visuals.dark_mode, style.visuals.window_shadow)
@@ -137,15 +152,18 @@ fn dialog_aid(id: &str) -> &'static str {
         "syncpw" => "dlgSyncPassword",
         "input" => "dlgInput",
         "chpw" => "dlgChangePassword",
+        "pm" => "dlgPasswordManagers",
+        "pmunlock" => "dlgPmUnlock",
+        "pmpick" => "dlgPmPicker",
         _ => "dlgOther",
     }
 }
 
-fn escape_pressed(ctx: &egui::Context) -> bool {
+pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-fn error_line(ui: &mut egui::Ui, error: &str) {
+pub(crate) fn error_line(ui: &mut egui::Ui, error: &str) {
     if !error.is_empty() {
         ui.add_space(2.0);
         ui.colored_label(err_color(ui), error);
@@ -153,7 +171,7 @@ fn error_line(ui: &mut egui::Ui, error: &str) {
 }
 
 /// Eingabefeld, das den Fokus bekommt, solange nichts anderes ihn hat
-fn focused_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+pub(crate) fn focused_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
     let r = ui.add(edit);
     if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
         r.request_focus();
@@ -214,6 +232,9 @@ impl Dialog {
             Dialog::Import(e) => e.show(ctx),
             Dialog::NcConnect(e) => e.show(ctx, data),
             Dialog::OdConnect(e) => e.show(ctx, data, vault_path),
+            Dialog::PmSettings(e) => e.show(ctx),
+            Dialog::PmUnlock(e) => e.show(ctx),
+            Dialog::PmPicker(e) => e.show(ctx),
             Dialog::SyncPassword { cloud, pw, error } => modal(ctx, "syncpw", 460.0, &format!("{} – anderes Master-Passwort", cloud.label()), |ui| {
                 ui.label(format!(
                     "Die Datei {} ist mit einem anderen Master-Passwort verschlüsselt (wurde es auf einem anderen Rechner geändert?).\n\nBitte dieses Passwort eingeben – es gilt danach auch hier.",
@@ -298,6 +319,18 @@ pub struct ConnEditor {
     error: String,
 }
 
+/// Anzeige in Auswahllisten: Name, dazu SSH-Schlüssel bzw. Passwortmanager
+pub fn cred_label(c: &Credential) -> String {
+    let mut s = c.display_name();
+    if c.is_external() {
+        s += &format!("  · {}", c.source_label());
+    }
+    if c.has_key() {
+        s += "  · mit SSH-Schlüssel";
+    }
+    s
+}
+
 pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, value: &mut String, with_default: bool) {
     let def = data.find_credential(if kind == RDP { &data.default_rdp_credential_id } else { &data.default_ssh_credential_id });
     let def_text = format!("Standard ({})", def.map(|c| c.display_name()).unwrap_or_else(|| "keine festgelegt".into()));
@@ -309,7 +342,7 @@ pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, val
         if v == CRED_NONE || v.is_empty() {
             return none_text.clone();
         }
-        data.find_credential(v).map(|c| c.display_name() + if c.has_key() { "  · mit SSH-Schlüssel" } else { "" }).unwrap_or_else(|| none_text.clone())
+        data.find_credential(v).map(cred_label).unwrap_or_else(|| none_text.clone())
     };
     let combo = egui::ComboBox::from_id_salt(id).width(380.0).selected_text(label(value)).show_ui(ui, |ui| {
         if with_default {
@@ -562,6 +595,9 @@ impl CredEditor {
                                 let c = &self.creds[i];
                                 let name = if c.name.is_empty() { "(ohne Namen)".to_string() } else { c.name.clone() };
                                 let mut sub = if c.user_name.is_empty() { "kein Benutzer".to_string() } else { c.rdp_user() };
+                                if c.is_external() {
+                                    sub = format!("{} · {sub}", c.source_label());
+                                }
                                 if c.has_key() {
                                     sub += "  · Schlüssel";
                                 }
@@ -593,7 +629,11 @@ impl CredEditor {
                 });
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    egui::ScrollArea::vertical().id_salt("cred-edit").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| self.editor(ui, data));
+                    egui::ScrollArea::vertical().id_salt("cred-edit").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                        if let Some(o) = self.editor(ui, data) {
+                            out = o;
+                        }
+                    });
                 });
             });
             if self.confirm_delete {
@@ -625,18 +665,49 @@ impl CredEditor {
                     out = Outcome::Close;
                 }
                 if primary_button(ui, "Übernehmen").aid("btnCredApply").clicked() {
-                    out = Outcome::ApplyCredentials { creds: self.creds.clone(), original: self.original.clone(), selected: self.sel.map(|i| self.creds[i].id.clone()) };
+                    // PASSWORTMANAGER.md §5.2: mit Quelle, aber ohne gewählten Eintrag wird nichts übernommen
+                    if let Some(i) = self.creds.iter().position(|c| c.is_external() && !valid_source_id(&c.source_id)) {
+                        self.sel = Some(i);
+                        self.msg = format!("Zugangsdaten „{}“: bitte einen Eintrag aus {} wählen.", self.creds[i].display_name(), self.creds[i].source_label());
+                    } else {
+                        for c in self.creds.iter_mut().filter(|c| c.is_external()) {
+                            c.password.clear();
+                        }
+                        out = Outcome::ApplyCredentials { creds: self.creds.clone(), original: self.original.clone(), selected: self.sel.map(|i| self.creds[i].id.clone()) };
+                    }
                 }
             });
             out
         })
     }
 
-    fn editor(&mut self, ui: &mut egui::Ui, data: &VaultData) {
-        let Some(i) = self.sel else {
-            hint(ui, "Noch keine Zugangsdaten – mit „+ Neu“ anlegen.");
+    /// Verweis auf einen Eintrag im Passwortmanager setzen (PASSWORTMANAGER.md §5.2) – bei den Zugangsdaten, für die
+    /// „Eintrag wählen“ gedrückt wurde (die Auswahl links kann sich inzwischen geändert haben)
+    pub fn link(&mut self, cred_id: &str, p: Provider, e: &pm::Entry) {
+        let Some(i) = self.creds.iter().position(|c| c.id == cred_id) else {
+            self.msg = "Die Zugangsdaten gibt es nicht mehr – nichts verknüpft.".into();
             return;
         };
+        self.sel = Some(i);
+        let c = &mut self.creds[i];
+        c.source = p.source().to_string();
+        c.source_id = e.id.clone();
+        if !e.user.is_empty() {
+            c.user_name = e.user.clone();
+        }
+        if c.name.trim().is_empty() || c.name == "Neue Anmeldung" {
+            c.name = e.name.clone();
+        }
+        c.password.clear();
+        self.msg = format!("Verknüpft mit „{}“ aus {}.", e.name, p.label());
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui, data: &VaultData) -> Option<Outcome> {
+        let Some(i) = self.sel else {
+            hint(ui, "Noch keine Zugangsdaten – mit „+ Neu“ anlegen.");
+            return None;
+        };
+        let mut picked: Option<Outcome> = None;
         let mut action: Option<&str> = None;
         let field = (ui.available_width() - 170.0).clamp(160.0, 420.0);
         {
@@ -652,15 +723,58 @@ impl CredEditor {
                 ui.label("Domäne (nur RDP)");
                 ui.add(egui::TextEdit::singleline(&mut c.domain).desired_width(field)).aid("txtCredDomain");
                 ui.end_row();
-                ui.label("Kennwort");
+                ui.label("Quelle");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut c.password).password(!self.show_pw).desired_width(field - 96.0)).aid("txtCredPassword");
-                    ui.checkbox(&mut self.show_pw, "anzeigen").aid("chkCredShowPassword");
+                    let before = c.source.clone();
+                    for (value, label, aid) in [(SOURCE_LOCAL, "  Im Tresor  ", "optCredLocal"), (SOURCE_BITWARDEN, "  Bitwarden  ", "optCredBitwarden"), (SOURCE_PASSBOLT, "  Passbolt  ", "optCredPassbolt")] {
+                        let r = ui.selectable_value(&mut c.source, value.to_string(), label).aid(aid);
+                        set_item(&r, c.source == value);
+                    }
+                    if c.source != before {
+                        // anderer Passwortmanager: der alte Verweis passt nicht mehr
+                        c.source_id.clear();
+                    }
                 });
                 ui.end_row();
-                ui.label("");
-                hint(ui, "Leer lassen, wenn bei jeder Verbindung nachgefragt werden soll.");
-                ui.end_row();
+                if c.is_external() {
+                    let p = Provider::from_source(&c.source);
+                    ui.label("Eintrag");
+                    ui.horizontal_wrapped(|ui| {
+                        let text = if c.source_id.is_empty() {
+                            "noch keiner gewählt".to_string()
+                        } else {
+                            let short: String = c.source_id.chars().take(8).collect();
+                            let user = if c.user_name.is_empty() { String::new() } else { format!(" · {}", c.user_name) };
+                            format!("„{}“{user} · Kennung {short}…", c.name)
+                        };
+                        let color = if c.source_id.is_empty() { err_color(ui) } else { muted(ui) };
+                        ui.colored_label(color, text).aid("lblCredSource");
+                        match p {
+                            Some(p) => {
+                                if ui.button("Eintrag wählen …").aid("btnCredPick").clicked() {
+                                    picked = Some(Outcome::PmPick(p, c.id.clone()));
+                                }
+                            }
+                            None => {
+                                ui.colored_label(err_color(ui), "Unbekannte Quelle (neuere Version?)");
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Kennwort");
+                    hint(ui, &format!("Das Kennwort kommt beim Verbinden aus {}.", c.source_label()));
+                    ui.end_row();
+                } else {
+                    ui.label("Kennwort");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut c.password).password(!self.show_pw).desired_width(field - 96.0)).aid("txtCredPassword");
+                        ui.checkbox(&mut self.show_pw, "anzeigen").aid("chkCredShowPassword");
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    hint(ui, "Leer lassen, wenn bei jeder Verbindung nachgefragt werden soll.");
+                    ui.end_row();
+                }
             });
             header(ui, "SSH-Schlüssel");
             if !c.private_key.is_empty() {
@@ -745,6 +859,7 @@ impl CredEditor {
             }
             _ => {}
         }
+        picked
     }
 
     fn import_key(&mut self, i: usize) {
@@ -1513,7 +1628,36 @@ mod tests {
         let mut od_signed_in = OdConnect::new(false, None);
         od_signed_in.mode = onedrive::Mode::Graph;
         od_signed_in.login = OdLogin::Done { tokens: onedrive::Tokens { access: "a".into(), refresh: "r".into() }, account: "Test Benutzer".into() };
+        // Passwortmanager: nie die echten Einstellungen dieses Rechners lesen
+        let nowhere = std::path::Path::new("C:/gibt/es/nicht/test.rmv");
+        let mut pm_passbolt = crate::pmui::PmSettings::new(nowhere, [false, false]);
+        pm_passbolt.tab = 1;
+        pm_passbolt.pb.mfa = pm::Mfa::Secret;
+        pm_passbolt.pb_status = "Verbindung in Ordnung – 12 Einträge.".into();
+        let pm_unlock = crate::pmui::PmUnlock {
+            provider: Provider::Passbolt,
+            ops: vec![crate::pmui::PmOp::Connect { conn: data.connections[0].clone(), cred: Credential::new() }],
+            need_password: true,
+            need_code: true,
+            password: Default::default(),
+            code: Default::default(),
+            remember: false,
+            error: "Passbolt: Entsperren fehlgeschlagen: logging in: authentication failed, check your private key and password".into(),
+            busy: false,
+            ticket: 1,
+        };
+        let entries: Vec<pm::Entry> = (0..40)
+            .map(|i| pm::Entry { id: format!("{i:08}-0000-4000-8000-000000000000"), name: format!("Server {i}"), user: "admin".into(), uri: "rdp://srv".into(), ssh_key: i % 7 == 0 })
+            .collect();
+        let mut with_pm = data.clone();
+        with_pm.credentials.insert(0, Credential { name: "Privat NAS".into(), user_name: "anna".into(), source: SOURCE_BITWARDEN.into(), source_id: "11111111-2222-4333-8444-555555555555".into(), ..Credential::new() });
+        let pm_cred = CredEditor::new(&with_pm, Some(&with_pm.credentials[0].id.clone()), false);
         let mut cases: Vec<(&str, &str, Dialog, &VaultData)> = vec![
+            ("Passwortmanager Bitwarden", "pm", Dialog::PmSettings(Box::new(crate::pmui::PmSettings::new(nowhere, [true, false]))), &data),
+            ("Passwortmanager Passbolt", "pm", Dialog::PmSettings(Box::new(pm_passbolt)), &data),
+            ("Passwortmanager entsperren", "pmunlock", Dialog::PmUnlock(Box::new(pm_unlock)), &data),
+            ("Eintrag wählen", "pmpick", Dialog::PmPicker(Box::new(crate::pmui::PmPicker::new(Provider::Bitwarden, String::new(), entries))), &data),
+            ("Zugangsdaten aus Bitwarden", "creds", Dialog::Credentials(Box::new(pm_cred)), &with_pm),
             ("Zugangsdaten", "creds", Dialog::Credentials(Box::new(CredEditor::new(&data, None, false))), &data),
             ("Zugangsdaten (leer)", "creds", Dialog::Credentials(Box::new(CredEditor::new(&empty, None, false))), &empty),
             ("Verbindung", "conn", Dialog::Connection(Box::new(ConnEditor::new(Connection::new(RDP), true))), &data),

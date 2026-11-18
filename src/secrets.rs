@@ -7,6 +7,14 @@ use std::path::Path;
 pub enum Kind {
     Nextcloud,
     OneDrive,
+    /// gemerktes Master-Passwort von Bitwarden (docs/PASSWORTMANAGER.md §3)
+    Bitwarden,
+    /// privater OpenPGP-Schlüssel für Passbolt
+    PassboltKey,
+    /// gemerkte Passphrase des Passbolt-Schlüssels
+    Passbolt,
+    /// TOTP-Geheimnis für Passbolt (Mfa=secret)
+    PassboltTotp,
 }
 
 impl Kind {
@@ -15,6 +23,10 @@ impl Kind {
         match self {
             Kind::Nextcloud => "nextcloud",
             Kind::OneDrive => "onedrive",
+            Kind::Bitwarden => "bitwarden",
+            Kind::PassboltKey => "passbolt-key",
+            Kind::Passbolt => "passbolt",
+            Kind::PassboltTotp => "passbolt-totp",
         }
     }
 
@@ -23,6 +35,10 @@ impl Kind {
         match self {
             Kind::Nextcloud => "Nextcloud",
             Kind::OneDrive => "OneDrive",
+            Kind::Bitwarden => "Bitwarden",
+            Kind::PassboltKey => "PassboltKey",
+            Kind::Passbolt => "Passbolt",
+            Kind::PassboltTotp => "PassboltTotp",
         }
     }
 }

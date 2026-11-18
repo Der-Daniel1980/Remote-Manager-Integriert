@@ -2,6 +2,7 @@
 //! Nextcloud und OneDrive im Hintergrund.
 
 use crate::dialogs::*;
+use crate::pmui::*;
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -11,11 +12,13 @@ use rmcore::options::Resolved;
 use rmcore::remote::Remote;
 use rmcore::sync::Outcome as SyncOutcome;
 use rmcore::vault::{Vault, VaultError};
+use rmcore::pm::{self, Mfa, PmError, Provider};
 use rmcore::{nextcloud, onedrive};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(PartialEq)]
 enum LockMode {
@@ -113,6 +116,24 @@ pub struct App {
     min_size_zoom: f32,
     frame_theme_refreshed: bool,
     icon: Option<egui::TextureHandle>,
+    // Passwortmanager (docs/PASSWORTMANAGER.md)
+    /// entsperrte Passwortmanager dieser Sitzung (Bitwarden-Sitzungsschlüssel, Passbolt-Passphrase)
+    pm_access: HashMap<Provider, pm::Access>,
+    pm_tx: Sender<PmMsg>,
+    pm_rx: Receiver<PmMsg>,
+    /// Laufnummer: Sperren zählt sie hoch – Ergebnisse davor gestarteter Aufträge werden verworfen
+    pm_gen: u64,
+    /// Kennung des zuletzt geöffneten Entsperren-Dialogs
+    pm_ticket: u64,
+    /// in den Einstellungen „merken“ angehakt, aber noch nichts gespeichert → im Entsperren-Dialog vorbelegt
+    pm_remember_wish: HashSet<Provider>,
+    /// Stand je Passwortmanager: geänderte Einstellungen zählen ihn hoch – ein davor gestarteter Auftrag legt seinen Zugang
+    /// dann nicht mehr ab
+    pm_epoch: HashMap<Provider, u64>,
+    /// Passwortmanager, für die gerade ein Auftrag entsperrt; weitere Wünsche warten darauf, statt parallel zu entsperren
+    /// (ein zweites `bw unlock` machte die Sitzung des ersten ungültig)
+    pm_unlocking: HashSet<Provider>,
+    pm_waiting: HashMap<Provider, Vec<PmOp>>,
 }
 
 impl App {
@@ -121,6 +142,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let notify: rmcore::launch::Notify = std::sync::Arc::new(move || ctx.request_repaint());
         let (sync_tx, sync_rx) = channel();
+        let (pm_tx, pm_rx) = channel();
         let icon = egui::ColorImage::from_rgba_unmultiplied([96, 96], &crate::icon::rgba(96));
         let mut app = App {
             vault_path: vault_path.clone(),
@@ -155,6 +177,15 @@ impl App {
             min_size_zoom: 1.0,
             frame_theme_refreshed: false,
             icon: Some(cc.egui_ctx.load_texture("app-icon", icon, egui::TextureOptions::LINEAR)),
+            pm_access: HashMap::new(),
+            pm_tx,
+            pm_rx,
+            pm_gen: 0,
+            pm_ticket: 0,
+            pm_remember_wish: HashSet::new(),
+            pm_epoch: HashMap::new(),
+            pm_unlocking: HashSet::new(),
+            pm_waiting: HashMap::new(),
         };
         setup_style(&cc.egui_ctx);
         app.look.apply(&cc.egui_ctx);
@@ -208,6 +239,7 @@ impl App {
             }
             Err(VaultError::KeyChanged) => {
                 // unter dem alten Schlüssel lässt sich nichts mehr speichern – neu entsperren
+                self.pm_forget_all();
                 for c in Cloud::ALL {
                     self.reset_sync(c);
                 }
@@ -869,6 +901,12 @@ impl App {
             }
         }
         ui.separator();
+        if ui.button("Passwortmanager …").aid("btnPasswordManagers").on_hover_text("Bitwarden und Passbolt einrichten").clicked() {
+            let wish = [self.pm_remember_wish.contains(&Provider::Bitwarden), self.pm_remember_wish.contains(&Provider::Passbolt)];
+            self.dialogs.push(Dialog::PmSettings(Box::new(PmSettings::new(&self.vault_path, wish))));
+            ui.close();
+        }
+        ui.separator();
         if ui.button("Aus mRemoteNG importieren …").clicked() {
             self.dialogs.push(Dialog::Import(Box::new(ImportDlg::new())));
             ui.close();
@@ -1343,6 +1381,14 @@ impl App {
                 self.copy_plain(&u);
             }
             "copy-pw" => {
+                let cred = data.resolve_credential(&c).cloned();
+                if let Some(x) = cred.filter(|x| x.is_external()) {
+                    match Provider::from_source(&x.source) {
+                        Some(p) => self.pm_request(p, PmOp::Copy { cred: x }),
+                        None => self.message("Kennwort kopieren", unknown_source(&x)),
+                    }
+                    return;
+                }
                 let pw = data.resolve_credential(&c).map(|x| x.password.clone()).unwrap_or_default();
                 if pw.is_empty() {
                     self.message("Kennwort kopieren", "Für diese Verbindung ist kein Kennwort hinterlegt.");
@@ -1486,10 +1532,11 @@ impl App {
                 Some(o) => Some(o.clone()),
                 None => v.data.resolve_credential(&c).cloned(),
             };
-            let opts = Resolved::new(&v.data, &c);
+            // RDP mit Restricted Admin / Remote Credential Guard übergibt kein Kennwort – dann auch keins holen
+            let logon_normal = !c.is_rdp() || Resolved::new(&v.data, &c).get("logon") == "normal";
             #[cfg(windows)]
             {
-                let passes = c.is_rdp() && opts.get("logon") == "normal" && cred.as_ref().is_some_and(|x| !x.password.is_empty());
+                let passes = c.is_rdp() && logon_normal && cred.as_ref().is_some_and(|x| x.passes_password());
                 let target = format!("TERMSRV/{}", c.host.trim());
                 if passes {
                     if let Some(existing) = rmcore::platform::cred_read(&target, rmcore::platform::TYPE_DOMAIN_PASSWORD) {
@@ -1508,18 +1555,466 @@ impl App {
             }
             decision = None;
             self.pending_connect.remove(0);
-            let v = self.vault.as_mut().unwrap();
-            if let Some(stored) = v.data.connections.iter_mut().find(|x| x.id == id) {
-                stored.touch();
+            // Kennwort aus einem Passwortmanager: erst im Hintergrund holen (ggf. nach dem Entsperren), dann starten
+            if let Some(cr) = cred.as_ref().filter(|x| x.is_external() && logon_normal) {
+                match Provider::from_source(&cr.source) {
+                    Some(p) => self.pm_request(p, PmOp::Connect { conn: c, cred: cr.clone() }),
+                    None => self.message("Start fehlgeschlagen", unknown_source(cr)),
+                }
+                continue;
             }
-            self.status = format!("Starte {} „{}“ …", c.kind, c.name);
-            self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone() });
+            self.start_now(c, cred);
             started = true;
         }
         let _ = decision;
         // „Zuletzt verbunden“ festhalten – auch wenn danach noch eine Rückfrage offen ist
         if started {
             self.save();
+        }
+    }
+
+    /// Verbindung jetzt starten und „Zuletzt verbunden“ setzen (speichern muss der Aufrufer)
+    fn start_now(&mut self, c: Connection, cred: Option<Credential>) {
+        let Some(v) = self.vault.as_mut() else { return };
+        if let Some(stored) = v.data.connections.iter_mut().find(|x| x.id == c.id) {
+            stored.touch();
+        }
+        let opts = Resolved::new(&v.data, &c);
+        self.status = format!("Starte {} „{}“ …", c.kind, c.name);
+        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone() });
+    }
+
+    // ---------------- Passwortmanager (docs/PASSWORTMANAGER.md) ----------------
+
+    /// Etwas aus dem Passwortmanager brauchen: mit vorhandener Sitzung bzw. gemerktem Geheimnis sofort im Hintergrund,
+    /// sonst erst der Entsperren-Dialog
+    fn pm_request(&mut self, p: Provider, op: PmOp) {
+        // es wird gerade entsperrt: mitnehmen, sobald das durch ist
+        if self.pm_unlocking.contains(&p) {
+            self.pm_waiting.entry(p).or_default().push(op);
+            return;
+        }
+        let cfg = pm::Config::load(&self.vault_path, p);
+        let ask_code = p == Provider::Passbolt && cfg.mfa == Mfa::Ask;
+        if !ask_code {
+            if let Some(a) = self.pm_access.get(&p).cloned() {
+                self.pm_spawn(self.pm_job(p, cfg, Some(a), Zeroizing::new(String::new()), false, vec![op], None));
+                return;
+            }
+            if let Some(secret) = pm::remembered(&self.vault_path, p) {
+                self.pm_spawn(self.pm_job(p, cfg, None, secret, true, vec![op], None));
+                return;
+            }
+        }
+        self.pm_open_unlock(p, vec![op], String::new());
+    }
+
+    fn pm_job(&self, p: Provider, cfg: pm::Config, access: Option<pm::Access>, password: Zeroizing<String>, from_remembered: bool, ops: Vec<PmOp>, ticket: Option<u64>) -> PmJob {
+        PmJob {
+            generation: self.pm_gen,
+            ticket,
+            provider: p,
+            vault: self.vault_path.clone(),
+            cfg,
+            access,
+            password,
+            code: Zeroizing::new(String::new()),
+            remember: false,
+            from_remembered,
+            epoch: self.pm_epoch.get(&p).copied().unwrap_or(0),
+            ops,
+        }
+    }
+
+    fn pm_spawn(&mut self, job: PmJob) {
+        if job.access.is_none() {
+            self.pm_unlocking.insert(job.provider);
+        }
+        let (tx, notify) = (self.pm_tx.clone(), self.notify.clone());
+        if job.ticket.is_none() {
+            self.status = format!("Hole Daten aus {} …", job.provider.label());
+        }
+        std::thread::spawn(move || {
+            let done = run_job(job);
+            let _ = tx.send(PmMsg::Done(done));
+            notify();
+        });
+    }
+
+    fn pm_open_unlock(&mut self, p: Provider, ops: Vec<PmOp>, error: String) {
+        // schon ein Dialog für denselben Passwortmanager offen: Auftrag anhängen
+        if let Some(Dialog::PmUnlock(u)) = self.dialogs.last_mut() {
+            if u.provider == p && !u.busy {
+                u.ops.extend(ops);
+                if !error.is_empty() {
+                    u.error = error;
+                }
+                return;
+            }
+        }
+        let cfg = pm::Config::load(&self.vault_path, p);
+        let need_password = !self.pm_access.contains_key(&p) && pm::remembered(&self.vault_path, p).is_none();
+        self.pm_ticket += 1;
+        self.dialogs.push(Dialog::PmUnlock(Box::new(PmUnlock {
+            provider: p,
+            ops,
+            need_password,
+            need_code: p == Provider::Passbolt && cfg.mfa == Mfa::Ask,
+            password: Zeroizing::new(String::new()),
+            code: Zeroizing::new(String::new()),
+            remember: self.pm_remember_wish.contains(&p),
+            error,
+            busy: false,
+            ticket: self.pm_ticket,
+        })));
+    }
+
+    /// „Entsperren“ im Dialog: Auftrag mit den Eingaben starten, der Dialog wartet (busy)
+    fn pm_submit_unlock(&mut self) {
+        let Some(Dialog::PmUnlock(u)) = self.dialogs.last_mut() else { return };
+        let p = u.provider;
+        if u.need_password && u.password.is_empty() {
+            u.error = format!("Bitte {} eingeben.", if p == Provider::Bitwarden { "das Master-Passwort" } else { "die Passphrase" });
+            return;
+        }
+        if u.need_code && u.code.trim().is_empty() {
+            u.error = "Bitte den Bestätigungscode eingeben.".into();
+            return;
+        }
+        u.busy = true;
+        u.error.clear();
+        let (ops, ticket, code, remember, need_password, typed) = (u.ops.clone(), u.ticket, u.code.clone(), u.need_password && u.remember, u.need_password, u.password.clone());
+        let cfg = pm::Config::load(&self.vault_path, p);
+        let (access, password, from_remembered) = if need_password {
+            (None, typed, false)
+        } else if let Some(a) = self.pm_access.get(&p) {
+            (Some(a.clone()), Zeroizing::new(String::new()), false)
+        } else if let Some(r) = pm::remembered(&self.vault_path, p) {
+            (None, r, true)
+        } else {
+            (None, typed, false)
+        };
+        let mut job = self.pm_job(p, cfg, access, password, from_remembered, ops, Some(ticket));
+        job.code = code;
+        job.remember = remember;
+        self.pm_spawn(job);
+    }
+
+    fn pm_settings_dialog(&mut self) -> Option<&mut PmSettings> {
+        self.dialogs.iter_mut().rev().find_map(|d| if let Dialog::PmSettings(s) = d { Some(s.as_mut()) } else { None })
+    }
+
+    fn pm_picker_dialog(&mut self, p: Provider) -> Option<&mut PmPicker> {
+        self.dialogs.iter_mut().rev().find_map(|d| match d {
+            Dialog::PmPicker(x) if x.provider == p => Some(x.as_mut()),
+            _ => None,
+        })
+    }
+
+    /// Wartende Dialoge wieder freigeben (Entsperren abgebrochen)
+    fn pm_unbusy(&mut self) {
+        for d in self.dialogs.iter_mut() {
+            match d {
+                Dialog::PmPicker(x) => x.busy = false,
+                Dialog::PmSettings(x) => x.busy = false,
+                _ => {}
+            }
+        }
+    }
+
+    /// Sitzungen verwerfen (Sperren, geänderte Einstellungen); Bitwarden zusätzlich `bw lock` im Hintergrund
+    fn pm_drop(&mut self, p: Provider) {
+        *self.pm_epoch.entry(p).or_default() += 1;
+        if let Some(a) = self.pm_access.remove(&p) {
+            if p == Provider::Bitwarden {
+                std::thread::spawn(move || pm::bw_lock(&a.tool, &a.secret));
+            }
+        }
+    }
+
+    fn pm_forget_all(&mut self) {
+        self.pm_gen += 1;
+        self.pm_unlocking.clear();
+        self.pm_waiting.clear();
+        for p in Provider::ALL {
+            self.pm_drop(p);
+        }
+    }
+
+    /// Eine verworfene, von einem Auftrag neu geöffnete Bitwarden-Sitzung beenden
+    fn pm_discard(p: Provider, opened: bool, access: Option<pm::Access>) {
+        if let (Provider::Bitwarden, true, Some(a)) = (p, opened, access) {
+            std::thread::spawn(move || pm::bw_lock(&a.tool, &a.secret));
+        }
+    }
+
+    fn on_pm(&mut self, m: PmMsg) {
+        match m {
+            PmMsg::Done(d) => self.on_pm_done(d),
+            PmMsg::BwStatus(r) => {
+                let unlocked = self.pm_access.contains_key(&Provider::Bitwarden);
+                if let Some(d) = self.pm_settings_dialog() {
+                    d.busy = false;
+                    d.bw_status = match r {
+                        Ok(st) if st.status != "unauthenticated" && unlocked => format!("{} · in dieser Sitzung entsperrt", st.describe()),
+                        Ok(st) => st.describe(),
+                        Err(e) => e.message(Provider::Bitwarden),
+                    };
+                }
+            }
+            PmMsg::BwLogin(r) => {
+                if let Some(d) = self.pm_settings_dialog() {
+                    d.busy = false;
+                    d.bw_status = match r {
+                        Ok(s) | Err(s) => s,
+                    };
+                }
+            }
+        }
+    }
+
+    fn on_pm_done(&mut self, done: PmDone) {
+        let p = done.provider;
+        if done.generation != self.pm_gen || self.vault.is_none() {
+            Self::pm_discard(p, done.opened, done.access);
+            return;
+        }
+        if done.opened {
+            self.pm_unlocking.remove(&p);
+        }
+        let dialog = done.ticket.and_then(|t| self.dialogs.iter().rposition(|d| matches!(d, Dialog::PmUnlock(u) if u.ticket == t)));
+        let cancelled = done.ticket.is_some() && dialog.is_none();
+        // Zugang nur ablegen bzw. verwerfen, wenn die Einstellungen seit dem Start gleich geblieben sind
+        if done.epoch == self.pm_epoch.get(&p).copied().unwrap_or(0) {
+            match done.access {
+                Some(a) => {
+                    self.pm_access.insert(p, a);
+                }
+                None => {
+                    self.pm_access.remove(&p);
+                }
+            }
+        } else {
+            Self::pm_discard(p, done.opened, done.access);
+        }
+        if let Some(secret) = &done.remember {
+            match pm::remember(&self.vault_path, p, secret) {
+                Ok(()) => {
+                    self.pm_remember_wish.remove(&p);
+                }
+                Err(e) => self.status = format!("{}: {} nicht gemerkt ({e}).", p.label(), p.secret_name()),
+            }
+        }
+        if self.status.starts_with("Hole Daten aus") {
+            self.status.clear();
+        }
+        let mut retry: Vec<PmOp> = Vec::new();
+        let mut retry_error = String::new();
+        let mut locked = false;
+        for (op, r) in done.results {
+            match r {
+                Err(e) if e.needs_input() => {
+                    // ein gemerktes Passwort, das nicht mehr passt, vergessen – sonst käme jedes Mal erst ein Fehlversuch
+                    if done.from_remembered && matches!(e, PmError::Unlock(_)) {
+                        pm::forget(&self.vault_path, p);
+                    }
+                    locked |= e == PmError::Locked;
+                    retry_error = e.message(p);
+                    retry.push(op);
+                }
+                _ if cancelled => {}
+                Ok(v) => self.pm_apply(p, op, v),
+                Err(e) => self.pm_fail(p, op, e),
+            }
+        }
+        // Wünsche, die auf dieses Entsperren gewartet haben
+        let waiting = if done.opened { self.pm_waiting.remove(&p).unwrap_or_default() } else { Vec::new() };
+        if !waiting.is_empty() {
+            match self.pm_access.get(&p).cloned() {
+                Some(a) if !a.needs_code() => {
+                    let cfg = pm::Config::load(&self.vault_path, p);
+                    self.pm_spawn(self.pm_job(p, cfg, Some(a), Zeroizing::new(String::new()), false, waiting, None));
+                }
+                _ => retry.extend(waiting),
+            }
+        }
+        // Entsperren abgebrochen: auch, was darauf gewartet hat, entfällt
+        if cancelled {
+            self.pm_unbusy();
+            return;
+        }
+        match dialog {
+            Some(i) if retry.is_empty() => {
+                self.dialogs.remove(i);
+            }
+            Some(i) => {
+                let need_password = !self.pm_access.contains_key(&p) && pm::remembered(&self.vault_path, p).is_none();
+                if let Dialog::PmUnlock(u) = &mut self.dialogs[i] {
+                    u.ops = retry;
+                    u.busy = false;
+                    u.error = retry_error;
+                    u.need_password = need_password;
+                    u.password.zeroize();
+                    u.code.zeroize();
+                }
+            }
+            // abgelaufene Sitzung, aber ein gemerktes Passwort: einfach neu entsperren
+            None if locked && !done.from_remembered && pm::remembered(&self.vault_path, p).is_some() && !retry.is_empty() => {
+                let cfg = pm::Config::load(&self.vault_path, p);
+                let secret = pm::remembered(&self.vault_path, p).unwrap_or_default();
+                self.pm_spawn(self.pm_job(p, cfg, None, secret, true, retry, None));
+            }
+            None if !retry.is_empty() => self.pm_open_unlock(p, retry, retry_error),
+            None => {}
+        }
+    }
+
+    fn pm_apply(&mut self, p: Provider, op: PmOp, v: PmValue) {
+        match (op, v) {
+            (PmOp::Connect { conn, mut cred }, PmValue::Fetched(f)) => {
+                f.apply(&mut cred);
+                self.start_now(conn, Some(cred));
+                self.save();
+            }
+            (PmOp::Copy { .. }, PmValue::Fetched(f)) => {
+                if f.password.is_empty() {
+                    self.message("Kennwort kopieren", format!("Der Eintrag in {} hat kein Kennwort.", p.label()));
+                } else {
+                    self.copy_secret(&f.password);
+                }
+            }
+            (PmOp::List { sync, cred }, PmValue::Entries(list)) => {
+                if let Some(d) = self.pm_picker_dialog(p) {
+                    d.entries = list;
+                    d.busy = false;
+                    d.error.clear();
+                } else if !sync && self.dialogs.iter().any(|d| matches!(d, Dialog::Credentials(_))) {
+                    // nur öffnen, solange die Zugangsdaten noch offen sind; „Aktualisieren“ eines inzwischen geschlossenen
+                    // Auswahlfensters öffnet es nicht wieder
+                    self.dialogs.push(Dialog::PmPicker(Box::new(PmPicker::new(p, cred, list))));
+                }
+            }
+            (PmOp::Test, PmValue::Entries(list)) => {
+                let text = format!("Verbindung in Ordnung – {} Einträge.", list.len());
+                match self.pm_settings_dialog() {
+                    Some(d) => {
+                        d.busy = false;
+                        d.pb_status = text;
+                    }
+                    None => self.message(p.label(), text),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pm_fail(&mut self, p: Provider, op: PmOp, e: PmError) {
+        let msg = e.message(p);
+        match op {
+            PmOp::Connect { conn, .. } => self.message("Start fehlgeschlagen", format!("{}-Verbindung „{}“ konnte nicht gestartet werden:\n\n{msg}", conn.kind, conn.name)),
+            PmOp::Copy { .. } => self.message("Kennwort kopieren", msg),
+            PmOp::List { .. } => match self.pm_picker_dialog(p) {
+                Some(d) => {
+                    d.busy = false;
+                    d.error = msg;
+                }
+                None => self.message("Eintrag wählen", msg),
+            },
+            PmOp::Test => match self.pm_settings_dialog() {
+                Some(d) => {
+                    d.busy = false;
+                    d.pb_status = msg;
+                }
+                None => self.message(p.label(), msg),
+            },
+        }
+    }
+
+    /// Einstellungen der Passwortmanager übernehmen; danach ggf. Status prüfen, anmelden oder testen
+    fn pm_save(&mut self, s: PmSettings, next: PmNext) {
+        let vault = self.vault_path.clone();
+        let mut problems: Vec<String> = Vec::new();
+        for (p, cfg) in [(Provider::Bitwarden, &s.bw), (Provider::Passbolt, &s.pb)] {
+            if &pm::Config::load(&vault, p) != cfg {
+                if let Err(e) = cfg.save(&vault, p) {
+                    problems.push(e);
+                }
+                // geänderte Einstellungen gelten ab dem nächsten Zugriff
+                self.pm_drop(p);
+            }
+        }
+        if let Some(k) = &s.pb_key_new {
+            match pm::store_passbolt_key(&vault, k) {
+                Ok(()) => self.pm_drop(Provider::Passbolt),
+                Err(e) => problems.push(e),
+            }
+        } else if s.pb_key_remove {
+            pm::clear_passbolt_key(&vault);
+            self.pm_drop(Provider::Passbolt);
+        }
+        if s.pb.mfa == Mfa::Secret {
+            if !s.pb_totp.trim().is_empty() {
+                match pm::store_totp_secret(&vault, &s.pb_totp) {
+                    Ok(()) => self.pm_drop(Provider::Passbolt),
+                    Err(e) => problems.push(e),
+                }
+            }
+        } else if s.pb_totp_stored {
+            pm::clear_totp_secret(&vault);
+        }
+        for (p, want, had) in [(Provider::Bitwarden, s.bw_remember, s.bw_remembered), (Provider::Passbolt, s.pb_remember, s.pb_remembered)] {
+            if !want {
+                if had {
+                    pm::forget(&vault, p);
+                }
+                self.pm_remember_wish.remove(&p);
+            } else if !had {
+                self.pm_remember_wish.insert(p);
+            }
+        }
+        let (tx, notify, bw) = (self.pm_tx.clone(), self.notify.clone(), s.bw.clone());
+        let Some(d) = self.pm_settings_dialog() else { return };
+        if !problems.is_empty() {
+            d.error = problems.join("\n");
+            return;
+        }
+        d.after_save(&vault);
+        match next {
+            PmNext::Close => {
+                self.dialogs.pop();
+                self.status = "Einstellungen der Passwortmanager gespeichert.".into();
+            }
+            PmNext::BwStatus => {
+                d.busy = true;
+                d.bw_status = "Wird geprüft …".into();
+                std::thread::spawn(move || {
+                    let r = pm::Tool::find(Provider::Bitwarden, &bw).and_then(|t| pm::bw_status(&t));
+                    let _ = tx.send(PmMsg::BwStatus(r));
+                    notify();
+                });
+            }
+            PmNext::BwLogin => {
+                d.busy = true;
+                d.bw_status = "Anmeldung wird vorbereitet …".into();
+                std::thread::spawn(move || {
+                    let p = Provider::Bitwarden;
+                    let r = pm::Tool::find(p, &bw).map_err(|e| e.message(p)).and_then(|tool| {
+                        let st = pm::bw_prepare_login(&tool, &bw.server).map_err(|e| e.message(p))?;
+                        if st.status != "unauthenticated" {
+                            return Ok(format!("{} – schon angemeldet (abmelden im Terminal mit „bw logout“).", st.describe()));
+                        }
+                        pm::open_login_console(&tool)?;
+                        Ok("Konsolenfenster geöffnet – dort anmelden, danach „Status prüfen“.".to_string())
+                    });
+                    let _ = tx.send(PmMsg::BwLogin(r));
+                    notify();
+                });
+            }
+            PmNext::PbTest => {
+                d.busy = true;
+                d.pb_status = "Wird getestet …".into();
+                self.pm_request(Provider::Passbolt, PmOp::Test);
+            }
         }
     }
 
@@ -1534,6 +2029,7 @@ impl App {
     }
 
     fn lock_vault(&mut self) {
+        self.pm_forget_all();
         self.clear_pending_clipboard();
         self.save();
         for c in Cloud::ALL {
@@ -1602,8 +2098,29 @@ impl App {
         match out {
             Outcome::Keep => {}
             Outcome::Close => {
-                self.dialogs.pop();
+                let closed = self.dialogs.pop();
                 self.pending_connect.clear();
+                if matches!(closed, Some(Dialog::PmUnlock(_))) {
+                    self.pm_unbusy();
+                }
+            }
+            Outcome::PmSave(settings, next) => self.pm_save(*settings, next),
+            Outcome::PmUnlockSubmit => self.pm_submit_unlock(),
+            Outcome::PmPick(p, cred) => self.pm_request(p, PmOp::List { sync: false, cred }),
+            Outcome::PmRefresh(p, cred) => {
+                if let Some(d) = self.pm_picker_dialog(p) {
+                    d.busy = true;
+                    d.error.clear();
+                }
+                self.pm_request(p, PmOp::List { sync: true, cred });
+            }
+            Outcome::PmPicked(p, cred, entry) => {
+                self.dialogs.pop();
+                let editor = self.dialogs.iter_mut().rev().find_map(|d| if let Dialog::Credentials(e) = d { Some(e) } else { None });
+                match editor {
+                    Some(e) => e.link(&cred, p, &entry),
+                    None => self.status = "Die Zugangsdaten wurden inzwischen geschlossen – nichts verknüpft.".into(),
+                }
             }
             Outcome::SaveConnection { mut conn, original, is_new, connect } => {
                 self.dialogs.pop();
@@ -1950,6 +2467,9 @@ impl eframe::App for App {
                 Msg::Error(e) => self.message("Start fehlgeschlagen", e),
             }
         }
+        while let Ok(m) = self.pm_rx.try_recv() {
+            self.on_pm(m);
+        }
         if let Some((at, pw)) = self.clear_clipboard_at.clone() {
             if Instant::now() >= at {
                 self.clear_clipboard_at = None;
@@ -1990,10 +2510,26 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.clear_pending_clipboard();
         self.save();
+        // Bitwarden-Sitzung beenden – höchstens 3 s darauf warten
+        self.pm_gen += 1;
+        if let Some(a) = self.pm_access.remove(&Provider::Bitwarden) {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                pm::bw_lock(&a.tool, &a.secret);
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+        self.pm_access.clear();
     }
 }
 
 /// Schaufenster für Bildschirmfotos: startet das echte Fenster mit einem Test-Tresor, öffnet auf Wunsch einen Dialog und
+/// Zugangsdaten mit einer Quelle, die diese Version nicht kennt (neuere Version)
+fn unknown_source(c: &Credential) -> String {
+    format!("Die Zugangsdaten „{}“ verweisen auf eine unbekannte Quelle („{}“) – vermutlich von einer neueren Version des Remote Managers.", c.display_name(), c.source)
+}
+
 /// spielt Mausklicks ein – ohne die Maus des Benutzers zu bewegen und ohne seine Darstellungseinstellung zu ändern.
 /// `RM_GALLERY=<tresor> [RM_GALLERY_THEME=hell|dunkel] [RM_GALLERY_ZOOM=1.3] [RM_GALLERY_DIALOG=…] [RM_GALLERY_CLICKS="x,y;rx,y"]
 ///  cargo test --bin remote-manager gallery -- --ignored`
@@ -2092,6 +2628,52 @@ mod gallery {
                         "nextcloud" => app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(false)))),
                         "confirm" => app.dialogs.push(Dialog::Confirm { text: "„DC01 – Domänencontroller“ löschen?\n\nZugangsdaten bleiben erhalten.".into(), action: Action::DeleteConnections(Vec::new()) }),
                         "synced" => states = vec![demo(Cloud::Nextcloud, "abgeglichen 12:04"), demo(Cloud::OneDrive, "abgeglichen 12:04 ⬆")],
+                        // Passwortmanager – nur Anzeige, kein Aufruf von bw/passbolt
+                        "pm" | "pmpb" => {
+                            let mut s = PmSettings::new(&app.vault_path, [false, false]);
+                            if dialog == "pmpb" {
+                                s.tab = 1;
+                                s.pb.server = "https://passbolt.firma.de".into();
+                                s.pb.mfa = Mfa::Ask;
+                                s.pb_status = "Verbindung in Ordnung – 42 Einträge.".into();
+                            } else {
+                                s.bw.server = "https://vault.bitwarden.eu".into();
+                                s.bw_status = "Angemeldet als privat@example.org · https://vault.bitwarden.eu".into();
+                            }
+                            app.dialogs.push(Dialog::PmSettings(Box::new(s)));
+                        }
+                        "pmunlock" => {
+                            let conn = first.clone().unwrap_or_else(|| Connection::new(RDP));
+                            app.dialogs.push(Dialog::PmUnlock(Box::new(PmUnlock {
+                                provider: Provider::Passbolt,
+                                ops: vec![PmOp::Connect { conn, cred: Credential::new() }],
+                                need_password: true,
+                                need_code: true,
+                                password: Zeroizing::new(String::new()),
+                                code: Zeroizing::new(String::new()),
+                                remember: false,
+                                error: String::new(),
+                                busy: false,
+                                ticket: 1,
+                            })));
+                        }
+                        "pmpick" | "credspm" => {
+                            let mut d = data.clone();
+                            let cred = Credential { name: "Heimserver".into(), user_name: "anna".into(), source: SOURCE_BITWARDEN.into(), source_id: "4f1c2d3e-0000-4000-8000-000000000001".into(), ..Credential::new() };
+                            let id = cred.id.clone();
+                            d.credentials.push(cred);
+                            app.dialogs.push(Dialog::Credentials(Box::new(CredEditor::new(&d, Some(&id), false))));
+                            if dialog == "pmpick" {
+                                let e = |id: &str, name: &str, user: &str, uri: &str, ssh: bool| pm::Entry { id: id.into(), name: name.into(), user: user.into(), uri: uri.into(), ssh_key: ssh };
+                                let entries = vec![
+                                    e("4f1c2d3e-0000-4000-8000-000000000003", "Ed25519 privat", "", "SHA256:q2Kc…", true),
+                                    e("4f1c2d3e-0000-4000-8000-000000000001", "Heimserver", "anna", "ssh://nas.home", false),
+                                    e("4f1c2d3e-0000-4000-8000-000000000002", "Router", "admin", "https://192.168.178.1", false),
+                                    e("4f1c2d3e-0000-4000-8000-000000000004", "Synology DSM", "anna", "https://nas.home:5001", false),
+                                ];
+                                app.dialogs.push(Dialog::PmPicker(Box::new(PmPicker::new(Provider::Bitwarden, id.clone(), entries))));
+                            }
+                        }
                         _ => {}
                     }
                     if let Some(c) = &first {

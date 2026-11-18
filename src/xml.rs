@@ -174,6 +174,9 @@ pub fn write_vault_data(d: &VaultData) -> String {
         text_el(&mut o, "KeyFile", &c.key_file);
         text_el(&mut o, "Notes", &c.notes);
         time_el(&mut o, "Modified", &c.modified);
+        // docs/PASSWORTMANAGER.md §1: am Ende, ältere Versionen ignorieren sie
+        text_el(&mut o, "Source", &c.source);
+        text_el(&mut o, "SourceId", &c.source_id);
         o.push_str("</Credential>");
     }
     o.push_str("</Credentials><Connections>");
@@ -255,6 +258,8 @@ pub fn read_vault_data(text: &str) -> Result<VaultData, String> {
                 key_file: c.child_text("KeyFile"),
                 notes: c.child_text("Notes"),
                 modified: c.child_text("Modified"),
+                source: c.child_text("Source").trim().to_string(),
+                source_id: c.child_text("SourceId").trim().to_string(),
             });
         }
     }
@@ -296,6 +301,10 @@ mod tests {
         c.password = "  pw mit Leerzeichen  ".into();
         c.private_key = "-----BEGIN-----\nAAAA\n-----END-----\n".into();
         d.credentials.push(c);
+        let mut ext = Credential::new();
+        ext.source = SOURCE_PASSBOLT.into();
+        ext.source_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into();
+        d.credentials.push(ext);
         let mut k = Connection::new(RDP);
         k.host = "srv".into();
         k.port = 3390;
@@ -307,6 +316,9 @@ mod tests {
         assert_eq!(r.credentials[0].name, "Ädmin <x> & \"y\"");
         assert_eq!(r.credentials[0].password, "  pw mit Leerzeichen  ");
         assert_eq!(r.credentials[0].private_key, "-----BEGIN-----\nAAAA\n-----END-----\n");
+        assert_eq!((r.credentials[0].source.as_str(), r.credentials[0].source_id.as_str()), ("", ""));
+        assert_eq!((r.credentials[1].source.as_str(), r.credentials[1].source_id.as_str()), (SOURCE_PASSBOLT, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+        assert!(r.credentials[1].same_content(&d.credentials[1]) && !r.credentials[1].same_content(&Credential { source: String::new(), ..d.credentials[1].clone() }));
         assert_eq!(r.connections[0].port, 3390);
         assert_eq!(get_setting(&r.connections[0].options, "printers"), Some("0"));
         assert_eq!(r.connections[0].last_used, NEVER);

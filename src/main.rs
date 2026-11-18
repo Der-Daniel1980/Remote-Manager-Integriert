@@ -4,6 +4,7 @@
 mod app;
 mod askpass;
 mod dialogs;
+mod pmui;
 mod icon;
 mod widgets;
 

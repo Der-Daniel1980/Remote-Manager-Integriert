@@ -63,6 +63,33 @@ Zusammenführen je Eintrag); kommt über das eine Ziel etwas Neues, geht es ansc
 
 Gleiches Format und gleiche Regeln wie die C#-Version: [docs/SYNC.md](docs/SYNC.md).
 
+## Bitwarden und Passbolt – Kennwörter aus dem Passwortmanager
+
+Zugangsdaten können ihr Kennwort aus **Bitwarden** (privat, auch Vaultwarden) oder **Passbolt** (Firma) beziehen. Im Tresor
+steht dann nur ein Verweis auf den Eintrag; geholt wird erst beim Verbinden (bzw. bei „Kennwort kopieren“). Zuordnung zu
+Verbindungen und „Standard für RDP/SSH“ funktionieren wie bei allen Zugangsdaten. Bei Bitwarden kann ein Eintrag vom Typ
+SSH-Schlüssel auch den Schlüssel liefern. Angebunden wird über die offiziellen Kommandozeilenprogramme der Hersteller –
+Kennwörter laufen dabei nur über Umgebungsvariablen bzw. stdin, nie über die Befehlszeile.
+
+Einrichten unter „Mehr → Passwortmanager …“:
+
+- **Bitwarden:** [Bitwarden CLI](https://bitwarden.com/help/cli/) installieren (`bw.exe` neben den Remote Manager, in den
+  `PATH` oder `npm install -g @bitwarden/cli`). Server nur bei EU-Konto oder eigenem Server angeben
+  (`https://vault.bitwarden.eu`). Einmal je Rechner „Anmelden …“ – öffnet ein Konsolenfenster mit `bw login` (E-Mail,
+  Master-Passwort, ggf. Code). Danach fragt der Remote Manager einmal je Sitzung nach dem Master-Passwort (oder merkt es
+  auf Wunsch im Systemspeicher). Beim Sperren und Beenden wird die Bitwarden-Sitzung beendet (`bw lock`).
+- **Passbolt:** [go-passbolt-cli](https://github.com/passbolt/go-passbolt-cli) installieren (`passbolt.exe`), Server-Adresse
+  eintragen und den privaten Schlüssel aus dem Wiederherstellungs-Kit importieren (liegt verschlüsselt im Systemspeicher
+  dieses Rechners). Zweiter Faktor: keiner, „Code bei jedem Zugriff abfragen“ oder „TOTP-Geheimnis hinterlegen“.
+  „Verbindung testen“ prüft alles einmal durch.
+
+Dann in „Zugangsdaten“ unter **Quelle** „Bitwarden“ bzw. „Passbolt“ wählen und „Eintrag wählen …“ – die Liste lässt sich
+nach Name, Benutzer und Adresse durchsuchen. Die Domäne (RDP) und lokale Schlüsselangaben bleiben in den Zugangsdaten.
+
+Wichtig: Die Verweise sind neue Felder im Tresor. Ältere Versionen ignorieren sie und verlieren sie beim Speichern –
+alle Rechner mit demselben Tresor (auch Linux) gemeinsam aktualisieren. Festlegung für beide Versionen:
+[docs/PASSWORTMANAGER.md](docs/PASSWORTMANAGER.md).
+
 ## Darstellung
 
 Hell, Dunkel oder wie das System, dazu drei Schriftgrößen („Mehr → Darstellung“, Sonne/Mond in der Werkzeugleiste). Gemerkt
@@ -101,6 +128,10 @@ remote-manager-cli delete credential "Dienstkonto" --force  # die Verbindungen n
 remote-manager-cli delete connection web02
 remote-manager-cli backup
 remote-manager-cli --vault /pfad/zur/kopie.rmv list connections   # anderer Tresor, z. B. eine Kopie zum Testen
+remote-manager-cli list bitwarden                       # Einträge (ohne Kennwörter); Master-Passwort: gemerkt oder RM_BITWARDEN_PASSWORD
+remote-manager-cli add credential --label "Privat NAS" --bitwarden <id>
+remote-manager-cli set credential "Domänen-Admin" --passbolt <id>   # löscht das gespeicherte Kennwort
+remote-manager-cli set credential "Domänen-Admin" --local           # zurück in den Tresor (Kennwort leer)
 ```
 
 Hinweise: `--vault` steht vor dem Befehl. `set connection` braucht mindestens eine Feldangabe. Ein Kennwort nimmt
@@ -108,6 +139,10 @@ Hinweise: `--vault` steht vor dem Befehl. `set connection` braucht mindestens ei
 für Umlaute vorher `$OutputEncoding = [Text.UTF8Encoding]::new()` setzen). Von den automatischen Sicherungen
 (`<name>-cli-<Zeit>.rmv`) bleiben die 20 neuesten; `backup` legt eine bleibende Kopie an. Derselbe Tresor sollte immer
 über denselben Pfad angesprochen werden – die Schreibsperre hängt an der Schreibweise des Pfads.
+
+Zugangsdaten tragen in der Ausgabe zusätzlich `source` (`local`, `bitwarden`, `passbolt`) und `sourceId`. `list passbolt`
+nimmt die Passphrase aus `RM_PASSBOLT_PASSPHRASE` (bei „Code abfragen“ den Code aus `RM_PASSBOLT_TOTP`), falls sie nicht
+gemerkt ist.
 
 | Exit-Code | Bedeutung | `error.code` |
 |---|---|---|
@@ -136,6 +171,9 @@ Knöpfe „Ja“ und „Nein“.
 | Verbindung | `optConnRdp`, `optConnSsh`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Rückfrage | `lblConfirmText`, `btnYes`, `btnNo` |
 | Meldung / Eingabe | `lblMessageText`, `btnOk` / `lblInputText`, `txtInput`, `btnOk`, `btnCancel` |
+| Zugangsdaten: Quelle | `optCredLocal`, `optCredBitwarden`, `optCredPassbolt`, `lblCredSource`, `btnCredPick` |
+| Passwortmanager | `btnPasswordManagers` (Menü „Mehr“); `txtBwProgram`, `btnBwBrowse`, `txtBwServer`, `lblBwStatus`, `btnBwStatus`, `btnBwLogin`, `chkBwRemember`; `txtPbProgram`, `btnPbBrowse`, `txtPbServer`, `lblPbKey`, `btnPbKeyImport`, `btnPbKeyRemove`, `cmbPbMfa`, `txtPbTotp`, `chkPbRemember`, `btnPbTest`, `lblPbStatus`; `btnPmSave`, `btnPmCancel` |
+| Entsperren / Eintrag wählen | `lblPmReason`, `txtPmPassword`, `txtPmCode`, `chkPmRemember`, `lblPmError`, `btnOk`, `btnCancel` / `txtPmSearch`, `pmItem:<Id>`, `btnPmRefresh`, `btnOk`, `btnCancel` |
 | alle Dialoge | `lblDialogTitle` (Titel), Reiter `tab:<Name>` |
 
 Gewählte Einträge (Listenzeile, Ordner, Reiter) tragen die Beschreibung „ausgewählt“. Getestet mit
@@ -184,7 +222,8 @@ und setzt `RUSTFLAGS` entsprechend. Mit der MSVC-Toolchain genügt `cargo build 
 cargo test                                   # Tresor, XML, Merge, Ordner, RDP/FreeRDP, Import, SSH-Helfer mit SSH_ASKPASS,
                                              # Abgleich zweier Rechner: Nextcloud gegen tools/mock_nextcloud.py, OneDrive als
                                              # Ordner und gegen tools/mock_onedrive.py (Simulatoren brauchen Python),
-                                             # Oberfläche: Dialoggrößen, Kontraste, Doppelklick, Sonderzeichen
+                                             # Oberfläche: Dialoggrößen, Kontraste, Doppelklick, Sonderzeichen,
+                                             # Bitwarden/Passbolt gegen tools/mock_bw.py und tools/mock_passbolt.py
 RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # mit einem Tresor der C#-Version (ändert ihn!)
 RM_RDP_LIVE=1 cargo test --test rdp_live     # Windows: echter mstsc-Start gegen 192.0.2.10
 RM_CSHARP_TOOL=C:\Pfad\zu\SyncTool.exe cargo test --test interop
@@ -205,7 +244,7 @@ RM_WRITE_ICON=1 cargo test --test icon      # packaging/remote-manager.png nach 
   `rdp` (.rdp für mstsc / Parameter für FreeRDP), `launch` (Start, Aufräumen), `platform` (DPAPI, Anmeldeinformationen, Secret Service),
   `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter),
   `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
-  `secrets` (App-Passwort/Refresh-Token im Systemspeicher)
+  `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
 - `src/main.rs`, `app.rs`, `dialogs.rs`, `widgets.rs`: Oberfläche (egui); `askpass.rs`: SSH_ASKPASS-Modus
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager.png`)
 - `src/bin/remote-manager-ssh.rs`: SSH-Helfer im Terminal

@@ -265,7 +265,7 @@ fn credentials() {
     assert_eq!(
         raw,
         format!(
-            r#"{{"ok":true,"credential":{{"id":"{service}","label":"Dienstkonto","user":"svc.backup","domain":"FIRMA","hasPassword":true,"hasKey":false,"keyFile":"","keyFingerprint":"","assigned":0,"defaultFor":[]}},"backup":{}}}"#,
+            r#"{{"ok":true,"credential":{{"id":"{service}","label":"Dienstkonto","user":"svc.backup","domain":"FIRMA","hasPassword":true,"hasKey":false,"keyFile":"","keyFingerprint":"","source":"local","sourceId":null,"assigned":0,"defaultFor":[]}},"backup":{}}}"#,
             json(&added["backup"])
         ),
         "Felder und Reihenfolge wie in AUTOMATION.md §2.2"
@@ -288,7 +288,7 @@ fn credentials() {
     assert_eq!(list["credentials"].as_array().unwrap().iter().map(|c| text(&c["label"])).collect::<Vec<_>>(), [SEEDED_LABEL, "Dienstkonto", "Mit Datei"]);
     let c = by(&list["credentials"], "id", &seeded);
     assert_eq!((&c["user"], &c["hasPassword"], &c["hasKey"], &c["keyFile"], &c["keyFingerprint"]), (&Value::from("deploy"), &Value::from(true), &Value::from(true), &Value::from(""), &Value::from(public_key().1)));
-    assert_eq!(c.as_object().unwrap().len(), 10, "keine weiteren Felder: {c}");
+    assert_eq!(c.as_object().unwrap().len(), 12, "keine weiteren Felder: {c}");
 
     // zwei Verbindungen fest zuordnen (eine über die Kommandozeile, eine im Fenster), das Fenster macht sie zum RDP-Standard
     let a = text(&ok(&vault, &["add", "connection", "--type", "rdp", "--name", "srv-a", "--host", "srv-a", "--credential", &service])["connection"]["id"]);
@@ -539,5 +539,120 @@ fn binary_output_and_lock_across_processes() {
     assert_eq!(call(&add, "", Some(MASTER)).0, 0);
     assert!(window.reload_if_changed().unwrap());
     assert!(window.data.connections.iter().any(|c| c.name == "über Prozesse"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------- Passwortmanager (docs/PASSWORTMANAGER.md §6) ----------
+
+const BW_ITEM: &str = "11111111-2222-4333-8444-555555555555";
+const PB_RESOURCE: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const BW_MASTER: &str = "Bitwarden-Master-Ä-1";
+const BW_ITEM_PASSWORD: &str = "Bitwarden-Kennwort-Ü-1";
+
+/// Hülle um tools/mock_bw.py als „Programm“ (None ohne Python). Liegt unter target/tmp: Skripte aus %TEMP% blockt auf
+/// manchen Rechnern eine Gruppenrichtlinie.
+fn mock_bw() -> Option<(PathBuf, PathBuf)> {
+    let py = ["python", "python3"].iter().filter_map(|n| rmcore::launch::find_in_path(n)).find(|p| std::process::Command::new(p).args(["-c", "pass"]).output().is_ok_and(|o| o.status.success()))?;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-pm");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.as_path();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools").join("mock_bw.py");
+    let state = dir.join("bw-state.json");
+    let st = serde_json::json!({
+        "server": null, "email": "privat@example.org", "logged_in": true, "password": BW_MASTER, "session": null,
+        "items": [
+            {"id": BW_ITEM, "type": 1, "name": "Heimserver", "deletedDate": null, "login": {"username": "anna", "password": BW_ITEM_PASSWORD, "uris": [{"uri": "ssh://nas.home"}]}},
+            {"id": "22222222-2222-4333-8444-555555555555", "type": 5, "name": "Ed25519", "deletedDate": null, "sshKey": {"privateKey": "x", "publicKey": "ssh-ed25519 AAAA", "keyFingerprint": "SHA256:abc"}}
+        ]
+    });
+    std::fs::write(&state, st.to_string()).unwrap();
+    #[cfg(windows)]
+    let program = {
+        let p = dir.join("bw.cmd");
+        std::fs::write(&p, format!("@set \"MOCK_BW_STATE={}\"\r\n@\"{}\" -I \"{}\" %*\r\n", state.display(), py.display(), script.display())).unwrap();
+        p
+    };
+    #[cfg(not(windows))]
+    let program = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("bw");
+        std::fs::write(&p, format!("#!/bin/sh\nMOCK_BW_STATE='{}' exec '{}' -I '{}' \"$@\"\n", state.display(), py.display(), script.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    Some((program, state))
+}
+
+#[test]
+fn password_manager_credentials() {
+    use rmcore::pm::{Config, Provider};
+    let (dir, vault, mut window, seeded) = new_vault("pm");
+    // Einstellungen im lokalen Ordner wieder entfernen – auch wenn der Test unterwegs scheitert
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let (id, _) = rmcore::vault::path_id(&self.0);
+            for kind in ["bitwarden", "passbolt"] {
+                let _ = std::fs::remove_file(rmcore::paths::local_dir().join(format!("{kind}-{id}.xml")));
+            }
+        }
+    }
+    let _cleanup = Cleanup(vault.clone());
+
+    // Verweis auf Bitwarden: ohne Benutzer erlaubt, kein Kennwort im Tresor
+    let added = ok(&vault, &["add", "credential", "--label", "Privat NAS", "--bitwarden", BW_ITEM]);
+    let c = &added["credential"];
+    assert_eq!((&c["user"], &c["hasPassword"], &c["source"], &c["sourceId"]), (&Value::from(""), &Value::from(false), &Value::from("bitwarden"), &Value::from(BW_ITEM)));
+    let nas = text(&c["id"]);
+    // nur angegebene Felder ändern sich
+    let set = ok(&vault, &["set", "credential", "privat nas", "--user", "anna"]);
+    assert_eq!((&set["credential"]["user"], &set["credential"]["source"], &set["credential"]["sourceId"]), (&Value::from("anna"), &Value::from("bitwarden"), &Value::from(BW_ITEM)));
+
+    // gespeichertes Kennwort → Passbolt: das Kennwort wird gelöscht
+    let to_pb = ok(&vault, &["set", "credential", &seeded, "--passbolt", PB_RESOURCE]);
+    assert_eq!((&to_pb["credential"]["hasPassword"], &to_pb["credential"]["source"]), (&Value::from(false), &Value::from("passbolt")));
+    assert!(window.reload_if_changed().unwrap());
+    let stored = window.data.credentials.iter().find(|c| c.id == seeded).unwrap();
+    assert_eq!((stored.password.as_str(), stored.source.as_str(), stored.source_id.as_str()), ("", SOURCE_PASSBOLT, PB_RESOURCE));
+    assert_eq!(stored.key_passphrase, SEEDED_PASSPHRASE, "lokale Schlüsselangaben bleiben");
+    // zurück in den Tresor, Kennwort über stdin
+    let (code, back, raw) = run(&vault, &["set", "credential", &seeded, "--password-stdin"], &format!("{STDIN_PASSWORD}\n"));
+    assert_eq!(code, 0, "{raw}");
+    assert_eq!((&back["credential"]["hasPassword"], &back["credential"]["source"], &back["credential"]["sourceId"]), (&Value::from(true), &Value::from("local"), &Value::Null));
+    let local = ok(&vault, &["set", "credential", &seeded, "--local"]);
+    assert_eq!(local["credential"]["hasPassword"], false);
+    fails(&vault, &["set", "credential", "gibt es nicht", "--local"], 4, "not_found");
+
+    // list bitwarden: Programm fehlt → error; ohne Passwort → locked; dann die Liste (nie mit Kennwörtern)
+    let missing = Config { program: dir.join("fehlt").join("bw.exe").to_string_lossy().into(), ..Default::default() };
+    missing.save(&vault, Provider::Bitwarden).unwrap();
+    assert!(text(&fails(&vault, &["list", "bitwarden"], 1, "error")["error"]["message"]).starts_with("Bitwarden: Programm nicht gefunden"));
+    // Passbolt mit einem Programm, aber ohne Server: erst fehlt die Passphrase (locked), mit ihr der Server (error)
+    Config { program: vault.to_string_lossy().into(), ..Default::default() }.save(&vault, Provider::Passbolt).unwrap();
+    fails(&vault, &["list", "passbolt"], 3, "locked");
+    unsafe { std::env::set_var("RM_PASSBOLT_PASSPHRASE", "egal") };
+    assert!(text(&fails(&vault, &["list", "passbolt"], 1, "error")["error"]["message"]).starts_with("Passbolt: noch nicht eingerichtet – bitte unter ‚Passwortmanager‘ die Server-Adresse"));
+    unsafe { std::env::remove_var("RM_PASSBOLT_PASSPHRASE") };
+    if let Some((program, state)) = mock_bw() {
+        Config { program: program.to_string_lossy().into(), ..Default::default() }.save(&vault, Provider::Bitwarden).unwrap();
+        fails(&vault, &["list", "bitwarden"], 3, "locked");
+        // SAFETY: nur dieser Test liest die Variable
+        unsafe { std::env::set_var("RM_BITWARDEN_PASSWORD", "falsch") };
+        assert!(text(&fails(&vault, &["list", "bitwarden"], 3, "locked")["error"]["message"]).starts_with("Bitwarden: Entsperren fehlgeschlagen"));
+        unsafe { std::env::set_var("RM_BITWARDEN_PASSWORD", BW_MASTER) };
+        let (code, listed, raw) = run(&vault, &["list", "bitwarden"], "");
+        assert_eq!(code, 0, "{raw}");
+        assert_eq!(
+            raw,
+            format!(r#"{{"ok":true,"entries":[{{"id":"22222222-2222-4333-8444-555555555555","name":"Ed25519","user":"","uri":"SHA256:abc","type":"ssh-key"}},{{"id":"{BW_ITEM}","name":"Heimserver","user":"anna","uri":"ssh://nas.home","type":"login"}}]}}"#)
+        );
+        assert!(!raw.contains(BW_ITEM_PASSWORD) && !raw.contains(BW_MASTER));
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 2);
+        let st: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        assert!(st["session"].is_null(), "nach der Liste wird Bitwarden wieder gesperrt");
+        unsafe { std::env::remove_var("RM_BITWARDEN_PASSWORD") };
+    }
+    assert_eq!(ok(&vault, &["delete", "credential", &nas])["deleted"]["label"], "Privat NAS");
     let _ = std::fs::remove_dir_all(dir);
 }

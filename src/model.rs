@@ -113,6 +113,17 @@ pub fn new_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Quelle von Zugangsdaten (docs/PASSWORTMANAGER.md §1): leer = im Tresor
+pub const SOURCE_LOCAL: &str = "";
+pub const SOURCE_BITWARDEN: &str = "bitwarden";
+pub const SOURCE_PASSBOLT: &str = "passbolt";
+
+/// Kennung eines Eintrags im Passwortmanager: 1–64 Zeichen aus 0-9 a-z A-Z -, nicht mit „-“ am Anfang
+/// (sie steht als Argument auf der Befehlszeile des Hersteller-Programms und darf keine Option sein)
+pub fn valid_source_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Credential {
     pub id: String,
@@ -126,6 +137,10 @@ pub struct Credential {
     pub key_file: String,
     pub notes: String,
     pub modified: String,
+    /// leer = im Tresor, sonst `bitwarden` / `passbolt` (Kennwort kommt beim Verbinden von dort)
+    pub source: String,
+    /// Kennung des Eintrags im Passwortmanager
+    pub source_id: String,
 }
 
 impl Credential {
@@ -145,6 +160,28 @@ impl Credential {
             && self.key_passphrase == o.key_passphrase
             && self.key_file == o.key_file
             && self.notes == o.notes
+            && self.source == o.source
+            && self.source_id == o.source_id
+    }
+
+    /// Kennwort (ggf. SSH-Schlüssel) kommt aus einem Passwortmanager
+    pub fn is_external(&self) -> bool {
+        !self.source.is_empty()
+    }
+
+    /// Anzeigename der Quelle („Bitwarden“, „Passbolt“) – leer bei „im Tresor“
+    pub fn source_label(&self) -> &str {
+        match self.source.as_str() {
+            SOURCE_LOCAL => "",
+            SOURCE_BITWARDEN => "Bitwarden",
+            SOURCE_PASSBOLT => "Passbolt",
+            other => other,
+        }
+    }
+
+    /// Wird beim Verbinden ein Kennwort übergeben (gespeichert oder aus dem Passwortmanager)?
+    pub fn passes_password(&self) -> bool {
+        self.is_external() || !self.password.is_empty()
     }
 
     pub fn has_key(&self) -> bool {

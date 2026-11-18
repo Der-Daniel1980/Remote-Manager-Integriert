@@ -13,6 +13,7 @@ pub mod onedrive;
 pub mod options;
 pub mod paths;
 pub mod platform;
+pub mod pm;
 pub mod rdp;
 pub mod remote;
 pub mod secrets;
