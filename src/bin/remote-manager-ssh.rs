@@ -91,9 +91,13 @@ fn start_askpass_server(password: String, passphrase: String, target_host: Strin
     let pw_uses = Arc::new(AtomicU32::new(0));
     let pp_uses = Arc::new(AtomicU32::new(0));
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            };
             // Schutz gegen hängende oder übergroße Anfragen anderer Prozesse auf dem Loopback-Port
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let mut reader = BufReader::new(match stream.try_clone() {
                 Ok(s) => s,
                 Err(_) => continue,
@@ -105,18 +109,13 @@ fn start_askpass_server(password: String, passphrase: String, target_host: Strin
             }
             let prompt = String::from_utf8(B64.decode(pline.trim()).unwrap_or_default()).unwrap_or_default().to_lowercase();
             let mut answer: Option<&str> = None;
-            // Ja/Nein-Abfragen (Hostschlüssel) nie mit einem Geheimnis beantworten
-            if ct_eq(tline.trim().as_bytes(), t2.as_bytes()) && !prompt.contains("yes/no") {
-                if prompt.contains("passphrase") {
-                    if !passphrase.is_empty() && pp_uses.fetch_add(1, Ordering::SeqCst) == 0 {
-                        answer = Some(&passphrase);
-                    }
-                } else if prompt.contains("password") || prompt.contains("passwort") || prompt.contains("kennwort") {
-                    // ssh nennt den Host („user@host's password:“) – nur für den Zielhost antworten, nie für Zwischenstationen
-                    let other_host = prompt.contains('@') && !target_host.is_empty() && !prompt.contains(&format!("@{target_host}"));
-                    if !other_host && !password.is_empty() && pw_uses.fetch_add(1, Ordering::SeqCst) == 0 {
-                        answer = Some(&password);
-                    }
+            // Wonach gefragt wird und ob die Frage vom Zielhost bzw. von ssh selbst stammt, entscheidet sshpkg::asked –
+            // nie antworten auf Ja/Nein-Abfragen, auf Abfragen einer Zwischenstation oder auf Text, den ein Server schickt
+            if ct_eq(tline.trim().as_bytes(), t2.as_bytes()) {
+                match sshpkg::asked(&prompt, &target_host) {
+                    sshpkg::Asked::Passphrase if !passphrase.is_empty() && pp_uses.fetch_add(1, Ordering::SeqCst) == 0 => answer = Some(&passphrase),
+                    sshpkg::Asked::Password if !password.is_empty() && pw_uses.fetch_add(1, Ordering::SeqCst) == 0 => answer = Some(&password),
+                    _ => {}
                 }
             }
             let reply = match answer {

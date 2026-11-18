@@ -277,7 +277,75 @@ fn csharp_interop() {
     }
     if real.is_none() {
         file_roundtrip(&tool, &dir);
+        onedrive_folder_interop(&tool, &dir);
     }
     sync_interop(&tool, &dir, real.as_deref());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// OneDrive-Ordner-Weg (docs/SYNC.md §6.2): „Rust-Rechner“ und „C#-Rechner“ gleichen über dieselbe Datei in einem
+/// (hier nur gedachten) OneDrive-Ordner ab – ohne Netz.
+fn onedrive_folder_interop(tool: &str, dir: &Path) {
+    use rmcore::onedrive::FolderTarget;
+    const PW: &str = "Interop-OneDrive-1";
+    let base = dir.join("onedrive");
+    let file = base.join("OneDrive").join("RemoteManager").join("vault.rmv");
+    std::fs::create_dir_all(base.join("OneDrive")).unwrap();
+    let target = FolderTarget { file: file.clone() };
+    let f = file.to_string_lossy().to_string();
+    let sync_rust = |v: &mut Vault, etag: &mut String| -> (bool, bool) {
+        match sync::run_with(v, &target, etag, None) {
+            Outcome::Done { data, key, etag: new, uploaded } => {
+                assert!(key.is_none());
+                let news = data.is_some();
+                if let Some(d) = data {
+                    v.data = rmcore::merge::merge(&v.data, &d);
+                }
+                v.save().unwrap();
+                *etag = new;
+                (news, uploaded)
+            }
+            Outcome::NeedPassword => panic!("unerwartet: Passwort nötig"),
+            Outcome::Error(e) => panic!("Abgleich fehlgeschlagen: {e}"),
+        }
+    };
+    let add = |v: &mut Vault, name: &str| {
+        let mut c = Connection::new(RDP);
+        c.name = name.into();
+        c.host = "h".into();
+        c.touch();
+        v.data.connections.push(c);
+        v.save().unwrap();
+    };
+
+    // Rust legt den Tresor an und die Datei im Ordner
+    let mut rust = Vault::create(&base.join("rust").join("vault.rmv"), PW).unwrap();
+    let mut etag = String::new();
+    add(&mut rust, "von Rust");
+    assert_eq!(sync_rust(&mut rust, &mut etag), (false, true), "Rust legt die Datei an");
+    assert_eq!(etag, rmcore::onedrive::content_tag(&std::fs::read(&file).unwrap()));
+
+    // C# = neuer Rechner: Datei übernehmen, etwas anlegen, abgleichen
+    let cs = Cs { tool: tool.to_string(), cfg: base.join("cs-cfg"), vault: base.join("cs").join("vault.rmv") };
+    std::fs::create_dir_all(&cs.cfg).unwrap();
+    std::fs::create_dir_all(base.join("cs")).unwrap();
+    cs.run(PW, &["oddownload", &f], true);
+    cs.run(PW, &["add", "von CSharp", "Firma / Server"], true);
+    let out = cs.run(PW, &["odsync", &f], true);
+    assert_eq!(line(&out, "NAMES"), "von CSharp,von Rust");
+
+    // Rust übernimmt die Verbindung der C#-Seite – und lädt danach nicht erneut hoch, obwohl C# Zeitstempel anders schreibt
+    assert_eq!(sync_rust(&mut rust, &mut etag), (true, false), "Rust übernimmt nur");
+    assert_eq!(names(&rust), "von CSharp,von Rust");
+    assert_eq!(sync_rust(&mut rust, &mut etag), (false, false), "kein Ping-Pong");
+
+    // Rust ändert und löscht; C# übernimmt beides und hat danach nichts hochzuladen
+    add(&mut rust, "zweite von Rust");
+    let gone = rust.data.connections.iter().find(|c| c.name == "von Rust").unwrap().id.clone();
+    rust.data.delete_connections(&[gone]);
+    rust.save().unwrap();
+    assert_eq!(sync_rust(&mut rust, &mut etag), (false, true));
+    let out = cs.run(PW, &["odsync", &f], true);
+    assert_eq!(line(&out, "NAMES"), "von CSharp,zweite von Rust");
+    assert_eq!(sync_rust(&mut rust, &mut etag), (false, false), "nach dem Abgleich der C#-Seite ist nichts mehr zu tun");
 }

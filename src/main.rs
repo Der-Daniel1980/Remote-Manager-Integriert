@@ -58,8 +58,8 @@ fn main() {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Remote Manager – RDP & SSH")
             .with_app_id("remote-manager")
-            .with_inner_size([1000.0, 640.0])
-            .with_min_inner_size([640.0, 380.0])
+            .with_inner_size(widgets::START_SIZE)
+            .with_min_inner_size(widgets::MIN_SIZE)
             .with_icon(widgets::app_icon()),
         ..Default::default()
     };

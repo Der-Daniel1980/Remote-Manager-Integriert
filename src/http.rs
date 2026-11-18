@@ -1,0 +1,191 @@
+//! HTTP über das Programm `curl` (in Windows 10/11 und jedem Linux vorhanden; nutzt Zertifikatsspeicher und Proxy des
+//! Systems). Adresse, Kopfzeilen und Zugangsdaten gehen über stdin an curl, nie über die Kommandozeile.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Prozentkodierung eines Pfadsegments bzw. Formularwerts
+pub fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Formular `a=1&b=2` mit kodierten Werten
+pub fn form(fields: &[(&str, &str)]) -> String {
+    fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&")
+}
+
+pub struct Resp {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Resp {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    pub fn json(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(&self.body).ok()
+    }
+}
+
+fn curl_exe() -> PathBuf {
+    if cfg!(windows) {
+        let p = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32\\curl.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("curl")
+}
+
+/// Wert für die curl-Konfigurationsdatei (in Anführungszeichen, Steuerzeichen nicht erlaubt)
+fn q(s: &str) -> Result<String, String> {
+    if s.chars().any(|c| c.is_control()) {
+        return Err("Unzulässiges Steuerzeichen in einer Anfrage".into());
+    }
+    Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub auth: Option<(&'a str, &'a str)>,
+    pub headers: Vec<(&'a str, String)>,
+    pub body: Option<&'a [u8]>,
+    pub form: Option<String>,
+    /// Weiterleitungen folgen (nur https) – ausschließlich für Abrufe ohne Anmeldung gedacht
+    pub follow_redirects: bool,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(method: &'a str, url: &'a str) -> Self {
+        Request { method, url, auth: None, headers: Vec::new(), body: None, form: None, follow_redirects: false }
+    }
+
+    /// Anmeldung mit Zugriffstoken (`Authorization: Bearer …`)
+    pub fn bearer(mut self, token: &str) -> Self {
+        self.headers.push(("Authorization", format!("Bearer {token}")));
+        self
+    }
+}
+
+/// Fehlertext beginnt mit „nicht erreichbar“ – der Aufrufer setzt den Namen des Dienstes davor.
+pub fn send(r: &Request) -> Result<Resp, String> {
+    let dir = crate::paths::secret_dir().join(format!("curl-{}", crate::model::new_id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let res = send_in(r, &dir);
+    for f in ["body.in", "body.out", "headers.out"] {
+        crate::sshpkg::wipe_and_delete(&dir.join(f));
+    }
+    let _ = std::fs::remove_dir(&dir);
+    res
+}
+
+fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
+    let (body_in, body_out, head_out) = (dir.join("body.in"), dir.join("body.out"), dir.join("headers.out"));
+    let mut cfg = String::new();
+    cfg += &format!("url = {}\nrequest = {}\n", q(r.url)?, q(r.method)?);
+    // globoff: Klammern in Adressen (IPv6, vorab signierte Download-Adressen) wörtlich nehmen
+    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nnoproxy = \"127.0.0.1,localhost\"\nuser-agent = \"RemoteManager\"\n";
+    if cfg!(windows) {
+        cfg += "ssl-revoke-best-effort\n";
+        if std::env::var_os("HTTPS_PROXY").or_else(|| std::env::var_os("https_proxy")).is_some() {
+            // Anmeldung am Firmen-Proxy mit dem Windows-Konto (Negotiate/NTLM), nur falls der Proxy danach fragt
+            cfg += "proxy-anyauth\nproxy-user = \":\"\n";
+        }
+    }
+    if r.follow_redirects {
+        cfg += "location\nmax-redirs = 5\nproto-redir = \"=https\"\n";
+    }
+    if let Some((u, p)) = r.auth {
+        cfg += &format!("user = {}\n", q(&format!("{u}:{p}"))?);
+    }
+    for (k, v) in &r.headers {
+        cfg += &format!("header = {}\n", q(&format!("{k}: {v}"))?);
+    }
+    if let Some(b) = r.body {
+        crate::sshpkg::write_user_only(&body_in, b).map_err(|e| e.to_string())?;
+        cfg += &format!("data-binary = {}\n", q(&format!("@{}", body_in.display()))?);
+    }
+    if let Some(f) = &r.form {
+        cfg += &format!("data = {}\n", q(f)?);
+    }
+    cfg += &format!("output = {}\ndump-header = {}\nwrite-out = \"%{{http_code}}\"\n", q(&body_out.display().to_string())?, q(&head_out.display().to_string())?);
+
+    let mut cmd = Command::new(curl_exe());
+    // -q als erstes Argument: keine .curlrc lesen (dort könnte z. B. „insecure“ die Zertifikatsprüfung abschalten)
+    cmd.args(["-q", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::platform::CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("nicht erreichbar: curl konnte nicht gestartet werden ({e})"))?;
+    child.stdin.take().unwrap().write_all(cfg.as_bytes()).map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let status: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+    if status == 0 {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "nicht erreichbar".into() } else { format!("nicht erreichbar: {err}") });
+    }
+    if !out.status.success() {
+        // Statuszeile kam an, die Übertragung brach aber ab – ein halber Inhalt ist kein Ergebnis
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("nicht erreichbar: Übertragung abgebrochen ({err})"));
+    }
+    // letzter Header-Block (nach evtl. „100 Continue“ / Weiterleitungen)
+    let head = std::fs::read_to_string(&head_out).unwrap_or_default();
+    let last_block = head.replace("\r\n", "\n").split("\n\n").filter(|b| b.trim_start().starts_with("HTTP/")).last().unwrap_or("").to_string();
+    let headers = last_block
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .collect();
+    let body = std::fs::read(&body_out).unwrap_or_default();
+    Ok(Resp { status, headers, body })
+}
+
+/// Unverschlüsseltes http ist nur zum eigenen Rechner erlaubt (Tests): Host genau „127.0.0.1“ oder „localhost“.
+/// Ein bloßer Vergleich des Anfangs ließe auch „http://localhost.fremd.example“ oder „http://localhost:1@fremd.example“ durch.
+pub fn is_local_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+    (host == "127.0.0.1" || host == "localhost") && port.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Adresse im Standardbrowser öffnen (nur https; http ausschließlich für localhost)
+pub fn open_browser(url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || is_local_http(url)) {
+        return Err("Ungültige Anmeldeadresse".into());
+    }
+    #[cfg(windows)]
+    let r = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(not(windows))]
+    let r = Command::new("xdg-open").arg(url).spawn();
+    r.map(|_| ()).map_err(|e| format!("Browser konnte nicht geöffnet werden: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting_and_encoding() {
+        assert!(q("a\"b\\c").unwrap() == "\"a\\\"b\\\\c\"" && q("a\nb").is_err());
+        assert_eq!(enc("Mein Tresor.rmv"), "Mein%20Tresor.rmv");
+        assert_eq!(form(&[("a", "1 2"), ("b", "x&y=z")]), "a=1%202&b=x%26y%3Dz");
+        assert!(is_local_http("http://127.0.0.1:18555/x") && is_local_http("http://localhost") && is_local_http("http://localhost:8080?a=1"));
+        for bad in ["http://localhost.fremd.example", "http://127.0.0.1.fremd.example/", "http://localhost:1@fremd.example/", "http://localhost@fremd.example", "https://localhost", "http://fremd.example"] {
+            assert!(!is_local_http(bad), "{bad}");
+        }
+    }
+}

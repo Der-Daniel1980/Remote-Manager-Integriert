@@ -32,13 +32,24 @@ pub struct Job {
 /// Weckt die Oberfläche, sobald eine Meldung im Kanal liegt (statt regelmäßig nachzusehen)
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Laufende RDP-Sitzungen zu einem Ziel, die sich dessen Eintrag in der Windows-Anmeldeinformationsverwaltung teilen
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Sessions {
+    count: usize,
+    /// eigener Eintrag des Benutzers, den die erste Sitzung vorgefunden und überschrieben hat – wird wiederhergestellt,
+    /// sobald die letzte Sitzung endet (egal welche das ist)
+    #[cfg(windows)]
+    previous: Option<crate::platform::CredEntry>,
+}
+
 #[derive(Clone)]
 pub struct Launcher {
     tx: Sender<Msg>,
     notify: Notify,
     /// laufende Sitzungen je TERMSRV-Ziel (Windows)
     #[cfg_attr(not(windows), allow(dead_code))]
-    active: Arc<Mutex<HashMap<String, usize>>>,
+    active: Arc<Mutex<HashMap<String, Sessions>>>,
 }
 
 #[cfg(windows)]
@@ -137,6 +148,13 @@ pub fn sweep_leftovers() {
             if (name.starts_with("ssh-") || name.starts_with("pub-") || name.starts_with("gen-")) && old {
                 crate::sshpkg::wipe_and_delete(&e.path());
             }
+            // Ordner eines abgebrochenen HTTP-Aufrufs: die Antwort darin kann ein App-Passwort oder Token enthalten
+            if name.starts_with("curl-") && old {
+                for f in ["body.in", "body.out", "headers.out"] {
+                    crate::sshpkg::wipe_and_delete(&e.path().join(f));
+                }
+                let _ = std::fs::remove_dir(e.path());
+            }
             if let Some(rest) = name.strip_prefix("key-") {
                 let pid: u32 = rest.split('-').next().and_then(|p| p.parse().ok()).unwrap_or(0);
                 if pid == 0 || !is_pid_alive(pid) {
@@ -152,7 +170,9 @@ pub fn sweep_leftovers() {
             .args(["/FI", "IMAGENAME eq mstsc.exe", "/NH"])
             .creation_flags(crate::platform::CREATE_NO_WINDOW)
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("mstsc.exe"))
+            // lässt sich das nicht sicher feststellen (tasklist fehlgeschlagen), gilt mstsc als laufend – sonst würden
+            // Anmeldungen laufender Sitzungen entfernt
+            .map(|o| !o.status.success() || String::from_utf8_lossy(&o.stdout).to_lowercase().contains("mstsc.exe"))
             .unwrap_or(true);
         if !running {
             for e in crate::platform::cred_enumerate("TERMSRV/*") {
@@ -202,12 +222,29 @@ impl Launcher {
         let target = format!("TERMSRV/{}", c.host.trim());
         let passes = o.get("logon") == "normal" && job.cred.as_ref().is_some_and(|cr| !cr.password.is_empty());
         let keep = job.cleanup == CLEANUP_KEEP;
-        let mut previous = None;
+        let track = passes && !keep;
         if passes {
             let cr = job.cred.as_ref().unwrap();
-            previous = cred_read(&target, TYPE_GENERIC).filter(|e| !e.is_ours());
+            // Schreiben und Zählen unter derselben Sperre wie das spätere Entfernen: sonst könnte eine gerade endende
+            // Sitzung den Eintrag löschen, den diese neue eben geschrieben hat.
+            let mut map = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let foreign = cred_read(&target, TYPE_GENERIC).filter(|e| !e.is_ours());
             cred_write(&target, &cr.rdp_user(), &cr.password, if keep { PERSIST_LOCAL_MACHINE } else { PERSIST_SESSION }, MARKER)?;
+            if track {
+                let s = map.entry(target.clone()).or_default();
+                s.count += 1;
+                if s.previous.is_none() {
+                    s.previous = foreign;
+                }
+            }
         }
+        // Scheitert der Start danach, den Eintrag wieder freigeben – ein Kennwort soll keinen fehlgeschlagenen Start überleben
+        let give_up = |e: String| -> String {
+            if track {
+                release(&self.active, &target);
+            }
+            e
+        };
         let lines = rdp::build_lines(c, job.cred.as_ref(), o);
         let switches = rdp::mstsc_switches(o);
         let mstsc = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32\\mstsc.exe");
@@ -216,9 +253,9 @@ impl Launcher {
         let child = if job.launch_mode == LAUNCH_FILE {
             let safe: String = c.name.chars().map(|ch| if "\\/:*?\"<>|".contains(ch) { '_' } else { ch }).collect();
             let dir = paths::local_dir().join("rdp").join(&crate::model::new_id()[..8]);
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&dir).map_err(|e| give_up(e.to_string()))?;
             let file = dir.join(format!("{}.rdp", if safe.trim().is_empty() { "Verbindung" } else { safe.trim() }));
-            std::fs::write(&file, rdp::to_bytes(&lines)).map_err(|e| e.to_string())?;
+            std::fs::write(&file, rdp::to_bytes(&lines)).map_err(|e| give_up(e.to_string()))?;
             temp_file = Some(file.clone());
             Command::new(&mstsc).arg(&file).args(&switches).creation_flags(0).spawn()
         } else {
@@ -226,29 +263,20 @@ impl Launcher {
         };
         let mut child = match child {
             Ok(ch) => ch,
-            Err(e) => {
-                if passes && !keep {
-                    remove_credential(&target, previous.as_ref());
-                }
-                return Err(format!("mstsc konnte nicht gestartet werden: {e}"));
-            }
+            Err(e) => return Err(give_up(format!("mstsc konnte nicht gestartet werden: {e}"))),
         };
 
-        let track = passes && !keep;
-        if track {
-            *self.active.lock().unwrap().entry(target.clone()).or_insert(0) += 1;
-        }
         let active = self.active.clone();
         let after60 = job.cleanup == CLEANUP_AFTER_60;
         std::thread::spawn(move || {
             if track && after60 {
                 std::thread::sleep(Duration::from_secs(60));
-                release(&active, &target, previous.as_ref());
+                release(&active, &target);
                 let _ = child.wait();
             } else {
                 let _ = child.wait();
                 if track {
-                    release(&active, &target, previous.as_ref());
+                    release(&active, &target);
                 }
             }
             if let Some(f) = temp_file {
@@ -464,13 +492,13 @@ fn remove_credential(target: &str, previous: Option<&crate::platform::CredEntry>
 }
 
 #[cfg(windows)]
-fn release(active: &Arc<Mutex<HashMap<String, usize>>>, target: &str, previous: Option<&crate::platform::CredEntry>) {
+fn release(active: &Arc<Mutex<HashMap<String, Sessions>>>, target: &str) {
     let mut map = active.lock().unwrap_or_else(|e| e.into_inner());
-    let n = map.entry(target.to_string()).or_insert(1);
-    *n = n.saturating_sub(1);
-    if *n == 0 {
-        map.remove(target);
-        remove_credential(target, previous);
+    let Some(s) = map.get_mut(target) else { return };
+    s.count = s.count.saturating_sub(1);
+    if s.count == 0 {
+        let s = map.remove(target).unwrap_or_default();
+        remove_credential(target, s.previous.as_ref());
     }
 }
 
@@ -515,7 +543,17 @@ fn open_terminal(helper: &Path, pkg: &Path, title: &str, mode: &str) -> Result<(
     tries.push(("xterm".into(), vec!["-T".into(), title.into(), "-e".into(), h.clone(), "run".into(), p.clone()]));
     for (exe, args) in tries {
         if let Some(path) = find_in_path(&exe) {
-            return Command::new(path).args(&args).stdin(Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("{exe}: {e}"));
+            // auf das Ende warten (in einem eigenen Thread), sonst bleibt je Start ein beendeter Prozess als Zombie stehen
+            return Command::new(path)
+                .args(&args)
+                .stdin(Stdio::null())
+                .spawn()
+                .map(|mut child| {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                })
+                .map_err(|e| format!("{exe}: {e}"));
         }
     }
     Err("Kein Terminalprogramm gefunden (konsole, gnome-terminal, xterm …).".into())

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Baut den Remote Manager unter Linux. Mit „install“ zusätzlich nach ~/.local (Programm, KDE-Startmenü, Symbol).
-#   ./build-linux.sh            -> target/release/remote-manager (+ remote-manager-ssh)
+#   ./build-linux.sh            -> target/release/remote-manager (+ remote-manager-ssh, remote-manager-cli)
 #   ./build-linux.sh install    -> zusätzlich ~/.local/bin, ~/.local/share/applications, Symbol
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,6 +19,7 @@ cargo build --release
 if [[ "${1:-}" == "install" ]]; then
     install -Dm755 target/release/remote-manager      "$HOME/.local/bin/remote-manager"
     install -Dm755 target/release/remote-manager-ssh  "$HOME/.local/bin/remote-manager-ssh"
+    install -Dm755 target/release/remote-manager-cli  "$HOME/.local/bin/remote-manager-cli"
     install -Dm644 packaging/remote-manager.desktop   "$HOME/.local/share/applications/remote-manager.desktop"
     install -Dm644 packaging/remote-manager.png       "$HOME/.local/share/icons/hicolor/256x256/apps/remote-manager.png"
     command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true

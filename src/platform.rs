@@ -3,6 +3,11 @@
 //! Linux: Secret Service (KWallet / GNOME Keyring) über `secret-tool` für das automatische Entsperren.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+
+/// So lange wartet ein Schreiber höchstens auf die Schreibsperre am Tresor (docs/AUTOMATION.md §1: 10 s, dann „busy“).
+/// Tests setzen den Wert herunter.
+pub static WRITE_LOCK_WAIT_MS: AtomicU64 = AtomicU64::new(10_000);
 
 pub fn auto_unlock_marker(vault: &Path) -> PathBuf {
     let (id, _) = crate::vault::path_id(vault);
@@ -214,6 +219,71 @@ mod win {
         crate::vault::path_id(vault).0[..12].to_string()
     }
 
+    /// Schreibsperre am Tresor für „lesen → zusammenführen → schreiben“, gemeinsam mit der C#-Version
+    /// (docs/AUTOMATION.md §1): benannter Mutex „Local\RemoteManager-write-<InstanzId>“. Sie gilt, solange der Wert lebt.
+    /// Ein Windows-Mutex gehört dem Thread, der ihn belegt hat: derselbe Thread bekäme ihn ein zweites Mal sofort, und
+    /// freigeben darf nur er – das Handle (ein Zeiger) verhindert, dass die Sperre in einen anderen Thread wandert.
+    pub struct WriteLock(windows_sys::Win32::Foundation::HANDLE);
+
+    /// Name des Mutex der Schreibsperre – in beiden Versionen gleich, sonst sperren sie sich nicht gegenseitig
+    pub fn write_lock_name(vault: &Path) -> String {
+        format!("Local\\RemoteManager-write-{}", instance_id(vault))
+    }
+
+    impl WriteLock {
+        /// Wartet höchstens `wait_ms`. Ok(None): die Sperre blieb so lange belegt.
+        pub fn acquire(vault: &Path, wait_ms: u64) -> Result<Option<WriteLock>, String> {
+            use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+            use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+            let name = wide(&write_lock_name(vault));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+            unsafe {
+                let mutex = loop {
+                    let mutex = CreateMutexW(null(), 0, name.as_ptr());
+                    if !mutex.is_null() {
+                        break mutex;
+                    }
+                    let error = GetLastError();
+                    // „Zugriff verweigert“: ein Programm mit höheren Rechten hat den Mutex angelegt und hält ihn – das ist
+                    // „belegt“, kein Fehler. Warten, bis es fertig ist (der Mutex verschwindet mit seinem letzten Besitzer).
+                    if error != ERROR_ACCESS_DENIED {
+                        return Err(format!("Schreibsperre am Tresor: {}", std::io::Error::from_raw_os_error(error as i32)));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                };
+                // 0xFFFFFFFF hieße „unbegrenzt“
+                match WaitForSingleObject(mutex, wait_ms.min(0xFFFF_FFFE) as u32) {
+                    // WAIT_ABANDONED: der vorige Besitzer wurde beendet, ohne freizugeben – die Sperre gehört jetzt uns.
+                    // Eine halb geschriebene Datei kann es dabei nicht geben (geschrieben wird daneben, dann umbenannt).
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(WriteLock(mutex))),
+                    WAIT_TIMEOUT => {
+                        CloseHandle(mutex);
+                        Ok(None)
+                    }
+                    _ => {
+                        let e = std::io::Error::last_os_error();
+                        CloseHandle(mutex);
+                        Err(format!("Schreibsperre am Tresor: {e}"))
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for WriteLock {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::ReleaseMutex;
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     /// Signal „Fenster nach vorn holen“, das ein zweiter Start (C# oder Rust) an die laufende Instanz schickt
     pub struct Activation(windows_sys::Win32::Foundation::HANDLE);
 
@@ -233,14 +303,18 @@ mod win {
     /// „Local\RemoteManager-activate-<id>“. Ok = wir laufen als Erste (der Mutex bleibt bis Programmende belegt),
     /// Err = eine Instanz läuft schon und wurde gebeten, ihr Fenster nach vorn zu holen.
     pub fn claim_instance(vault: &Path) -> Result<Option<Activation>, ()> {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
         use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
         let id = instance_id(vault);
+        let (mutex_name, event_name) = (wide(&format!("Local\\RemoteManager-{id}")), wide(&format!("Local\\RemoteManager-activate-{id}")));
         unsafe {
-            let mutex = CreateMutexW(null(), 1, wide(&format!("Local\\RemoteManager-{id}")).as_ptr());
-            let running = !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
-            let event = CreateEventW(null(), 0, 0, wide(&format!("Local\\RemoteManager-activate-{id}")).as_ptr());
+            let mutex = CreateMutexW(null(), 1, mutex_name.as_ptr());
+            // den Fehlercode sofort lesen – jede weitere Systemfunktion (auch das Freigeben von Speicher) kann ihn ändern
+            let error = GetLastError();
+            // „Zugriff verweigert“: der Mutex gehört einer Instanz mit höheren Rechten – auch dann läuft schon eine
+            let running = if mutex.is_null() { error == ERROR_ACCESS_DENIED } else { error == ERROR_ALREADY_EXISTS };
+            let event = CreateEventW(null(), 0, 0, event_name.as_ptr());
             if running {
                 // Die laufende Instanz darf ihr Fenster in den Vordergrund holen (sonst blinkt nur die Taskleiste)
                 AllowSetForegroundWindow(ASFW_ANY);
@@ -248,7 +322,9 @@ mod win {
                     SetEvent(event);
                     CloseHandle(event);
                 }
-                CloseHandle(mutex);
+                if !mutex.is_null() {
+                    CloseHandle(mutex);
+                }
                 return Err(());
             }
             Ok((!event.is_null()).then_some(Activation(event)))
@@ -292,6 +368,44 @@ mod unix {
     pub fn restrict_dir_to_user(p: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
+    }
+
+    /// Schreibsperre am Tresor für „lesen → zusammenführen → schreiben“ (docs/AUTOMATION.md §1): Dateisperre auf
+    /// `<lokaler Ordner>/write-<TresorId>.lock`. Sie gilt, solange der Wert lebt. Anders als der Windows-Mutex sperrt sie
+    /// auch gegen denselben Thread – wer sie hält, darf sie nicht noch einmal anfordern.
+    pub struct WriteLock(std::fs::File);
+
+    impl WriteLock {
+        /// Wartet höchstens `wait_ms`. Ok(None): die Sperre blieb so lange belegt.
+        pub fn acquire(vault: &Path, wait_ms: u64) -> Result<Option<WriteLock>, String> {
+            use std::time::{Duration, Instant};
+            let (id, _) = crate::vault::path_id(vault);
+            let path = crate::paths::local_dir().join(format!("write-{id}.lock"));
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+                .map_err(|e| format!("Schreibsperre {}: {e}", path.display()))?;
+            let end = Instant::now() + Duration::from_millis(wait_ms);
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(Some(WriteLock(file))),
+                    Err(std::fs::TryLockError::WouldBlock) => {}
+                    Err(std::fs::TryLockError::Error(e)) => return Err(format!("Schreibsperre {}: {e}", path.display())),
+                }
+                if Instant::now() >= end {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for WriteLock {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
     }
 
     pub fn secret_tool_available() -> bool {

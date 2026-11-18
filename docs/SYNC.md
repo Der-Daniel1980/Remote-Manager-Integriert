@@ -1,7 +1,7 @@
-# Ordner und Nextcloud-Abgleich – gemeinsame Spezifikation (C# und Rust)
+# Ordner, Nextcloud- und OneDrive-Abgleich – gemeinsame Spezifikation (C# und Rust)
 
 Beide Versionen (C# und Rust) MÜSSEN sich exakt daran halten,
-weil sie denselben Tresor lesen, schreiben und über Nextcloud abgleichen.
+weil sie denselben Tresor lesen, schreiben und über Nextcloud bzw. OneDrive abgleichen.
 
 ## 1. Datenmodell-Erweiterungen (im verschlüsselten Tresorinhalt)
 
@@ -132,7 +132,8 @@ für bis zu 3 Versuche:
 nach 3 Versuchen: Fehler „mehrfach gleichzeitig geändert“, nächster Anlass gleicht erneut ab
 ```
 Ergänzungen (beide Versionen):
-- „Inhaltlich gleich“ = Listen nach Id/Schlüssel sortiert verglichen. Entspricht das Merge-Ergebnis dem entfernten Stand,
+- „Inhaltlich gleich“ = Listen nach Id/Schlüssel sortiert verglichen, Zeitstempel als Zeitpunkt (nicht als Text: beide
+  Versionen schreiben denselben Zeitpunkt verschieden) und Zeilenenden vereinheitlicht. Entspricht das Merge-Ergebnis dem entfernten Stand,
   wird es nur lokal übernommen und NICHT hochgeladen – sonst laden zwei Rechner endlos gegenseitig hoch.
 - Der gespeicherte ETag entscheidet nur noch den Sonderfall „kein Schlüssel passt“ (s. o.); alles andere fällt über den Inhalt. Da jede Abfrage die
   Datei ohnehin lädt, kostet das nur das Entschlüsseln (ohne PBKDF2, Schlüssel liegt im Speicher).
@@ -144,6 +145,13 @@ Ergänzungen (beide Versionen):
 - Hat die entfernte Datei Salt+Runden von **vor einer eigenen Passwortänderung in dieser Sitzung**, wird sie mit dem
   eigenen alten Schlüssel geöffnet, nicht nachgefragt, das neue lokale Passwort bleibt und das Ergebnis wird immer
   hochgeladen (sonst würde die eigene Änderung rückgängig gemacht). Der alte Schlüssel liegt nur im Speicher bis zum Sperren.
+- Übernimmt ein Rechner über ein Ziel ein neues Master-Passwort (Schlüssel der entfernten Datei), behält er den bisherigen
+  Schlüssel bis zum Sperren als „eigenen alten“ – genau wie nach einer eigenen Passwortänderung. Liegt die Datei bei einem
+  zweiten Ziel noch unter dem alten Schlüssel, wird sie damit ohne Nachfrage geöffnet und unter dem neuen hochgeladen.
+- Das Ergebnis eines Abgleichs, der vor dem Sperren, Trennen oder Neuverbinden gestartet wurde, wird vollständig verworfen:
+  weder Schlüssel und Daten noch ETag/Pending werden übernommen, und es wird nicht nach einem Passwort gefragt. (Ein ETag
+  ohne den zugehörigen Stand ließe den nächsten Abgleich eine fremde Datei als „unseren früheren Stand“ überschreiben.)
+- Liefert das Ziel keinen ETag, wird eine vorhandene Datei nicht überschrieben (Fehler statt bedingungslosem Schreiben).
 - Wann: nach dem Entsperren, ca. 2 s nach jedem lokalen Speichern (Pending=true setzen), per Knopf „Jetzt abgleichen“,
   beim Aktivieren des Fensters wenn der letzte Abgleich > 2 min her ist.
 - Fehler (offline, 401, 5xx) blockieren nie die Arbeit: lokale Kopie bleibt maßgeblich, Status zeigt den Fehler,
@@ -163,3 +171,101 @@ Ergänzungen (beide Versionen):
 Zugangsdaten-Dialog: Knopf „In den Tresor übernehmen“, wenn `KeyFile` gesetzt und `PrivateKey` leer: Datei lesen
 (Prüfungen wie beim Import: kein .ppk, enthält „PRIVATE KEY-----“), `PrivateKey` setzen (LF-Zeilenenden, abschließendes `\n`),
 `PublicKey` aus `<Datei>.pub` falls vorhanden, `KeyFile` leeren, `Modified` setzen. Die Originaldatei bleibt unverändert liegen.
+
+## 6. OneDrive
+
+OneDrive ist ein zweites Abgleichsziel neben Nextcloud. Die Datei ist dieselbe verschlüsselte `.rmv`-Datei, der Ablauf
+ist §4.4 (der **Inhalt** entscheidet, zusammenführen nach §3, nach dem Schreiben nachsehen). Nextcloud und OneDrive
+können gleichzeitig verbunden sein; abgeglichen wird nacheinander, jedes Ziel hat eigenen Status, ETag und `Pending`.
+Wo in §4.4 „Nextcloud“ steht, gilt für OneDrive dasselbe mit den Lese-/Schreibregeln aus §6.2 bzw. §6.3.
+
+Es gibt zwei Wege. Beide zeigen bei gleichen Vorgaben auf **dieselbe Datei** (`RemoteManager/vault.rmv` unter der
+OneDrive-Wurzel) – ein Rechner mit OneDrive-Client kann den Ordner-Weg nutzen, ein anderer (z. B. Linux) die
+Direkt-Anmeldung.
+
+### 6.1 Lokale Konfiguration
+Datei `onedrive-<TresorId>.xml` im lokalen Ordner (wie §4.1):
+
+```xml
+<OneDriveConfig>
+  <Mode>folder|graph</Mode>
+  <File>C:\Users\…\OneDrive - Firma\RemoteManager\vault.rmv</File>  <!-- nur folder: voller Pfad der Abgleichsdatei -->
+  <ClientId>00000000-0000-0000-0000-000000000000</ClientId>          <!-- nur graph: Anwendungs-ID der App-Registrierung -->
+  <Tenant>common</Tenant>            <!-- nur graph: common | organizations | consumers | Domäne | Verzeichnis-ID -->
+  <Account>Anzeigename</Account>     <!-- nur graph, nur zur Anzeige -->
+  <RemotePath>RemoteManager/vault.rmv</RemotePath>                   <!-- nur graph: Pfad ab der OneDrive-Wurzel -->
+  <ETag>…</ETag>
+  <Pending>true|false</Pending>
+</OneDriveConfig>
+```
+Nicht benutzte Elemente bleiben leer. Das Refresh-Token (nur graph) liegt NICHT in dieser Datei: Windows DPAPI
+(CurrentUser) in `onedrive-<TresorId>.bin`, Entropie `RemoteManager|OneDrive|<voller Tresorpfad klein>`; Linux
+`secret-tool store … application remote-manager onedrive <TresorId>`.
+
+### 6.2 Ordner-Weg (`Mode=folder`)
+Die Abgleichsdatei liegt in einem Ordner, den ein OneDrive-Client synchronisiert (Windows: der eingebaute; Linux: z. B.
+`onedrive` von abraunegg oder ein rclone-Mount). Das Programm selbst spricht nicht mit Microsoft.
+- Vorschlag für `File`: `<OneDrive-Ordner>\RemoteManager\vault.rmv`; OneDrive-Ordner aus den Umgebungsvariablen
+  `OneDriveCommercial`, sonst `OneDrive`, sonst `OneDriveConsumer` (Windows) bzw. `~/OneDrive` (Linux).
+- `File` darf nicht der lokale Tresor selbst sein (gleicher Pfad) – der Abgleich braucht zwei getrennte Dateien.
+- ETag = SHA-256 des Dateiinhalts als Hex in Kleinbuchstaben.
+- Lesen: Datei lesen → Inhalt + ETag; nicht vorhanden = „noch nicht vorhanden“.
+- Schreiben mit `If-Match`: Datei erneut lesen, ETag vergleichen, weicht er ab → Konflikt (nächster Versuch).
+  Ohne vorhandene Datei: existiert sie inzwischen doch → Konflikt. Geschrieben wird in `<File>.tmp` im selben Ordner und
+  dann über die Zieldatei umbenannt (ersetzend); schlägt das Umbenennen fehl (Datei vom Client gesperrt), direkt
+  überschreiben und die `.tmp`-Datei löschen. Elternordner werden angelegt.
+- Nachsehen: ohne Wartezeit erneut lesen und byte-genau vergleichen.
+- Konfliktkopien des OneDrive-Clients (`vault-RECHNERNAME.rmv`) werden nicht ausgewertet: der betroffene Rechner hat
+  seine Änderungen lokal und führt sie beim nächsten Abgleich wieder zusammen (wie §4.4 „heilt sich“).
+
+### 6.3 Direkt-Anmeldung (`Mode=graph`, Microsoft Graph)
+Voraussetzung ist eine **App-Registrierung** in Microsoft Entra (einmalig, durch den Benutzer oder den Entra-Admin):
+Plattform „Mobilgerät- und Desktopanwendungen“ mit Umleitungs-URI `http://localhost`, delegierte Graph-Berechtigungen
+`Files.ReadWrite` und `offline_access`, kein Geheimnis (öffentlicher Client). Ihre Anwendungs-ID ist `ClientId`.
+`Tenant` ist bei einer Registrierung nur für die eigene Organisation deren Domäne oder Verzeichnis-ID, sonst `common`.
+
+Adressen: `{Login} = https://login.microsoftonline.com`, `{Graph} = https://graph.microsoft.com/v1.0`. Nur für Tests
+dürfen die Umgebungsvariablen `RM_ONEDRIVE_LOGIN` und `RM_ONEDRIVE_GRAPH` sie ersetzen – ausschließlich durch Adressen,
+die mit `http://127.0.0.1` oder `http://localhost` beginnen (alles andere wird ignoriert).
+
+**Anmeldung** (Authorization Code Flow mit PKCE, Systembrowser):
+1. Auf `127.0.0.1` einen freien Port `P` öffnen (zusätzlich `[::1]:P`, wenn möglich).
+2. `code_verifier` = 32 Zufallsbytes als Base64url ohne Auffüllung; `code_challenge` = Base64url(SHA-256(verifier))
+   ohne Auffüllung; `state` = 16 Zufallsbytes als Hex.
+3. Browser öffnen: `{Login}/{Tenant}/oauth2/v2.0/authorize?client_id=…&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A{P}`
+   `&response_mode=query&scope=Files.ReadWrite%20offline_access&state=…&code_challenge=…&code_challenge_method=S256&prompt=select_account`
+4. Auf `GET /?code=…&state=…` warten. `state` muss stimmen; `error=…` → Meldung aus `error_description`. Antwort: kurze
+   HTML-Seite („Anmeldung abgeschlossen“). Alle anderen Anfragen: 404. Abbruch nach 10 Minuten oder durch den Benutzer.
+5. `POST {Login}/{Tenant}/oauth2/v2.0/token` (Formular): `client_id`, `grant_type=authorization_code`, `code`,
+   `redirect_uri` (wie in 3), `code_verifier`, `scope` → JSON mit `access_token` und `refresh_token`.
+6. `GET {Graph}/me/drive?$select=id,driveType,owner` → `Account` = `owner.user.displayName` (nur Anzeige; Fehler egal).
+
+**Je Abgleich:** `POST …/token` mit `grant_type=refresh_token`, `refresh_token`, `client_id`, `scope` → `access_token`.
+Enthält die Antwort ein neues `refresh_token`, wird es sofort gespeichert – aber nur, wenn dort noch das eben benutzte
+liegt (wurde inzwischen getrennt oder neu verbunden, schreibt dieser Abgleich nichts zurück). Fehler `invalid_grant` oder
+`interaction_required` → Status „OneDrive-Anmeldung erneuern“ (wie 401 bei Nextcloud).
+
+**Datei:** `{Graph}/me/drive/root:/{RemotePath}` – jedes Pfadsegment URL-kodiert, alle Aufrufe mit
+`Authorization: Bearer <access_token>`.
+- Lesen: `GET {Datei}?select=id,eTag,@microsoft.graph.downloadUrl` → 404 = noch nicht vorhanden; sonst die
+  `@microsoft.graph.downloadUrl` (muss `https://` sein) **ohne** Authorization abrufen → Inhalt. ETag = Eigenschaft `eTag`.
+  Fehlt die Eigenschaft: `GET {Datei}:/content` (mit Authorization) → 302 mit `Location` → diese Adresse ohne Authorization
+  abrufen.
+- Schreiben: `PUT {Datei}:/content` mit `Content-Type: application/octet-stream`; vorhandene Datei mit Kopfzeile
+  `If-Match: <eTag>`, neue Datei mit `?@microsoft.graph.conflictBehavior=fail`. 200/201 → `eTag` aus der JSON-Antwort.
+  412 oder 409 → Konflikt (nächster Versuch). `If-Match` ist für diesen Aufruf nicht zugesichert – den Schutz vor
+  gleichzeitigem Schreiben leistet das Nachsehen (1 s warten wie bei Nextcloud).
+- Ordner: vor dem ersten Hochladen jeden Elternordner anlegen – `POST {Graph}/me/drive/root/children` bzw.
+  `POST {Graph}/me/drive/root:/{Elternpfad}:/children` mit `{"name":"…","folder":{},"@microsoft.graph.conflictBehavior":"fail"}`;
+  201 und 409 (vorhanden) sind in Ordnung.
+- 401 → Anmeldung erneuern; 403 → Zugriff verweigert; 507 → Speicher voll.
+
+Tests: Simulator `tools/mock_onedrive.py` (Anmeldung mit PKCE-Prüfung, Token-Erneuerung mit Wechsel des Refresh-Tokens,
+Graph-Dateizugriff, `POST /_sticky` und `POST /_inject?path=…` wie beim Nextcloud-Simulator).
+
+### 6.4 Einrichten
+- Menü „Mehr“: „OneDrive verbinden …“ → Weg wählen. Ordner-Weg: Datei wählen/bestätigen. Direkt: Anwendungs-ID und
+  Mandant eingeben → Anmeldung im Browser → Pfad (Vorschlag `RemoteManager/vault.rmv`). Danach wie §4.5: Master-Passwort
+  bestätigen (Hinweis bei weniger als 12 Zeichen), verknüpfte Schlüsseldateien anbieten, sofort abgleichen.
+- Sperrbildschirm ohne lokalen Tresor: „Aus OneDrive laden“ (Ordner-Weg: Datei wählen; Direkt: Anmeldung + Pfad).
+- „OneDrive trennen“: Konfiguration und Refresh-Token lokal löschen (die Datei in OneDrive bleibt).

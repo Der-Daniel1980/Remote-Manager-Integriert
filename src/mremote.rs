@@ -132,7 +132,7 @@ fn walk(n: &Element, folder: &str, parent: Option<&Element>, d: &mut VaultData, 
     // Importierte Verbindungen nutzen nie automatisch die Standard-Zugangsdaten (Host könnte fremd sein)
     c.credential_id = CRED_NONE.into();
     c.name = crate::rdp::clean(&name);
-    c.group = folder.to_string();
+    c.group = normalize_folder(folder);
     c.host = n.attr("Hostname").trim().to_string();
     c.notes = n.attr("Descr").to_string();
     if let Ok(p) = n.attr("Port").parse::<u16>() {
@@ -163,7 +163,7 @@ fn walk(n: &Element, folder: &str, parent: Option<&Element>, d: &mut VaultData, 
                 "-i" if i + 1 < opts.len() => {
                     let k = &opts[i + 1];
                     // UNC-/Gerätepfade nie anfassen (Windows würde sich am fremden Server anmelden → NTLM-Hash)
-                    if k.starts_with("\\\\") || k.starts_with("//") {
+                    if crate::paths::is_network_path(k) {
                         r.notes.push(format!("{name}: Schlüsselpfad im Netzwerk ({k}) nicht übernommen."));
                     } else {
                         key_file = Some(k.clone());

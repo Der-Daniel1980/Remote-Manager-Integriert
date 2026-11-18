@@ -68,6 +68,16 @@ pub fn now_utc() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
+/// Zeitstempel für eine Änderung an einem vorhandenen Eintrag: jetzt – aber auf jeden Fall später als sein bisheriges
+/// `Modified`. Stammt das von einem Rechner, dessen Uhr vorgeht, würde eine Änderung mit „jetzt“ beim Zusammenführen
+/// gegen den alten Stand verlieren (und eine Löschung den Eintrag wieder auftauchen lassen).
+pub fn now_after(previous: &str) -> String {
+    let now = chrono::Utc::now().timestamp_micros();
+    let before = ts(previous);
+    let at = if before != i64::MIN && before >= now { before + 1 } else { now };
+    chrono::DateTime::from_timestamp_micros(at).unwrap_or_else(chrono::Utc::now).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
 /// Zeitstempel als Mikrosekunden seit 1970 (UTC); fehlend/„nie“ = i64::MIN
 pub fn ts(s: &str) -> i64 {
     let s = s.trim();
@@ -303,7 +313,12 @@ impl VaultData {
 
     /// Löschmarke setzen bzw. aktualisieren (für den Abgleich mit anderen Rechnern)
     pub fn tombstone(&mut self, id: &str) {
-        let when = now_utc();
+        self.tombstone_after(id, "");
+    }
+
+    /// Löschmarke für einen Eintrag mit diesem `Modified`: sicher später als sein letzter Stand
+    pub fn tombstone_after(&mut self, id: &str, modified: &str) {
+        let when = now_after(modified);
         match self.deleted.iter_mut().find(|t| t.id == id) {
             Some(t) => t.when = when,
             None => self.deleted.push(Tombstone { id: id.to_string(), when }),
@@ -311,10 +326,19 @@ impl VaultData {
     }
 
     pub fn delete_connections(&mut self, ids: &[String]) {
-        self.connections.retain(|c| !ids.contains(&c.id));
         for id in ids {
-            self.tombstone(id);
+            let modified = self.connections.iter().find(|c| &c.id == id).map(|c| c.modified.clone()).unwrap_or_default();
+            self.tombstone_after(id, &modified);
         }
+        self.connections.retain(|c| !ids.contains(&c.id));
+    }
+
+    /// Anmeldung löschen (mit Löschmarke); Verweise darauf fallen auf „Standard“ zurück
+    pub fn delete_credential(&mut self, id: &str) {
+        let modified = self.credentials.iter().find(|c| c.id == id).map(|c| c.modified.clone()).unwrap_or_default();
+        self.credentials.retain(|c| c.id != id);
+        self.tombstone_after(id, &modified);
+        self.fix_credential_refs();
     }
 
     /// Alle Ordner (ausdrücklich angelegte + aus Verbindungen, inkl. Elternordner), sortiert
@@ -343,10 +367,13 @@ impl VaultData {
     /// Ordner umbenennen/verschieben (inkl. Unterordner und Verbindungen)
     pub fn rename_folder(&mut self, old: &str, new: &str) {
         let (old, new) = (normalize_folder(old), normalize_folder(new));
-        if old.is_empty() || old == new {
+        if old.is_empty() || new.is_empty() || in_folder(&new, &old) {
             return;
         }
+        // Gespeicherte Pfade können anders geschrieben sein („Kunden/Muster“, Leerzeichen am Ende) – der Baum zeigt sie
+        // normalisiert, also muss das Umbenennen sie auch so vergleichen, sonst bleiben solche Verbindungen zurück.
         let map = |p: &str| -> Option<String> {
+            let p = normalize_folder(p);
             if p == old {
                 Some(new.clone())
             } else {

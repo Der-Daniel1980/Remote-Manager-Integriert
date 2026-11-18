@@ -19,7 +19,7 @@ Sonst würden sich zwei gleichzeitig geöffnete Programme gegenseitig Änderunge
 ## Ordner mit Unterordnern
 
 Links steht der Ordnerbaum (z. B. „Firma Muster“ → „Domaincontroller“, „Fileserver“), rechts die Verbindungen des gewählten
-Ordners samt Unterordnern; die Suche durchsucht immer alles. Ordner anlegen über „Neuer Ordner“ oder Rechtsklick im Baum
+Ordners samt Unterordnern; die Suche durchsucht immer alles. Ordner anlegen über „+ Neu → Ordner“, das Plus im Baum oder Rechtsklick
 (Unterordner, umbenennen/verschieben, löschen – nur leere). Verbindungen per Rechtsklick → „Verschieben nach“.
 Intern ist der Ordner ein Pfad wie `Firma Muster / Domaincontroller`.
 
@@ -41,7 +41,106 @@ Sicherheit:
 - Verknüpfte Schlüsseldateien lassen sich mit „In den Tresor übernehmen“ (Zugangsdaten) bzw. beim Verbinden in den Tresor holen –
   dann sind sie auf allen Rechnern verfügbar.
 
+## OneDrive – zusätzlich oder stattdessen
+
+„Mehr → OneDrive verbinden“ bietet zwei Wege; beide meinen bei gleichen Vorgaben dieselbe Datei
+(`RemoteManager/vault.rmv` in OneDrive), Nextcloud und OneDrive dürfen gleichzeitig verbunden sein:
+
+- **OneDrive-Ordner auf diesem Rechner:** Die verschlüsselte Datei liegt im OneDrive-Ordner (Vorschlag unter Windows:
+  `…\OneDrive - Firma\RemoteManager\vault.rmv`), den Transport übernimmt der OneDrive-Client. Keine Anmeldung im Programm.
+  Unter Linux geht das mit jedem Ordner, den ein OneDrive-Client synchronisiert (z. B. `onedrive` von abraunegg, rclone).
+- **Direkt mit Microsoft-Anmeldung:** Das Programm lädt selbst über Microsoft Graph hoch und herunter – auch ohne
+  OneDrive-Client. Dafür braucht es einmalig eine **App-Registrierung** in Microsoft Entra (durch dich oder den Entra-Admin):
+  Plattform „Mobilgerät- und Desktopanwendungen“ mit Umleitungs-URI `http://localhost`, delegierte Graph-Berechtigungen
+  `Files.ReadWrite` und `offline_access`, kein Geheimnis. Im Dialog trägst du die Anwendungs-ID und den Mandanten ein
+  (Domäne oder Verzeichnis-ID; `common` bei einer Registrierung für beliebige Konten) und meldest dich im Browser an.
+  Auf dem Rechner bleibt nur ein Refresh-Token – unter Windows per DPAPI an dein Konto gebunden, unter Linux im Secret Service.
+  **Stand 17.11.2026:** gegen den mitgelieferten Simulator getestet, noch nicht gegen ein echtes Microsoft-Konto
+  (es gibt noch keine App-Registrierung).
+
+Neuer Rechner: im Startbildschirm „Aus OneDrive laden“. Der Abgleich läuft wie bei Nextcloud (Inhalt entscheidet,
+Zusammenführen je Eintrag); kommt über das eine Ziel etwas Neues, geht es anschließend auch an das andere.
+
 Gleiches Format und gleiche Regeln wie die C#-Version: [docs/SYNC.md](docs/SYNC.md).
+
+## Darstellung
+
+Hell, Dunkel oder wie das System, dazu drei Schriftgrößen („Mehr → Darstellung“, Sonne/Mond in der Werkzeugleiste). Gemerkt
+wird das je Rechner in `darstellung.txt` im lokalen Ordner. Farben und Abstände stehen an einer Stelle (`src/widgets.rs`,
+`Palette`); ein Test prüft, dass jede Textfarbe auf ihrer Fläche mindestens 4,5:1 Kontrast hat. Wird das Fenster schmal
+oder die Schrift groß, wandern seltene Knöpfe ins Menü „Mehr“ und hintere Spalten fallen weg; die Mindestgröße des Fensters
+ist so gewählt, dass jeder Dialog hineinpasst (ebenfalls getestet).
+
+Bildschirmfotos ohne Eingriff in Maus oder Einstellungen: `RM_GALLERY=<test-tresor> cargo test --bin remote-manager gallery -- --ignored`
+(Test-Tresor mit `RM_MAKE_VAULT=<pfad> cargo test --test make_vault` anlegen; weitere Schalter stehen am Test in `src/app.rs`).
+
+## Automatisierung (CLI & UI Automation)
+
+Der Remote Manager lässt sich von KI-Agenten und Skripten bedienen, ohne dass ein Mensch Dialoge bestätigen muss.
+Die Regeln gelten für beide Versionen und stehen in [docs/AUTOMATION.md](docs/AUTOMATION.md).
+
+### Kommandozeile `remote-manager-cli`
+
+Liegt neben `remote-manager` und arbeitet mit demselben Tresor – auch während das Fenster offen ist: Jeder Schreiber nimmt
+eine kurze Schreibsperre, führt mit dem Stand auf der Platte zusammen und schreibt dann; das Fenster lädt Änderungen
+binnen etwa 2 Sekunden nach. Entsperrt wird über die Auto-Entsperrung des Tresors, sonst über die Umgebungsvariable
+`RM_MASTER_PASSWORD` (nie über die Kommandozeile). Die Ausgabe ist immer genau ein JSON-Objekt; Kennwörter, Passphrasen
+und private Schlüssel stehen nie darin (von Schlüsseln nur der Fingerabdruck). Vor jeder Änderung entsteht eine Sicherung
+unter `Sicherungen`.
+
+```bash
+remote-manager-cli status
+remote-manager-cli list connections --folder "Zentrale / Server"
+remote-manager-cli list credentials
+remote-manager-cli list folders
+remote-manager-cli add connection --type ssh --name web02 --host web02.firma.example --folder "Zentrale / Linux" --credential "Linux root"
+remote-manager-cli set connection web02 --credential "Mein Konto" --port 2222
+remote-manager-cli add credential --label "Dienstkonto" --user svc.backup --domain FIRMA
+remote-manager-cli delete credential "Dienstkonto"          # verweigert, solange Verbindungen zugeordnet sind
+remote-manager-cli delete credential "Dienstkonto" --force  # die Verbindungen nutzen danach den Standard
+remote-manager-cli delete connection web02
+remote-manager-cli backup
+remote-manager-cli --vault /pfad/zur/kopie.rmv list connections   # anderer Tresor, z. B. eine Kopie zum Testen
+```
+
+Hinweise: `--vault` steht vor dem Befehl. `set connection` braucht mindestens eine Feldangabe. Ein Kennwort nimmt
+`add credential` nur mit `--password-stdin` über die Standardeingabe an (UTF-8, eine Zeile; in Windows PowerShell 5.1
+für Umlaute vorher `$OutputEncoding = [Text.UTF8Encoding]::new()` setzen). Von den automatischen Sicherungen
+(`<name>-cli-<Zeit>.rmv`) bleiben die 20 neuesten; `backup` legt eine bleibende Kopie an. Derselbe Tresor sollte immer
+über denselben Pfad angesprochen werden – die Schreibsperre hängt an der Schreibweise des Pfads.
+
+| Exit-Code | Bedeutung | `error.code` |
+|---|---|---|
+| 0 | Erfolg | – |
+| 1 | allgemeiner Fehler | `error` |
+| 2 | falscher Aufruf | `usage` |
+| 3 | Tresor fehlt oder lässt sich nicht entsperren | `no_vault`, `locked` |
+| 4 | nicht gefunden | `not_found` |
+| 5 | Name/Bezeichnung mehrdeutig (die Meldung nennt die Ids) | `ambiguous` |
+| 6 | Zugangsdaten noch in Benutzung (ohne `--force`) | `in_use` |
+| 7 | Schreibsperre nicht bekommen | `busy` |
+
+### UI Automation
+
+Die Oberfläche meldet jedes Bedienelement über die Windows-UI-Automation (unter Linux AT-SPI) mit **fester Kennung**
+(AutomationId) und Namen; Dialoge und Rückfragen sind Teil des Fensters und blockieren nie – ein Klick per `Invoke` kehrt
+sofort zurück. Rückfragen nennen das Objekt („Zugangsdaten „…“ löschen? N Verbindung(en) zugeordnet …“) und haben die
+Knöpfe „Ja“ und „Nein“.
+
+| Bereich | AutomationIds |
+|---|---|
+| Hauptfenster | `btnConnect`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewFolder`), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnCredentials`, `btnDefaults`, `btnMore`, `btnTheme`, `btnLock`, `txtSearch`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
+| Ordnerbaum | `treeAll`, `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
+| Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …` |
+| Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
+| Verbindung | `optConnRdp`, `optConnSsh`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
+| Rückfrage | `lblConfirmText`, `btnYes`, `btnNo` |
+| Meldung / Eingabe | `lblMessageText`, `btnOk` / `lblInputText`, `txtInput`, `btnOk`, `btnCancel` |
+| alle Dialoge | `lblDialogTitle` (Titel), Reiter `tab:<Name>` |
+
+Gewählte Einträge (Listenzeile, Ordner, Reiter) tragen die Beschreibung „ausgewählt“. Getestet mit
+[agent-desktop](https://github.com/vercel-labs/agent-desktop) an einem Test-Tresor: Zugangsdaten öffnen, Eintrag wählen,
+„Löschen“, Rückfrage lesen, „Ja“, „Übernehmen“ – jeder Schritt per `Invoke`, ohne Zeitüberschreitung.
 
 ## Linux (KDE) bauen und installieren
 
@@ -83,7 +182,9 @@ und setzt `RUSTFLAGS` entsprechend. Mit der MSVC-Toolchain genügt `cargo build 
 
 ```bash
 cargo test                                   # Tresor, XML, Merge, Ordner, RDP/FreeRDP, Import, SSH-Helfer mit SSH_ASKPASS,
-                                             # Nextcloud-Abgleich zweier Rechner gegen tools/mock_nextcloud.py (braucht Python)
+                                             # Abgleich zweier Rechner: Nextcloud gegen tools/mock_nextcloud.py, OneDrive als
+                                             # Ordner und gegen tools/mock_onedrive.py (Simulatoren brauchen Python),
+                                             # Oberfläche: Dialoggrößen, Kontraste, Doppelklick, Sonderzeichen
 RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # mit einem Tresor der C#-Version (ändert ihn!)
 RM_RDP_LIVE=1 cargo test --test rdp_live     # Windows: echter mstsc-Start gegen 192.0.2.10
 RM_CSHARP_TOOL=C:\Pfad\zu\SyncTool.exe cargo test --test interop
@@ -102,7 +203,9 @@ RM_WRITE_ICON=1 cargo test --test icon      # packaging/remote-manager.png nach 
 
 - `src/lib.rs` (`rmcore`): `vault` (Verschlüsselung), `xml` (.NET-kompatibles Format), `model`, `options` (Standard-Einstellungen),
   `rdp` (.rdp für mstsc / Parameter für FreeRDP), `launch` (Start, Aufräumen), `platform` (DPAPI, Anmeldeinformationen, Secret Service),
-  `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter)
+  `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter),
+  `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
+  `secrets` (App-Passwort/Refresh-Token im Systemspeicher)
 - `src/main.rs`, `app.rs`, `dialogs.rs`, `widgets.rs`: Oberfläche (egui); `askpass.rs`: SSH_ASKPASS-Modus
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager.png`)
 - `src/bin/remote-manager-ssh.rs`: SSH-Helfer im Terminal

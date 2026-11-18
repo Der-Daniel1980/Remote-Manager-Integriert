@@ -131,3 +131,65 @@ impl SshPackage {
         Ok(p)
     }
 }
+
+/// Wonach ssh über SSH_ASKPASS fragt – soweit wir darauf antworten dürfen
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Asked {
+    Nothing,
+    Password,
+    Passphrase,
+}
+
+/// Ordnet eine Abfrage von ssh ein. Eigene Abfragen von ssh lauten „benutzer@host's password:“ und
+/// „Enter passphrase for key '…':“. Abfragen, die ein Server schickt (keyboard-interactive), stellt ssh
+/// „(benutzer@host) “ voran – der Text dahinter stammt vom Server, also womöglich von einer Zwischenstation, die damit
+/// Kennwort oder Passphrase des Ziels erfragen will. Darum zählt der Host nur an den Stellen, die ssh selbst schreibt,
+/// und er muss genau stimmen (nicht nur als Anfang: „srv1“ ist nicht „srv10“).
+pub fn asked(prompt: &str, target_host: &str) -> Asked {
+    let p = prompt.trim().to_lowercase();
+    let host = target_host.trim().to_lowercase();
+    let is_target = |who: &str| !host.is_empty() && who.rsplit_once('@').is_some_and(|(_, h)| h == host);
+    // Ja/Nein-Abfragen (Hostschlüssel) nie mit einem Geheimnis beantworten
+    if p.contains("yes/no") {
+        return Asked::Nothing;
+    }
+    if let Some(rest) = p.strip_prefix('(') {
+        // vom Server: das Kennwort nur dem Zielhost, die Passphrase des Schlüssels keinem Server
+        let Some((who, text)) = rest.split_once(") ") else { return Asked::Nothing };
+        let wants_password = ["password", "passwort", "kennwort"].iter().any(|w| text.contains(w));
+        return if is_target(who) && wants_password && !text.contains("passphrase") { Asked::Password } else { Asked::Nothing };
+    }
+    if let Some(who) = p.strip_suffix("'s password:") {
+        return if is_target(who) { Asked::Password } else { Asked::Nothing };
+    }
+    if p.starts_with("enter passphrase") {
+        return Asked::Passphrase;
+    }
+    Asked::Nothing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn askpass_prompts() {
+        // ssh selbst
+        assert_eq!(asked("admin@srv1's password: ", "srv1"), Asked::Password);
+        assert_eq!(asked("Admin@SRV1.Firma.example's password:", "srv1.firma.example"), Asked::Password);
+        assert_eq!(asked("Enter passphrase for key 'C:/Users/x/key-1-ab': ", "srv1"), Asked::Passphrase);
+        assert_eq!(asked("Enter passphrase: ", ""), Asked::Passphrase);
+        // anderer Host – auch wenn der Zielname nur der Anfang ist
+        assert_eq!(asked("admin@srv10's password: ", "srv1"), Asked::Nothing);
+        assert_eq!(asked("admin@jump's password: ", "srv1"), Asked::Nothing);
+        assert_eq!(asked("admin@srv1's password: ", ""), Asked::Nothing);
+        // vom Server geschickt (keyboard-interactive): nur der Zielhost bekommt das Kennwort
+        assert_eq!(asked("(admin@srv1) Password: ", "srv1"), Asked::Password);
+        assert_eq!(asked("(admin@jump) x@srv1 password: ", "srv1"), Asked::Nothing);
+        assert_eq!(asked("(admin@jump) Enter passphrase: ", "srv1"), Asked::Nothing);
+        assert_eq!(asked("(admin@srv1) Enter passphrase for key: ", "srv1"), Asked::Nothing);
+        // Hostschlüssel und Unbekanntes
+        assert_eq!(asked("Are you sure you want to continue connecting (yes/no/[fingerprint])? ", "srv1"), Asked::Nothing);
+        assert_eq!(asked("Password: ", "srv1"), Asked::Nothing);
+    }
+}

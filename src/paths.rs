@@ -65,6 +65,24 @@ pub fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// Netzwerk- oder Gerätepfad (`\\server\…`, `//server/…` und die Mischformen `\/…`, `/\…`, die Windows genauso
+/// behandelt)? Solche Pfade aus fremden Dateien werden nie angefasst: schon das Nachsehen meldet den Benutzer am fremden
+/// Server an.
+pub fn is_network_path(path: &str) -> bool {
+    let mut chars = path.trim_start().chars();
+    matches!((chars.next(), chars.next()), (Some('\\' | '/'), Some('\\' | '/')))
+}
+
+/// Kleine Einstellungsdatei ersetzen: erst daneben schreiben, dann umbenennen. So bleibt bei einem Abbruch mitten im
+/// Schreiben die alte Datei stehen (eine halbe wäre unlesbar – die Verbindung gälte dann als „nicht eingerichtet“).
+pub fn write_replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = path.to_path_buf().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Programm neben der laufenden EXE (z. B. der SSH-Helfer)
 pub fn sibling_exe(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(name));

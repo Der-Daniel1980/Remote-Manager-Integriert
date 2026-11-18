@@ -21,6 +21,7 @@ cargo build --release || goto :fail
 if not exist dist\windows mkdir dist\windows
 copy /y target\release\remote-manager.exe dist\windows\ >nul || goto :fail
 copy /y target\release\remote-manager-ssh.exe dist\windows\ >nul || goto :fail
+copy /y target\release\remote-manager-cli.exe dist\windows\ >nul || goto :fail
 echo.
 echo Fertig: %CD%\dist\windows\remote-manager.exe
 exit /b 0

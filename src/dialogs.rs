@@ -1,20 +1,50 @@
-//! Dialoge (modal): Verbindung, Zugangsdaten, Standard-Einstellungen, mRemoteNG-Import, Passwort ändern, Rückfragen.
+//! Dialoge (modal): Verbindung, Zugangsdaten, Standard-Einstellungen, mRemoteNG-Import, Nextcloud/OneDrive verbinden,
+//! Passwort ändern, Rückfragen.
 
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
+use rmcore::onedrive;
 use rmcore::options;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Abgleichsziel
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cloud {
+    Nextcloud,
+    OneDrive,
+}
+
+impl Cloud {
+    pub const ALL: [Cloud; 2] = [Cloud::Nextcloud, Cloud::OneDrive];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Cloud::Nextcloud => "Nextcloud",
+            Cloud::OneDrive => "OneDrive",
+        }
+    }
+
+    /// „in der Nextcloud“ / „in OneDrive“
+    pub fn place(self) -> &'static str {
+        match self {
+            Cloud::Nextcloud => "in der Nextcloud",
+            Cloud::OneDrive => "in OneDrive",
+        }
+    }
+}
+
 pub enum Outcome {
     Keep,
     Close,
-    SaveConnection { conn: Connection, is_new: bool, connect: bool },
+    /// `original`: Stand beim Öffnen des Dialogs – nur was der Benutzer demgegenüber geändert hat, wird übernommen
+    SaveConnection { conn: Connection, original: Connection, is_new: bool, connect: bool },
     OpenCredentials { select: Option<String> },
-    ApplyCredentials { creds: Vec<Credential>, selected: Option<String> },
+    /// `original`: Stand beim Öffnen des Dialogs – nur was der Benutzer demgegenüber geändert hat, wird übernommen
+    ApplyCredentials { creds: Vec<Credential>, original: Vec<Credential>, selected: Option<String> },
     ApplyDefaults(Box<DefaultsEditor>),
     Import { path: PathBuf, take_rdp: bool },
     ChangePassword { current: String, new: String },
@@ -24,20 +54,25 @@ pub enum Outcome {
     NcConnected { cfg: rmcore::nextcloud::Config, app_password: String, master_password: String, import_keys: bool },
     /// Neuer Rechner: Tresor aus der Nextcloud laden
     NcDownload { cfg: rmcore::nextcloud::Config, app_password: String },
-    SyncPassword(String),
+    /// OneDrive verbunden; `refresh_token` nur bei der Direkt-Anmeldung
+    OdConnected { cfg: onedrive::Config, refresh_token: Option<String>, master_password: String, import_keys: bool },
+    /// Neuer Rechner: Tresor aus OneDrive laden; `access` = Zugriffstoken der Direkt-Anmeldung
+    OdDownload { cfg: onedrive::Config, access: Option<String>, refresh_token: Option<String> },
+    SyncPassword(Cloud, String),
     InputDone { kind: InputKind, value: String },
 }
 
 #[derive(Clone)]
 pub enum Action {
     DeleteConnections(Vec<String>),
+    DeleteFolder(String),
     EnableAutoUnlock,
-    NcDisconnect,
+    Disconnect(Cloud),
 }
 
 pub enum Dialog {
     Message { title: String, text: String },
-    Confirm { text: String, yes: String, action: Action },
+    Confirm { text: String, action: Action },
     Connection(Box<ConnEditor>),
     Credentials(Box<CredEditor>),
     Defaults(Box<DefaultsEditor>),
@@ -46,69 +81,129 @@ pub enum Dialog {
     #[cfg_attr(not(windows), allow(dead_code))]
     WinCredConflict { host: String, user: String },
     NcConnect(Box<NcConnect>),
-    SyncPassword { pw: String, error: String },
+    OdConnect(Box<OdConnect>),
+    SyncPassword { cloud: Cloud, pw: String, error: String },
     Input { title: String, label: String, value: String, kind: InputKind, error: String },
 }
 
+impl Dialog {
+    /// Fehlertext im Dialog anzeigen (wenn er einen hat)
+    pub fn set_error(&mut self, text: String) {
+        match self {
+            Dialog::NcConnect(d) => d.error = text,
+            Dialog::OdConnect(d) => d.error = text,
+            Dialog::ChangePassword { error, .. } | Dialog::SyncPassword { error, .. } | Dialog::Input { error, .. } => *error = text,
+            _ => {}
+        }
+    }
+}
+
 fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Modal::new(egui::Id::unique(("rm-dialog", id)))
+    let (dark, shadow) = {
+        let style = ctx.style_of(ctx.theme());
+        (style.visuals.dark_mode, style.visuals.window_shadow)
+    };
+    let p = if dark { &DARK } else { &LIGHT };
+    let frame = egui::Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.border_strong)).corner_radius(12).inner_margin(egui::Margin::same(20)).shadow(shadow);
+    let shown = egui::Modal::new(egui::Id::unique(("rm-dialog", id)))
+        .frame(frame)
+        .backdrop_color(egui::Color32::from_black_alpha(if dark { 150 } else { 90 }))
         .show(ctx, |ui| {
-            ui.set_width(width);
+            // nie breiter als das Fenster (kleines Fenster, große Schrift)
+            ui.set_width(width.min(ctx.content_rect().width() - 72.0).max(280.0));
             // Platz bis zur Bildschirmhöhe statt der Dialoghöhe des letzten Bilds (egui-Standard): sonst wachsen
             // Bildlaufbereiche erst nach und nach auf ihre Größe, und was die volle Höhe nutzt, wächst mit jedem Bild
-            ui.set_max_height((ctx.content_rect().height() - 48.0).max(200.0));
-            ui.heading(title);
-            ui.add_space(6.0);
+            ui.set_max_height((ctx.content_rect().height() - 88.0).max(160.0));
+            ui.label(RichText::new(title).heading().strong()).aid("lblDialogTitle");
+            ui.add_space(8.0);
             body(ui)
-        })
-        .inner
+        });
+    set_aid(&shown.response, dialog_aid(id));
+    shown.inner
+}
+
+/// AutomationId eines Dialogs (docs/AUTOMATION.md §3.1)
+fn dialog_aid(id: &str) -> &'static str {
+    match id {
+        "msg" => "dlgMessage",
+        "confirm" => "dlgConfirm",
+        "wincred" => "dlgWinCredential",
+        "conn" => "dlgConnection",
+        "creds" => "dlgCredentials",
+        "defaults" => "dlgDefaults",
+        "import" => "dlgImport",
+        "nextcloud" => "dlgNextcloud",
+        "onedrive" => "dlgOneDrive",
+        "syncpw" => "dlgSyncPassword",
+        "input" => "dlgInput",
+        "chpw" => "dlgChangePassword",
+        _ => "dlgOther",
+    }
 }
 
 fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
+fn error_line(ui: &mut egui::Ui, error: &str) {
+    if !error.is_empty() {
+        ui.add_space(2.0);
+        ui.colored_label(err_color(ui), error);
+    }
+}
+
+/// Eingabefeld, das den Fokus bekommt, solange nichts anderes ihn hat
+fn focused_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+    let r = ui.add(edit);
+    if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
+        r.request_focus();
+    }
+    r
+}
+
 impl Dialog {
     pub fn show(&mut self, ctx: &egui::Context, data: &VaultData, vault_path: &str) -> Outcome {
         match self {
-            Dialog::Message { title, text } => modal(ctx, "msg", 460.0, title, |ui| {
-                ui.label(text.as_str());
-                ui.add_space(10.0);
-                if ui.button("   OK   ").clicked() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) || escape_pressed(ctx) {
-                    return Outcome::Close;
-                }
-                Outcome::Keep
-            }),
-            Dialog::Confirm { text, yes, action } => modal(ctx, "confirm", 440.0, "Remote Manager", |ui| {
-                ui.label(text.as_str());
-                ui.add_space(10.0);
+            Dialog::Message { title, text } => modal(ctx, "msg", 480.0, title, |ui| {
+                ui.label(text.as_str()).aid("lblMessageText");
                 let mut out = Outcome::Keep;
-                ui.horizontal(|ui| {
-                    if ui.button(yes.as_str()).clicked() {
-                        out = Outcome::Confirmed(action.clone());
-                    }
-                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                footer(ui, |ui| {
+                    if primary_button(ui, "OK").aid("btnOk").clicked() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) || escape_pressed(ctx) {
                         out = Outcome::Close;
                     }
                 });
                 out
             }),
-            Dialog::WinCredConflict { host, user } => modal(ctx, "wincred", 480.0, "Gespeicherte Windows-Anmeldung", |ui| {
+            Dialog::Confirm { text, action } => modal(ctx, "confirm", 460.0, "Remote Manager", |ui| {
+                ui.label(text.as_str()).aid("lblConfirmText");
+                let mut out = Outcome::Keep;
+                let destructive = matches!(action, Action::DeleteConnections(_) | Action::DeleteFolder(_));
+                footer(ui, |ui| {
+                    if short_button(ui, "Nein").aid("btnNo").clicked() || escape_pressed(ctx) {
+                        out = Outcome::Close;
+                    }
+                    let r = if destructive { danger_button(ui, "Ja") } else { primary_button(ui, "Ja") };
+                    if r.aid("btnYes").clicked() {
+                        out = Outcome::Confirmed(action.clone());
+                    }
+                });
+                out
+            }),
+            Dialog::WinCredConflict { host, user } => modal(ctx, "wincred", 520.0, "Gespeicherte Windows-Anmeldung", |ui| {
                 ui.label(format!(
                     "Für „{host}“ ist in Windows bereits eine von mstsc gespeicherte Anmeldung vorhanden (Benutzer: {user}).\n\n\
                      mstsc würde diese evtl. statt der Zugangsdaten aus dem Remote Manager verwenden. Jetzt entfernen?"
                 ));
-                ui.add_space(10.0);
                 let mut out = Outcome::Keep;
-                ui.horizontal(|ui| {
-                    if ui.button("Entfernen und verbinden").clicked() {
-                        out = Outcome::WinCredChoice { remove: true };
+                footer(ui, |ui| {
+                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                        out = Outcome::Close;
                     }
                     if ui.button("Trotzdem verbinden").clicked() {
                         out = Outcome::WinCredChoice { remove: false };
                     }
-                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
-                        out = Outcome::Close;
+                    if primary_button(ui, "Entfernen und verbinden").clicked() {
+                        out = Outcome::WinCredChoice { remove: true };
                     }
                 });
                 out
@@ -118,69 +213,63 @@ impl Dialog {
             Dialog::Defaults(e) => e.show(ctx, data),
             Dialog::Import(e) => e.show(ctx),
             Dialog::NcConnect(e) => e.show(ctx, data),
-            Dialog::SyncPassword { pw, error } => modal(ctx, "syncpw", 440.0, "Nextcloud – anderes Master-Passwort", |ui| {
-                ui.label("Die Datei in der Nextcloud ist mit einem anderen Master-Passwort verschlüsselt (wurde es auf einem anderen Rechner geändert?).\n\nBitte dieses Passwort eingeben – es gilt danach auch hier.");
+            Dialog::OdConnect(e) => e.show(ctx, data, vault_path),
+            Dialog::SyncPassword { cloud, pw, error } => modal(ctx, "syncpw", 460.0, &format!("{} – anderes Master-Passwort", cloud.label()), |ui| {
+                ui.label(format!(
+                    "Die Datei {} ist mit einem anderen Master-Passwort verschlüsselt (wurde es auf einem anderen Rechner geändert?).\n\nBitte dieses Passwort eingeben – es gilt danach auch hier.",
+                    cloud.place()
+                ));
                 ui.add_space(6.0);
-                let r = ui.add(egui::TextEdit::singleline(pw).password(true).desired_width(300.0));
-                if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                    r.request_focus();
-                }
-                if !error.is_empty() {
-                    ui.colored_label(err_color(ui), error.as_str());
-                }
+                let r = focused_field(ui, egui::TextEdit::singleline(pw).password(true).desired_width(f32::INFINITY));
+                error_line(ui, error);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let mut out = Outcome::Keep;
-                ui.horizontal(|ui| {
-                    if ui.button("Übernehmen").clicked() || enter {
-                        out = Outcome::SyncPassword(pw.clone());
-                    }
+                footer(ui, |ui| {
                     if ui.button("Später").clicked() || escape_pressed(ctx) {
                         out = Outcome::Close;
                     }
+                    if primary_button(ui, "Übernehmen").clicked() || enter {
+                        out = Outcome::SyncPassword(*cloud, pw.clone());
+                    }
                 });
                 out
             }),
-            Dialog::Input { title, label, value, kind, error } => modal(ctx, "input", 420.0, title, |ui| {
-                ui.label(label.as_str());
-                let r = ui.add(egui::TextEdit::singleline(value).desired_width(380.0));
-                if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                    r.request_focus();
-                }
-                if !error.is_empty() {
-                    ui.colored_label(err_color(ui), error.as_str());
-                }
+            Dialog::Input { title, label, value, kind, error } => modal(ctx, "input", 440.0, title, |ui| {
+                ui.label(label.as_str()).aid("lblInputText");
+                let r = focused_field(ui, egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).aid("txtInput");
+                error_line(ui, error);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let mut out = Outcome::Keep;
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || enter {
-                        out = Outcome::InputDone { kind: kind.clone(), value: value.clone() };
-                    }
-                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                footer(ui, |ui| {
+                    if ui.button("Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
                         out = Outcome::Close;
+                    }
+                    if primary_button(ui, "OK").aid("btnOk").clicked() || enter {
+                        out = Outcome::InputDone { kind: kind.clone(), value: value.clone() };
                     }
                 });
                 out
             }),
-            Dialog::ChangePassword { current, pw, pw2, error } => modal(ctx, "chpw", 420.0, "Master-Passwort ändern", |ui| {
+            Dialog::ChangePassword { current, pw, pw2, error } => modal(ctx, "chpw", 460.0, "Master-Passwort ändern", |ui| {
                 egui::Grid::new("chpw-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Aktuelles Passwort");
-                    ui.add(egui::TextEdit::singleline(current).password(true));
+                    ui.add(egui::TextEdit::singleline(current).password(true).desired_width(260.0));
                     ui.end_row();
                     ui.label("Neues Passwort");
-                    ui.add(egui::TextEdit::singleline(pw).password(true));
+                    ui.add(egui::TextEdit::singleline(pw).password(true).desired_width(260.0));
                     ui.end_row();
                     ui.label("Wiederholen");
-                    ui.add(egui::TextEdit::singleline(pw2).password(true));
+                    ui.add(egui::TextEdit::singleline(pw2).password(true).desired_width(260.0));
                     ui.end_row();
                 });
                 hint(ui, &format!("Tresor: {vault_path}"));
-                if !error.is_empty() {
-                    ui.colored_label(err_color(ui), error.as_str());
-                }
-                ui.add_space(8.0);
+                error_line(ui, error);
                 let mut out = Outcome::Keep;
-                ui.horizontal(|ui| {
-                    if ui.button("Ändern").clicked() {
+                footer(ui, |ui| {
+                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                        out = Outcome::Close;
+                    }
+                    if primary_button(ui, "Ändern").clicked() {
                         if pw.chars().count() < 8 {
                             *error = "Bitte mindestens 8 Zeichen verwenden.".into();
                         } else if pw != pw2 {
@@ -188,9 +277,6 @@ impl Dialog {
                         } else {
                             out = Outcome::ChangePassword { current: current.clone(), new: pw.clone() };
                         }
-                    }
-                    if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
-                        out = Outcome::Close;
                     }
                 });
                 out
@@ -203,6 +289,8 @@ impl Dialog {
 
 pub struct ConnEditor {
     pub conn: Connection,
+    /// Stand beim Öffnen: Grundlage dafür, was der Benutzer in diesem Dialog geändert hat
+    original: Connection,
     pub is_new: bool,
     tab: u8,
     name_follows_host: bool,
@@ -223,7 +311,7 @@ pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, val
         }
         data.find_credential(v).map(|c| c.display_name() + if c.has_key() { "  · mit SSH-Schlüssel" } else { "" }).unwrap_or_else(|| none_text.clone())
     };
-    egui::ComboBox::from_id_salt(id).width(380.0).selected_text(label(value)).show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(id).width(380.0).selected_text(label(value)).show_ui(ui, |ui| {
         if with_default {
             ui.selectable_value(value, CRED_DEFAULT.to_string(), def_text.clone());
             ui.selectable_value(value, CRED_NONE.to_string(), none_text.clone());
@@ -236,24 +324,21 @@ pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, val
             ui.selectable_value(value, c.id.clone(), label(&c.id));
         }
     });
+    set_aid(&combo.response, if with_default { "cmbConnCredential" } else if kind == RDP { "cmbDefaultCredentialRdp" } else { "cmbDefaultCredentialSsh" });
 }
 
 impl ConnEditor {
     pub fn new(conn: Connection, is_new: bool) -> Self {
         let port = if conn.port > 0 { conn.port.to_string() } else { String::new() };
         let follows = is_new && conn.name.is_empty();
-        ConnEditor { conn, is_new, tab: 0, name_follows_host: follows, port, error: String::new() }
+        ConnEditor { original: conn.clone(), conn, is_new, tab: 0, name_follows_host: follows, port, error: String::new() }
     }
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         let title = if self.is_new { "Neue Verbindung".to_string() } else { format!("Verbindung bearbeiten – {}", self.conn.name) };
         modal(ctx, "conn", 760.0, &title, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, 0, "Allgemein");
-                ui.selectable_value(&mut self.tab, 1, "Einstellungen");
-            });
-            ui.separator();
-            let max_h = (ctx.content_rect().height() - 220.0).max(240.0);
+            tabs(ui, &mut self.tab, &["Allgemein", "Einstellungen"]);
+            let max_h = (ctx.content_rect().height() - 260.0).max(120.0);
             let mut out = Outcome::Keep;
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 if self.tab == 0 {
@@ -270,19 +355,16 @@ impl ConnEditor {
                     options_ui(ui, "conn-opt", options::for_kind(&kind), &mut self.conn.options, true, &|k| default_from(&defaults, &kind, k));
                 }
             });
-            if !self.error.is_empty() {
-                ui.colored_label(err_color(ui), &self.error);
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Speichern").strong()).clicked() {
-                    out = self.validate(false);
+            error_line(ui, &self.error);
+            footer(ui, |ui| {
+                if ui.button("Abbrechen").aid("btnConnCancel").clicked() || escape_pressed(ctx) {
+                    out = Outcome::Close;
                 }
-                if ui.button("Speichern & verbinden").clicked() {
+                if ui.button("Speichern & verbinden").aid("btnConnSaveConnect").clicked() {
                     out = self.validate(true);
                 }
-                if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
-                    out = Outcome::Close;
+                if primary_button(ui, "Speichern").aid("btnConnSave").clicked() {
+                    out = self.validate(false);
                 }
             });
             out
@@ -291,25 +373,28 @@ impl ConnEditor {
 
     fn general(&mut self, ui: &mut egui::Ui, data: &VaultData) -> Outcome {
         let mut out = Outcome::Keep;
-        egui::Grid::new("conn-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+        let field = (ui.available_width() - 150.0).clamp(200.0, 520.0);
+        egui::Grid::new("conn-grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
             ui.label("Typ");
             let before = self.conn.kind.clone();
-            egui::ComboBox::from_id_salt("conn-type").selected_text(if self.conn.is_rdp() { "RDP (Remotedesktop)" } else { "SSH" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.conn.kind, RDP.to_string(), "RDP (Remotedesktop)");
-                ui.selectable_value(&mut self.conn.kind, SSH.to_string(), "SSH");
+            ui.horizontal(|ui| {
+                let rdp = ui.selectable_value(&mut self.conn.kind, RDP.to_string(), "  RDP (Remotedesktop)  ").aid("optConnRdp");
+                let ssh = ui.selectable_value(&mut self.conn.kind, SSH.to_string(), "  SSH  ").aid("optConnSsh");
+                set_item(&rdp, self.conn.kind == RDP);
+                set_item(&ssh, self.conn.kind == SSH);
             });
             if before != self.conn.kind {
                 self.conn.options.clear();
             }
             ui.end_row();
             ui.label("Name");
-            if ui.add(egui::TextEdit::singleline(&mut self.conn.name).desired_width(420.0)).changed() {
+            if ui.add(egui::TextEdit::singleline(&mut self.conn.name).desired_width(field)).aid("txtConnName").changed() {
                 self.name_follows_host = false;
             }
             ui.end_row();
             ui.label("Host");
             ui.vertical(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.conn.host).desired_width(420.0).hint_text("Rechnername, FQDN oder IP-Adresse"));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.conn.host).desired_width(field).hint_text("Rechnername, FQDN oder IP-Adresse")).aid("txtConnHost");
                 if self.is_new && self.conn.host.is_empty() && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
                     r.request_focus();
                 }
@@ -319,11 +404,11 @@ impl ConnEditor {
             });
             ui.end_row();
             ui.label("Port");
-            ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.0).hint_text(self.conn.default_port().to_string()));
+            ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.0).hint_text(self.conn.default_port().to_string())).aid("txtConnPort");
             ui.end_row();
             ui.label("Ordner");
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.conn.group).desired_width(380.0).hint_text("z. B. Server / Berlin"));
+                ui.add(egui::TextEdit::singleline(&mut self.conn.group).desired_width(field - 46.0).hint_text("z. B. Server / Berlin")).aid("txtConnFolder");
                 ui.menu_button("⏷", |ui| {
                     for g in data.all_folders() {
                         if ui.button(&g).clicked() {
@@ -331,14 +416,16 @@ impl ConnEditor {
                             ui.close();
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text("Vorhandenen Ordner wählen");
             });
             ui.end_row();
             ui.label("Zugangsdaten");
             ui.horizontal(|ui| {
                 let kind = self.conn.kind.clone();
                 cred_combo(ui, "conn-cred", data, &kind, &mut self.conn.credential_id, true);
-                if ui.button("Zugangsdaten …").clicked() {
+                if ui.button("Verwalten …").aid("btnConnCredentials").clicked() {
                     let sel = (self.conn.credential_id != CRED_DEFAULT && self.conn.credential_id != CRED_NONE).then(|| self.conn.credential_id.clone());
                     out = Outcome::OpenCredentials { select: sel };
                 }
@@ -348,7 +435,7 @@ impl ConnEditor {
             hint(ui, "„Standard“ nimmt die in den Standard-Einstellungen hinterlegte Anmeldung.");
             ui.end_row();
             ui.label("Notizen");
-            ui.add(egui::TextEdit::multiline(&mut self.conn.notes).desired_rows(4).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut self.conn.notes).desired_rows(4).desired_width(field)).aid("txtConnNotes");
             ui.end_row();
         });
         out
@@ -379,7 +466,7 @@ impl ConnEditor {
             self.conn.name = self.conn.host.clone();
         }
         self.conn.group = normalize_folder(&self.conn.group);
-        Outcome::SaveConnection { conn: self.conn.clone(), is_new: self.is_new, connect }
+        Outcome::SaveConnection { conn: self.conn.clone(), original: self.original.clone(), is_new: self.is_new, connect }
     }
 }
 
@@ -387,6 +474,8 @@ impl ConnEditor {
 
 pub struct CredEditor {
     pub creds: Vec<Credential>,
+    /// Stand beim Öffnen: Grundlage dafür, was der Benutzer in diesem Dialog geändert oder gelöscht hat
+    original: Vec<Credential>,
     sel: Option<usize>,
     show_pw: bool,
     msg: String,
@@ -440,7 +529,7 @@ fn derive_public_key(private_key: &str) -> String {
 
 impl CredEditor {
     pub fn new(data: &VaultData, select: Option<&str>, start_new: bool) -> Self {
-        let mut e = CredEditor { creds: data.credentials.clone(), sel: None, show_pw: false, msg: String::new(), confirm_delete: false };
+        let mut e = CredEditor { creds: data.credentials.clone(), original: data.credentials.clone(), sel: None, show_pw: false, msg: String::new(), confirm_delete: false };
         e.creds.sort_by_key(|c| c.display_name().to_lowercase());
         e.sel = select.and_then(|id| e.creds.iter().position(|c| c.id == id));
         if start_new || (e.sel.is_none() && e.creds.is_empty()) {
@@ -459,28 +548,37 @@ impl CredEditor {
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         modal(ctx, "creds", 900.0, "Zugangsdaten", |ui| {
-            let max_h = (ctx.content_rect().height() - 200.0).max(300.0);
+            let max_h = (ctx.content_rect().height() - 250.0).max(120.0);
             let mut out = Outcome::Keep;
-            // feste Zeilenhöhe: der senkrechte Trennstrich nimmt sonst die ganze verfügbare Höhe ein
+            // feste Zeilenhöhe: Bereiche nebeneinander nehmen sonst die ganze verfügbare Höhe ein
             let row = egui::vec2(ui.available_width(), max_h);
             ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
-                    egui::ScrollArea::vertical().id_salt("cred-list").max_height(max_h - 40.0).auto_shrink([false, false]).show(ui, |ui| {
-                        for i in 0..self.creds.len() {
-                            if ui.selectable_label(self.sel == Some(i), self.creds[i].display_name()).clicked() {
-                                self.sel = Some(i);
-                                self.show_pw = false;
-                                self.confirm_delete = false;
-                                self.msg.clear();
+                    inset(ui).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("cred-list").max_height((max_h - 62.0).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for i in 0..self.creds.len() {
+                                let c = &self.creds[i];
+                                let name = if c.name.is_empty() { "(ohne Namen)".to_string() } else { c.name.clone() };
+                                let mut sub = if c.user_name.is_empty() { "kein Benutzer".to_string() } else { c.rdp_user() };
+                                if c.has_key() {
+                                    sub += "  · Schlüssel";
+                                }
+                                if list_row(ui, self.sel == Some(i), &name, &sub).aid(&format!("credItem:{}", c.id)).clicked() {
+                                    self.sel = Some(i);
+                                    self.show_pw = false;
+                                    self.confirm_delete = false;
+                                    self.msg.clear();
+                                }
                             }
-                        }
+                        });
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("Neu").clicked() {
+                        if ui.button("+ Neu").aid("btnCredNew").clicked() {
                             self.add(Credential { name: "Neue Anmeldung".into(), ..Credential::new() });
                         }
-                        if ui.button("Duplizieren").clicked() {
+                        if ui.add_enabled(self.sel.is_some(), egui::Button::new("Duplizieren")).aid("btnCredDuplicate").clicked() {
                             if let Some(i) = self.sel {
                                 let mut c = self.creds[i].clone();
                                 c.id = new_id();
@@ -488,12 +586,12 @@ impl CredEditor {
                                 self.add(c);
                             }
                         }
-                        if ui.button("Löschen").clicked() && self.sel.is_some() {
+                        if ui.add_enabled(self.sel.is_some(), egui::Button::new("Löschen")).aid("btnCredDelete").clicked() {
                             self.confirm_delete = true;
                         }
                     });
                 });
-                ui.separator();
+                ui.add_space(6.0);
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical().id_salt("cred-edit").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| self.editor(ui, data));
                 });
@@ -502,13 +600,18 @@ impl CredEditor {
                 if let Some(i) = self.sel {
                     let n = data.usage_count(&self.creds[i].id);
                     ui.horizontal(|ui| {
-                        ui.colored_label(err_color(ui), format!("„{}“ löschen?{}", self.creds[i].display_name(), if n > 0 { format!(" Wird von {n} Verbindung(en) genutzt – diese nutzen dann den Standard.") } else { String::new() }));
-                        if ui.button("Ja, löschen").clicked() {
+                        let question = format!(
+                            "Zugangsdaten „{}“ löschen? {n} Verbindung(en) zugeordnet{}",
+                            self.creds[i].display_name(),
+                            if n > 0 { " – diese nutzen dann den Standard." } else { "." }
+                        );
+                        ui.colored_label(err_color(ui), question).aid("lblConfirmText");
+                        if danger_button(ui, "Ja").aid("btnYes").clicked() {
                             self.creds.remove(i);
                             self.sel = if self.creds.is_empty() { None } else { Some(i.min(self.creds.len() - 1)) };
                             self.confirm_delete = false;
                         }
-                        if ui.button("Nein").clicked() {
+                        if short_button(ui, "Nein").aid("btnNo").clicked() {
                             self.confirm_delete = false;
                         }
                     });
@@ -517,13 +620,12 @@ impl CredEditor {
             if !self.msg.is_empty() {
                 ui.colored_label(accent(ui), &self.msg);
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Übernehmen").strong()).clicked() {
-                    out = Outcome::ApplyCredentials { creds: self.creds.clone(), selected: self.sel.map(|i| self.creds[i].id.clone()) };
-                }
-                if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+            footer(ui, |ui| {
+                if ui.button("Abbrechen").aid("btnCredCancel").clicked() || escape_pressed(ctx) {
                     out = Outcome::Close;
+                }
+                if primary_button(ui, "Übernehmen").aid("btnCredApply").clicked() {
+                    out = Outcome::ApplyCredentials { creds: self.creds.clone(), original: self.original.clone(), selected: self.sel.map(|i| self.creds[i].id.clone()) };
                 }
             });
             out
@@ -532,27 +634,28 @@ impl CredEditor {
 
     fn editor(&mut self, ui: &mut egui::Ui, data: &VaultData) {
         let Some(i) = self.sel else {
-            hint(ui, "Noch keine Zugangsdaten – mit „Neu“ anlegen.");
+            hint(ui, "Noch keine Zugangsdaten – mit „+ Neu“ anlegen.");
             return;
         };
         let mut action: Option<&str> = None;
+        let field = (ui.available_width() - 170.0).clamp(160.0, 420.0);
         {
             let c = &mut self.creds[i];
-            header(ui, "Anmeldung");
+            ui.label(RichText::new("Anmeldung").strong().color(accent(ui)));
             egui::Grid::new("cred-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                 ui.label("Bezeichnung");
-                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(380.0));
+                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(field)).aid("txtCredLabel");
                 ui.end_row();
                 ui.label("Benutzername");
-                ui.add(egui::TextEdit::singleline(&mut c.user_name).desired_width(380.0));
+                ui.add(egui::TextEdit::singleline(&mut c.user_name).desired_width(field)).aid("txtCredUser");
                 ui.end_row();
                 ui.label("Domäne (nur RDP)");
-                ui.add(egui::TextEdit::singleline(&mut c.domain).desired_width(380.0));
+                ui.add(egui::TextEdit::singleline(&mut c.domain).desired_width(field)).aid("txtCredDomain");
                 ui.end_row();
                 ui.label("Kennwort");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut c.password).password(!self.show_pw).desired_width(300.0));
-                    ui.checkbox(&mut self.show_pw, "anzeigen");
+                    ui.add(egui::TextEdit::singleline(&mut c.password).password(!self.show_pw).desired_width(field - 96.0)).aid("txtCredPassword");
+                    ui.checkbox(&mut self.show_pw, "anzeigen").aid("chkCredShowPassword");
                 });
                 ui.end_row();
                 ui.label("");
@@ -574,20 +677,20 @@ impl CredEditor {
             } else {
                 hint(ui, "Kein Schlüssel (Anmeldung per Kennwort)");
             }
-            ui.horizontal(|ui| {
-                if ui.button("Aus Datei importieren …").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Aus Datei importieren …").aid("btnCredKeyImport").clicked() {
                     action = Some("import");
                 }
-                if ui.button("Neu erzeugen (Ed25519)").clicked() {
+                if ui.button("Neu erzeugen (Ed25519)").aid("btnCredKeyGenerate").clicked() {
                     action = Some("generate");
                 }
-                if ui.button("Öffentlichen Schlüssel kopieren").clicked() {
+                if ui.button("Öffentlichen Schlüssel kopieren").aid("btnCredKeyCopyPublic").clicked() {
                     action = Some("copy");
                 }
-                if !c.key_file.is_empty() && c.private_key.is_empty() && ui.button("In den Tresor übernehmen").on_hover_text("Schlüssel verschlüsselt im Tresor speichern – dann ist er auf allen Rechnern verfügbar").clicked() {
+                if !c.key_file.is_empty() && c.private_key.is_empty() && ui.button("In den Tresor übernehmen").aid("btnCredKeyTake").on_hover_text("Schlüssel verschlüsselt im Tresor speichern – dann ist er auf allen Rechnern verfügbar").clicked() {
                     action = Some("take");
                 }
-                if ui.button("Entfernen").clicked() {
+                if ui.button("Entfernen").aid("btnCredKeyRemove").clicked() {
                     c.private_key.clear();
                     c.public_key.clear();
                     c.key_file.clear();
@@ -596,8 +699,8 @@ impl CredEditor {
             egui::Grid::new("cred-key-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                 ui.label("oder Schlüsseldatei");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut c.key_file).desired_width(330.0));
-                    if ui.button("…").clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut c.key_file).desired_width(field - 46.0)).aid("txtCredKeyFile");
+                    if ui.button("…").aid("btnCredKeyBrowse").on_hover_text("Datei wählen").clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("Schlüsseldatei wählen").set_directory(ssh_dir()).pick_file() {
                             c.key_file = p.to_string_lossy().to_string();
                         }
@@ -605,12 +708,12 @@ impl CredEditor {
                 });
                 ui.end_row();
                 ui.label("Passphrase");
-                ui.add(egui::TextEdit::singleline(&mut c.key_passphrase).password(true).desired_width(300.0));
+                ui.add(egui::TextEdit::singleline(&mut c.key_passphrase).password(true).desired_width(field - 96.0)).aid("txtCredPassphrase");
                 ui.end_row();
             });
             hint(ui, "Importierte Schlüssel liegen verschlüsselt im Tresor; eine Schlüsseldatei wird nur referenziert.");
             header(ui, "Sonstiges");
-            ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(3).desired_width(f32::INFINITY).hint_text("Notizen"));
+            ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(3).desired_width(f32::INFINITY).hint_text("Notizen")).aid("txtCredNotes");
             let fixed = data.connections.iter().filter(|x| x.credential_id == c.id).count();
             let mut usage = format!("Fest zugeordnet: {fixed} Verbindung(en)");
             if data.default_rdp_credential_id == c.id {
@@ -619,7 +722,7 @@ impl CredEditor {
             if data.default_ssh_credential_id == c.id {
                 usage += " · Standard für SSH";
             }
-            hint(ui, &usage);
+            ui.label(RichText::new(usage).small().color(muted(ui))).aid("lblCredAssigned");
         }
         match action {
             Some("import") => self.import_key(i),
@@ -699,8 +802,8 @@ impl CredEditor {
 
 // ---------------- Standard-Einstellungen ----------------
 
-pub struct DefaultsEditor {
-    tab: u8,
+#[derive(Clone, PartialEq)]
+pub struct DefaultValues {
     pub rdp: Vec<Setting>,
     pub ssh: Vec<Setting>,
     pub rdp_cred: String,
@@ -709,10 +812,9 @@ pub struct DefaultsEditor {
     pub launch: String,
 }
 
-impl DefaultsEditor {
-    pub fn new(d: &VaultData) -> Self {
-        DefaultsEditor {
-            tab: 0,
+impl DefaultValues {
+    pub fn of(d: &VaultData) -> Self {
+        DefaultValues {
             rdp: d.rdp_defaults.clone(),
             ssh: d.ssh_defaults.clone(),
             rdp_cred: d.default_rdp_credential_id.clone(),
@@ -721,62 +823,76 @@ impl DefaultsEditor {
             launch: d.rdp_launch_mode.clone(),
         }
     }
+}
+
+pub struct DefaultsEditor {
+    tab: u8,
+    pub values: DefaultValues,
+    /// Stand beim Öffnen – nur wenn der Benutzer etwas geändert hat, wird übernommen
+    original: DefaultValues,
+}
+
+impl DefaultsEditor {
+    pub fn new(d: &VaultData) -> Self {
+        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d) }
+    }
+
+    /// Hat der Benutzer in diesem Dialog etwas geändert?
+    pub fn changed(&self) -> bool {
+        self.values != self.original
+    }
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         modal(ctx, "defaults", 780.0, "Standard-Einstellungen", |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, 0, "RDP");
-                ui.selectable_value(&mut self.tab, 1, "SSH");
-                ui.selectable_value(&mut self.tab, 2, "Allgemein");
-            });
-            ui.separator();
-            let max_h = (ctx.content_rect().height() - 200.0).max(260.0);
+            tabs(ui, &mut self.tab, &["RDP", "SSH", "Allgemein"]);
+            let max_h = (ctx.content_rect().height() - 240.0).max(120.0);
+            let v = &mut self.values;
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match self.tab {
                 0 | 1 => {
                     let kind = if self.tab == 0 { RDP } else { SSH };
                     ui.horizontal(|ui| {
                         ui.label("Standard-Zugangsdaten");
-                        let v = if self.tab == 0 { &mut self.rdp_cred } else { &mut self.ssh_cred };
-                        cred_combo(ui, &format!("def-cred-{kind}"), data, kind, v, false);
+                        let cred = if self.tab == 0 { &mut v.rdp_cred } else { &mut v.ssh_cred };
+                        cred_combo(ui, &format!("def-cred-{kind}"), data, kind, cred, false);
                     });
                     hint(ui, &format!("Diese Werte gelten für alle {kind}-Verbindungen, die in ihren eigenen Einstellungen „Standard“ verwenden."));
                     if ui.button("Werkseinstellungen laden").clicked() {
                         let factory: Vec<Setting> = options::for_kind(kind).iter().map(|o| Setting { key: o.key.into(), value: o.factory.into() }).collect();
-                        if self.tab == 0 { self.rdp = factory } else { self.ssh = factory }
+                        if self.tab == 0 { v.rdp = factory } else { v.ssh = factory }
                     }
-                    let values = if self.tab == 0 { &mut self.rdp } else { &mut self.ssh };
+                    let values = if self.tab == 0 { &mut v.rdp } else { &mut v.ssh };
                     options_ui(ui, &format!("def-{kind}"), options::for_kind(kind), values, false, &|k| options::find(kind, k).map(|o| o.factory.to_string()).unwrap_or_default());
                 }
                 _ => {
                     if cfg!(windows) {
-                        header(ui, "RDP-Anmeldedaten");
+                        ui.label(RichText::new("RDP-Anmeldedaten").strong().color(accent(ui)));
                         egui::ComboBox::from_id_salt("cleanup")
-                            .width(460.0)
-                            .selected_text(match self.cleanup.as_str() {
+                            .width(480.0)
+                            .selected_text(match v.cleanup.as_str() {
                                 CLEANUP_AFTER_60 => "60 Sekunden nach dem Start entfernen",
                                 CLEANUP_KEEP => "Dauerhaft in der Windows-Anmeldeinformationsverwaltung behalten",
                                 _ => "Beim Schließen der RDP-Verbindung wieder entfernen (empfohlen)",
                             })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.cleanup, CLEANUP_ON_EXIT.to_string(), "Beim Schließen der RDP-Verbindung wieder entfernen (empfohlen)");
-                                ui.selectable_value(&mut self.cleanup, CLEANUP_AFTER_60.to_string(), "60 Sekunden nach dem Start entfernen");
-                                ui.selectable_value(&mut self.cleanup, CLEANUP_KEEP.to_string(), "Dauerhaft in der Windows-Anmeldeinformationsverwaltung behalten");
+                                ui.selectable_value(&mut v.cleanup, CLEANUP_ON_EXIT.to_string(), "Beim Schließen der RDP-Verbindung wieder entfernen (empfohlen)");
+                                ui.selectable_value(&mut v.cleanup, CLEANUP_AFTER_60.to_string(), "60 Sekunden nach dem Start entfernen");
+                                ui.selectable_value(&mut v.cleanup, CLEANUP_KEEP.to_string(), "Dauerhaft in der Windows-Anmeldeinformationsverwaltung behalten");
                             });
                         hint(ui, "mstsc liest Kennwörter nur aus der Windows-Anmeldeinformationsverwaltung („TERMSRV/<Host>“, nur für die aktuelle Anmeldung).");
                         header(ui, "RDP-Start");
                         egui::ComboBox::from_id_salt("launch")
-                            .width(460.0)
-                            .selected_text(if self.launch == LAUNCH_FILE { "mstsc mit .rdp-Datei" } else { "mstsc /v:Host – Einstellungen über Default.rdp (empfohlen)" })
+                            .width(480.0)
+                            .selected_text(if v.launch == LAUNCH_FILE { "mstsc mit .rdp-Datei" } else { "mstsc /v:Host – Einstellungen über Default.rdp (empfohlen)" })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.launch, LAUNCH_DEFAULT_RDP.to_string(), "mstsc /v:Host – Einstellungen über Default.rdp (empfohlen)");
-                                ui.selectable_value(&mut self.launch, LAUNCH_FILE.to_string(), "mstsc mit .rdp-Datei");
+                                ui.selectable_value(&mut v.launch, LAUNCH_DEFAULT_RDP.to_string(), "mstsc /v:Host – Einstellungen über Default.rdp (empfohlen)");
+                                ui.selectable_value(&mut v.launch, LAUNCH_FILE.to_string(), "mstsc mit .rdp-Datei");
                             });
                         hint(ui, "Windows zeigt bei nicht signierten .rdp-Dateien „Unbekannte Remoteverbindung“ und wählt Zwischenablage, Drucker usw. ab. Mit /v:Host liest mstsc die eigene Default.rdp – ohne Warnung.");
                     } else {
-                        header(ui, "Programme");
+                        ui.label(RichText::new("Programme").strong().color(accent(ui)));
                         match rmcore::launch::freerdp() {
-                            Some((p, v)) => {
-                                ui.label(format!("RDP: {} (FreeRDP {v})", p.display()));
+                            Some((p, ver)) => {
+                                ui.label(format!("RDP: {} (FreeRDP {ver})", p.display()));
                             }
                             None => {
                                 ui.colored_label(err_color(ui), "FreeRDP nicht gefunden – z. B. „sudo apt install freerdp3-x11“ bzw. „sudo dnf install freerdp“.");
@@ -791,30 +907,17 @@ impl DefaultsEditor {
                     }
                 }
             });
-            ui.separator();
             let mut out = Outcome::Keep;
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Übernehmen").strong()).clicked() {
-                    out = Outcome::ApplyDefaults(Box::new(DefaultsEditor { tab: 0, ..self.clone_values() }));
-                }
+            footer(ui, |ui| {
                 if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
                     out = Outcome::Close;
+                }
+                if primary_button(ui, "Übernehmen").clicked() {
+                    out = Outcome::ApplyDefaults(Box::new(DefaultsEditor { tab: 0, values: self.values.clone(), original: self.original.clone() }));
                 }
             });
             out
         })
-    }
-
-    fn clone_values(&self) -> DefaultsEditor {
-        DefaultsEditor {
-            tab: self.tab,
-            rdp: self.rdp.clone(),
-            ssh: self.ssh.clone(),
-            rdp_cred: self.rdp_cred.clone(),
-            ssh_cred: self.ssh_cred.clone(),
-            cleanup: self.cleanup.clone(),
-            launch: self.launch.clone(),
-        }
     }
 }
 
@@ -850,11 +953,11 @@ impl ImportDlg {
                 })
             };
         }
-        modal(ctx, "import", 640.0, "Aus mRemoteNG importieren", |ui| {
+        modal(ctx, "import", 660.0, "Aus mRemoteNG importieren", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Verbindungsdatei");
-                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(440.0));
-                if ui.button("…").clicked() {
+                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width((ui.available_width() - 60.0).max(120.0)));
+                if ui.button("…").on_hover_text("Datei wählen").clicked() {
                     if let Some(p) = rfd::FileDialog::new().set_title("mRemoteNG-Verbindungsdatei").add_filter("mRemoteNG", &["xml"]).pick_file() {
                         self.path = p.to_string_lossy().to_string();
                     }
@@ -877,14 +980,13 @@ impl ImportDlg {
                  Kennwörter werden nicht übernommen – Benutzer/Domäne werden je Anmeldung einmal angelegt. \
                  Vorhandene Verbindungen (gleicher Name, Host, Port) werden übersprungen.",
             );
-            ui.separator();
             let mut out = Outcome::Keep;
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.preview.is_ok(), egui::Button::new(RichText::new("Importieren").strong())).clicked() {
-                    out = Outcome::Import { path: PathBuf::from(self.path.trim()), take_rdp: self.take_rdp };
-                }
+            footer(ui, |ui| {
                 if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
                     out = Outcome::Close;
+                }
+                if primary_button_enabled(ui, self.preview.is_ok(), "Importieren").clicked() {
+                    out = Outcome::Import { path: PathBuf::from(self.path.trim()), take_rdp: self.take_rdp };
                 }
             });
             out
@@ -903,7 +1005,7 @@ pub enum InputKind {
 /// Schlüsseldatei in den Tresor übernehmen (docs/SYNC.md §5)
 pub fn take_key_file(c: &mut Credential) -> Result<(), String> {
     let path = c.key_file.clone();
-    if path.starts_with("\\\\") || path.starts_with("//") {
+    if rmcore::paths::is_network_path(&path) {
         return Err("Schlüsseldateien im Netzwerk werden nicht übernommen.".into());
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -918,6 +1020,20 @@ pub fn take_key_file(c: &mut Credential) -> Result<(), String> {
     c.key_file.clear();
     c.modified = now_utc();
     Ok(())
+}
+
+/// Hinweis zum Master-Passwort und Angebot, verknüpfte Schlüssel zu übernehmen (beim Verbinden mit Nextcloud/OneDrive)
+fn confirm_master(ui: &mut egui::Ui, data: &VaultData, master_password: &str, import_keys: &mut bool, where_to: &str) {
+    if !master_password.is_empty() && master_password.chars().count() < 12 {
+        ui.colored_label(
+            err_color(ui),
+            format!("Empfehlung: Das Master-Passwort hat weniger als 12 Zeichen. Da die Datei künftig {where_to} liegt, bitte danach unter „Mehr“ › „Master-Passwort ändern“ ein längeres wählen."),
+        );
+    }
+    let n = data.credentials.iter().filter(|c| !c.key_file.is_empty() && c.private_key.is_empty()).count();
+    if n > 0 {
+        ui.checkbox(import_keys, format!("{n} verknüpfte Schlüsseldatei(en) in den Tresor übernehmen (dann auf allen Rechnern verfügbar)"));
+    }
 }
 
 // ---------------- Nextcloud verbinden / laden ----------------
@@ -973,7 +1089,11 @@ impl NcConnect {
         self.server = server.clone();
         self.error.clear();
         self.state = LoginState::Waiting;
-        self.cancel.store(false, Ordering::SeqCst);
+        // Jede Anmeldung bekommt ihr eigenes Abbruchzeichen und Ergebnisfach – ein abgebrochener früherer Versuch
+        // kann so weder weiterlaufen noch sein Ergebnis in einen neuen Versuch schreiben
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.result = Arc::new(Mutex::new(None));
         let (result, cancel, ctx) = (self.result.clone(), self.cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = (|| -> Result<rmcore::nextcloud::LoginResult, String> {
@@ -1010,7 +1130,7 @@ impl NcConnect {
             }
         }
         let title = if self.download { "Tresor aus Nextcloud laden" } else { "Nextcloud verbinden" };
-        modal(ctx, "nextcloud", 560.0, title, |ui| {
+        modal(ctx, "nextcloud", 580.0, title, |ui| {
             let mut out = Outcome::Keep;
             match &self.state {
                 LoginState::Idle => {
@@ -1018,28 +1138,28 @@ impl NcConnect {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Nextcloud-Adresse");
-                        ui.add(egui::TextEdit::singleline(&mut self.server).desired_width(360.0).hint_text("https://cloud.firma.de"));
+                        ui.add(egui::TextEdit::singleline(&mut self.server).desired_width((ui.available_width() - 8.0).max(120.0)).hint_text("https://cloud.firma.de"));
                     });
-                    if !self.error.is_empty() {
-                        ui.colored_label(err_color(ui), &self.error);
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Im Browser anmelden").strong()).clicked() {
-                            self.start_login(ctx);
-                        }
+                    error_line(ui, &self.error);
+                    let mut login = false;
+                    footer(ui, |ui| {
                         if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
                             out = Outcome::Close;
                         }
+                        login = primary_button(ui, "Im Browser anmelden").clicked();
                     });
+                    if login {
+                        self.start_login(ctx);
+                    }
                 }
                 LoginState::Waiting => {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label("Bitte im geöffneten Browserfenster bei der Nextcloud anmelden und den Zugriff erlauben …");
                     });
-                    ui.separator();
-                    if ui.button("Abbrechen").clicked() {
+                    let mut cancel = false;
+                    footer(ui, |ui| cancel = ui.button("Abbrechen").clicked());
+                    if cancel {
                         self.cancel.store(true, Ordering::SeqCst);
                         self.state = LoginState::Idle;
                     }
@@ -1049,7 +1169,7 @@ impl NcConnect {
                     ui.add_space(6.0);
                     egui::Grid::new("nc-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                         ui.label("Datei in der Nextcloud");
-                        ui.add(egui::TextEdit::singleline(&mut self.remote_path).desired_width(340.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.remote_path).desired_width(320.0));
                         ui.end_row();
                         if !self.download {
                             ui.label("Master-Passwort bestätigen");
@@ -1058,43 +1178,279 @@ impl NcConnect {
                         }
                     });
                     if !self.download {
-                        if !self.master_password.is_empty() && self.master_password.chars().count() < 12 {
-                            ui.colored_label(err_color(ui), "Empfehlung: Das Master-Passwort hat weniger als 12 Zeichen. Da die Datei künftig auf einem fremden Server liegt, bitte danach unter „Mehr“ › „Master-Passwort ändern“ ein längeres wählen.");
-                        }
-                        let n = data.credentials.iter().filter(|c| !c.key_file.is_empty() && c.private_key.is_empty()).count();
-                        if n > 0 {
-                            ui.checkbox(&mut self.import_keys, format!("{n} verknüpfte Schlüsseldatei(en) in den Tresor übernehmen (dann auf allen Rechnern verfügbar)"));
-                        }
+                        confirm_master(ui, data, &self.master_password, &mut self.import_keys, "auf einem fremden Server");
                     } else {
                         hint(ui, "Die Datei wird heruntergeladen und anschließend mit dem Master-Passwort entsperrt.");
                     }
-                    if !self.error.is_empty() {
-                        ui.colored_label(err_color(ui), &self.error);
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        let label = if self.download { "Laden" } else { "Verbinden" };
-                        if ui.button(RichText::new(label).strong()).clicked() {
-                            let path = self.remote_path.trim().trim_matches('/').to_string();
-                            if path.is_empty() || path.contains("..") || path.chars().any(|c| c.is_control()) {
-                                self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManager/vault.rmv".into();
-                            } else {
-                                let cfg = rmcore::nextcloud::Config { server: l.server.clone(), user: l.user.clone(), remote_path: path, etag: String::new(), pending: false };
-                                out = if self.download {
-                                    Outcome::NcDownload { cfg, app_password: l.app_password.clone() }
-                                } else {
-                                    Outcome::NcConnected { cfg, app_password: l.app_password.clone(), master_password: self.master_password.clone(), import_keys: self.import_keys }
-                                };
-                            }
-                        }
+                    error_line(ui, &self.error);
+                    let mut go = false;
+                    footer(ui, |ui| {
                         if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
                             out = Outcome::Close;
                         }
+                        go = primary_button(ui, if self.download { "Laden" } else { "Verbinden" }).clicked();
                     });
+                    if go {
+                        let path = self.remote_path.trim().trim_matches('/').to_string();
+                        if path.is_empty() || path.contains("..") || path.chars().any(|c| c.is_control()) {
+                            self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManager/vault.rmv".into();
+                        } else {
+                            let cfg = rmcore::nextcloud::Config { server: l.server.clone(), user: l.user.clone(), remote_path: path, etag: String::new(), pending: false };
+                            out = if self.download {
+                                Outcome::NcDownload { cfg, app_password: l.app_password.clone() }
+                            } else {
+                                Outcome::NcConnected { cfg, app_password: l.app_password.clone(), master_password: self.master_password.clone(), import_keys: self.import_keys }
+                            };
+                        }
+                    }
                 }
             }
             out
         })
+    }
+}
+
+// ---------------- OneDrive verbinden / laden ----------------
+
+/// Ergebnis der Microsoft-Anmeldung: Token und Anzeigename des Kontos
+type OdLoginResult = Result<(onedrive::Tokens, String), String>;
+
+enum OdLogin {
+    Idle,
+    Waiting,
+    Done { tokens: onedrive::Tokens, account: String },
+}
+
+pub struct OdConnect {
+    /// true: neuer Rechner (Tresor laden), false: vorhandenen Tresor verbinden
+    download: bool,
+    mode: onedrive::Mode,
+    file: String,
+    client_id: String,
+    tenant: String,
+    remote_path: String,
+    master_password: String,
+    import_keys: bool,
+    pub error: String,
+    login: OdLogin,
+    result: Arc<Mutex<Option<OdLoginResult>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for OdConnect {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+impl OdConnect {
+    /// `previous`: bisherige Verbindung dieses Tresors – ihre Angaben werden vorbelegt
+    pub fn new(download: bool, previous: Option<&onedrive::Config>) -> Self {
+        let default_file = onedrive::default_folder_file().map(|p| p.display().to_string()).unwrap_or_default();
+        OdConnect {
+            download,
+            mode: previous.map(|c| c.mode).unwrap_or_default(),
+            file: previous.map(|c| c.file.clone()).filter(|f| !f.is_empty()).unwrap_or(default_file),
+            client_id: previous.map(|c| c.client_id.clone()).unwrap_or_default(),
+            tenant: previous.map(|c| c.tenant.clone()).unwrap_or_default(),
+            remote_path: previous.map(|c| c.remote_path.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| onedrive::DEFAULT_REMOTE_PATH.into()),
+            master_password: String::new(),
+            import_keys: true,
+            error: String::new(),
+            login: OdLogin::Idle,
+            result: Arc::new(Mutex::new(None)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn start_login(&mut self, ctx: &egui::Context) {
+        self.error.clear();
+        let login = match onedrive::login_begin(&self.client_id, &self.tenant).and_then(|l| rmcore::http::open_browser(&l.url).map(|_| l)) {
+            Ok(l) => l,
+            Err(e) => {
+                self.error = e;
+                return;
+            }
+        };
+        self.login = OdLogin::Waiting;
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.result = Arc::new(Mutex::new(None));
+        let (result, cancel, ctx) = (self.result.clone(), self.cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = login.wait(&cancel).map(|t| {
+                let account = onedrive::account_name(&t.access).unwrap_or_default();
+                (t, account)
+            });
+            *result.lock().unwrap() = Some(res);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show(&mut self, ctx: &egui::Context, data: &VaultData, vault_path: &str) -> Outcome {
+        if let OdLogin::Waiting = self.login {
+            if let Some(r) = self.result.lock().unwrap().take() {
+                match r {
+                    Ok((tokens, account)) => self.login = OdLogin::Done { tokens, account },
+                    Err(e) => {
+                        self.login = OdLogin::Idle;
+                        if e != "abgebrochen" {
+                            self.error = e;
+                        }
+                    }
+                }
+            }
+        }
+        let title = if self.download { "Tresor aus OneDrive laden" } else { "OneDrive verbinden" };
+        modal(ctx, "onedrive", 640.0, title, |ui| {
+            let mut out = Outcome::Keep;
+            if let OdLogin::Waiting = self.login {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Bitte im geöffneten Browserfenster bei Microsoft anmelden und den Zugriff erlauben …");
+                });
+                let mut cancel = false;
+                footer(ui, |ui| cancel = ui.button("Abbrechen").clicked());
+                if cancel {
+                    self.cancel.store(true, Ordering::SeqCst);
+                    self.login = OdLogin::Idle;
+                }
+                return out;
+            }
+            let signed_in = matches!(self.login, OdLogin::Done { .. });
+            hint(ui, "Der Tresor liegt in OneDrive nur verschlüsselt (Ende-zu-Ende mit deinem Master-Passwort).");
+            ui.add_space(4.0);
+            if !signed_in {
+                ui.radio_value(&mut self.mode, onedrive::Mode::Folder, "OneDrive-Ordner auf diesem Rechner");
+                ui.indent("od-ordner", |ui| hint(ui, "Der OneDrive-Client überträgt die Datei. Keine Anmeldung im Programm nötig."));
+                ui.radio_value(&mut self.mode, onedrive::Mode::Graph, "Direkt mit Microsoft-Anmeldung");
+                ui.indent("od-direkt", |ui| hint(ui, "Das Programm lädt selbst hoch und herunter – auch ohne OneDrive-Client, z. B. unter Linux. Braucht eine App-Registrierung in Microsoft Entra."));
+                ui.add_space(6.0);
+            }
+            let field = (ui.available_width() - 220.0).max(160.0);
+            match (self.mode, &self.login) {
+                (onedrive::Mode::Folder, _) => {
+                    egui::Grid::new("od-folder").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Datei im OneDrive-Ordner");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(field - 46.0).hint_text("…/OneDrive/RemoteManager/vault.rmv"));
+                            if ui.button("…").on_hover_text("Datei wählen").clicked() {
+                                let mut dlg = rfd::FileDialog::new().set_title("Abgleichsdatei im OneDrive-Ordner").add_filter("Tresor", &["rmv"]).set_file_name("vault.rmv");
+                                if let Some(root) = onedrive::onedrive_root() {
+                                    dlg = dlg.set_directory(root);
+                                }
+                                let picked = if self.download { dlg.pick_file() } else { dlg.save_file() };
+                                if let Some(p) = picked {
+                                    self.file = p.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    if onedrive::onedrive_root().is_none() {
+                        hint(ui, "Auf diesem Rechner wurde kein OneDrive-Ordner gefunden – bitte eine Datei in dem Ordner angeben, den dein OneDrive-Client synchronisiert.");
+                    }
+                }
+                (onedrive::Mode::Graph, OdLogin::Done { account, .. }) => {
+                    ui.colored_label(ok_color(ui), if account.is_empty() { "Bei Microsoft angemeldet".to_string() } else { format!("Angemeldet als „{account}“") });
+                    ui.add_space(4.0);
+                    egui::Grid::new("od-graph-path").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Datei in OneDrive");
+                        ui.add(egui::TextEdit::singleline(&mut self.remote_path).desired_width(field));
+                        ui.end_row();
+                    });
+                }
+                (onedrive::Mode::Graph, _) => {
+                    egui::Grid::new("od-graph").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Anwendungs-ID");
+                        ui.add(egui::TextEdit::singleline(&mut self.client_id).desired_width(field).hint_text("00000000-0000-0000-0000-000000000000"));
+                        ui.end_row();
+                        ui.label("Mandant");
+                        ui.add(egui::TextEdit::singleline(&mut self.tenant).desired_width(field).hint_text("firma.de oder Verzeichnis-ID (leer = common)"));
+                        ui.end_row();
+                    });
+                    hint(
+                        ui,
+                        "App-Registrierung (einmalig, in Microsoft Entra unter „App-Registrierungen“): Plattform „Mobilgerät- und Desktopanwendungen“ mit Umleitungs-URI http://localhost, \
+                         delegierte Microsoft-Graph-Berechtigungen Files.ReadWrite und offline_access. Die Anwendungs-ID steht danach unter „Übersicht“.",
+                    );
+                }
+            }
+            let ready = self.mode == onedrive::Mode::Folder || signed_in;
+            if ready {
+                if self.download {
+                    hint(ui, "Die Datei wird übernommen und anschließend mit dem Master-Passwort entsperrt.");
+                } else {
+                    egui::Grid::new("od-master").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Master-Passwort bestätigen");
+                        ui.add(egui::TextEdit::singleline(&mut self.master_password).password(true).desired_width(260.0));
+                        ui.end_row();
+                    });
+                    confirm_master(ui, data, &self.master_password, &mut self.import_keys, "in der Cloud");
+                }
+            }
+            error_line(ui, &self.error);
+            let (mut go, mut login) = (false, false);
+            footer(ui, |ui| {
+                if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                    out = Outcome::Close;
+                }
+                if ready {
+                    go = primary_button(ui, if self.download { "Laden" } else { "Verbinden" }).clicked();
+                } else {
+                    login = primary_button(ui, "Bei Microsoft anmelden").clicked();
+                }
+            });
+            if login {
+                self.start_login(ctx);
+            }
+            if go {
+                self.error.clear();
+                match self.config(vault_path) {
+                    Ok((cfg, tokens)) => {
+                        let (access, refresh_token) = match tokens {
+                            Some(t) => (Some(t.0), Some(t.1)),
+                            None => (None, None),
+                        };
+                        out = if self.download {
+                            Outcome::OdDownload { cfg, access, refresh_token }
+                        } else {
+                            Outcome::OdConnected { cfg, refresh_token, master_password: self.master_password.clone(), import_keys: self.import_keys }
+                        };
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
+            out
+        })
+    }
+
+    /// Eingaben prüfen; liefert die Konfiguration und bei der Direkt-Anmeldung (Zugriffstoken, Refresh-Token)
+    fn config(&self, vault_path: &str) -> Result<(onedrive::Config, Option<(String, String)>), String> {
+        match (self.mode, &self.login) {
+            (onedrive::Mode::Folder, _) => {
+                let file = onedrive::check_folder_file(std::path::Path::new(vault_path), &self.file)?;
+                if self.download && !file.is_file() {
+                    return Err(format!("{} gibt es nicht.", file.display()));
+                }
+                Ok((onedrive::Config { mode: onedrive::Mode::Folder, file: file.display().to_string(), ..Default::default() }, None))
+            }
+            (onedrive::Mode::Graph, OdLogin::Done { tokens, account }) => {
+                if tokens.refresh.is_empty() {
+                    return Err("Microsoft hat keine dauerhafte Anmeldung erteilt – fehlt der App-Registrierung die Berechtigung offline_access?".into());
+                }
+                let cfg = onedrive::Config {
+                    mode: onedrive::Mode::Graph,
+                    client_id: onedrive::check_client_id(&self.client_id)?,
+                    tenant: onedrive::check_tenant(&self.tenant)?,
+                    account: account.clone(),
+                    remote_path: onedrive::check_remote_path(&self.remote_path)?,
+                    ..Default::default()
+                };
+                Ok((cfg, Some((tokens.access.clone(), tokens.refresh.clone()))))
+            }
+            _ => Err("Bitte zuerst bei Microsoft anmelden.".into()),
+        }
     }
 }
 
@@ -1139,7 +1495,7 @@ mod tests {
 
     /// Ein Dialog muss gleich nach dem Öffnen seine Größe haben, darf nicht von Bild zu Bild wachsen und muss ganz auf den
     /// Bildschirm passen – sonst rutschen Titel und Knöpfe aus dem Bild (so geschehen bei „Zugangsdaten“: leeres weißes
-    /// Feld über die ganze Höhe).
+    /// Feld über die ganze Höhe). Geprüft auch im Startfenster, im kleinsten Fenster und mit großer Schrift.
     #[test]
     fn dialogs_keep_their_size_and_fit_on_screen() {
         let data = sample_data();
@@ -1152,6 +1508,11 @@ mod tests {
         general_defaults.tab = 2;
         let mut import = ImportDlg::new();
         import.path.clear(); // nie die echte mRemoteNG-Datei lesen
+        let mut od_graph = OdConnect::new(false, None);
+        od_graph.mode = onedrive::Mode::Graph;
+        let mut od_signed_in = OdConnect::new(false, None);
+        od_signed_in.mode = onedrive::Mode::Graph;
+        od_signed_in.login = OdLogin::Done { tokens: onedrive::Tokens { access: "a".into(), refresh: "r".into() }, account: "Test Benutzer".into() };
         let mut cases: Vec<(&str, &str, Dialog, &VaultData)> = vec![
             ("Zugangsdaten", "creds", Dialog::Credentials(Box::new(CredEditor::new(&data, None, false))), &data),
             ("Zugangsdaten (leer)", "creds", Dialog::Credentials(Box::new(CredEditor::new(&empty, None, false))), &empty),
@@ -1163,11 +1524,21 @@ mod tests {
             ("Standard Allgemein", "defaults", Dialog::Defaults(Box::new(general_defaults)), &data),
             ("Import", "import", Dialog::Import(Box::new(import)), &data),
             ("Nextcloud", "nextcloud", Dialog::NcConnect(Box::new(NcConnect::new(false))), &data),
+            ("OneDrive Ordner", "onedrive", Dialog::OdConnect(Box::new(OdConnect::new(false, None))), &data),
+            ("OneDrive laden", "onedrive", Dialog::OdConnect(Box::new(OdConnect::new(true, None))), &data),
+            ("OneDrive direkt", "onedrive", Dialog::OdConnect(Box::new(od_graph)), &data),
+            ("OneDrive angemeldet", "onedrive", Dialog::OdConnect(Box::new(od_signed_in)), &data),
             ("Passwort", "chpw", Dialog::ChangePassword { current: String::new(), pw: String::new(), pw2: String::new(), error: String::new() }, &data),
+            ("Anderes Passwort", "syncpw", Dialog::SyncPassword { cloud: Cloud::OneDrive, pw: String::new(), error: String::new() }, &data),
+            ("Rückfrage", "confirm", Dialog::Confirm { text: "Löschen?".into(), action: Action::DeleteConnections(Vec::new()) }, &data),
+            ("Eingabe", "input", Dialog::Input { title: "Neuer Ordner".into(), label: "Name".into(), value: String::new(), kind: InputKind::NewFolder { parent: String::new() }, error: String::new() }, &data),
             ("Meldung", "msg", Dialog::Message { title: "Titel".into(), text: "Text".into() }, &data),
         ];
         let mut problems = Vec::new();
-        for (screen, zoom) in [(egui::vec2(1366.0, 768.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.3)] {
+        // Startfenster und kleinstes Fenster: die Mindestgröße gilt in Punkten, also unabhängig von der Schriftgröße
+        let (start, smallest) = (egui::Vec2::from(crate::widgets::START_SIZE), egui::Vec2::from(crate::widgets::MIN_SIZE));
+        let screens = [(egui::vec2(1366.0, 768.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.3), (start, 1.0), (smallest, 1.0)];
+        for (screen, zoom) in screens {
             for (name, id, dialog, data) in cases.iter_mut() {
                 let rects = frames(screen, zoom, id, dialog, data);
                 // egui zeichnet nur bei Bedarf neu (beim Öffnen etwa 5 Bilder Einblenden) – danach muss die Größe stehen
