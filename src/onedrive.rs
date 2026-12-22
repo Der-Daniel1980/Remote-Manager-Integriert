@@ -110,7 +110,7 @@ impl Config {
     /// Abgleichsziel für einen Durchlauf. Direkt-Anmeldung: holt dafür ein Zugriffstoken.
     pub fn target(&self, vault: &Path) -> Result<Box<dyn Remote>, String> {
         Ok(match self.mode {
-            Mode::Folder => Box::new(FolderTarget { file: PathBuf::from(&self.file) }),
+            Mode::Folder => Box::new(FolderTarget { file: PathBuf::from(&self.file), synced: !self.etag.is_empty() }),
             Mode::Graph => Box::new(GraphTarget::open(vault, self)?),
         })
     }
@@ -178,6 +178,8 @@ pub fn content_tag(data: &[u8]) -> String {
 /// Abgleichsdatei in einem vom OneDrive-Client synchronisierten Ordner
 pub struct FolderTarget {
     pub file: PathBuf,
+    /// hier wurde schon einmal abgeglichen – der Ordner der Datei muss also da sein
+    pub synced: bool,
 }
 
 impl Remote for FolderTarget {
@@ -221,10 +223,20 @@ impl Remote for FolderTarget {
     }
 
     fn ensure_folders(&self) -> Result<(), String> {
-        match self.file.parent() {
-            Some(dir) => std::fs::create_dir_all(dir).map_err(|e| format!("OneDrive-Ordner: {} lässt sich nicht anlegen ({e}).", dir.display())),
-            None => Ok(()),
+        let Some(dir) = self.file.parent() else { return Ok(()) };
+        if dir.is_dir() {
+            return Ok(());
         }
+        // Höchstens den Ordner der Datei selbst anlegen, und auch den nur beim ersten Mal. Fehlt mehr, ist der OneDrive-Ordner
+        // verschoben oder nicht eingehängt: ein neu angelegter Ordner würde von niemandem übertragen, der Abgleich
+        // meldete aber Erfolg.
+        if self.synced || !dir.parent().is_some_and(Path::is_dir) {
+            return Err(format!(
+                "OneDrive-Ordner: {} ist nicht vorhanden. Läuft OneDrive bzw. ist der Ordner eingehängt? Wurde er verschoben oder gelöscht, bitte „OneDrive verbinden“ erneut ausführen.",
+                dir.display()
+            ));
+        }
+        std::fs::create_dir(dir).map_err(|e| format!("OneDrive-Ordner: {} lässt sich nicht anlegen ({e}).", dir.display()))
     }
 
     fn verify_delay_ms(&self) -> u64 {
@@ -653,7 +665,7 @@ mod tests {
     fn folder_target() {
         let dir = std::env::temp_dir().join(format!("rm-od-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let t = FolderTarget { file: dir.join("RemoteManager").join("vault.rmv") };
+        let t = FolderTarget { file: dir.join("RemoteManager").join("vault.rmv"), synced: false };
         assert!(t.get().unwrap().is_none());
         t.ensure_folders().unwrap();
         let PutResult::Ok(tag1) = t.put(b"eins", None).unwrap() else { panic!("neu anlegen") };
@@ -664,6 +676,16 @@ mod tests {
         assert_ne!(tag1, tag2);
         assert_eq!(t.get().unwrap().unwrap().0, b"zwei");
         assert!(!dir.join("RemoteManager").join("vault.rmv.tmp").exists());
+
+        // Ordner verschoben oder nicht eingehängt: melden statt einen neuen anzulegen, den niemand überträgt
+        let gone = dir.join("OneDrive").join("RemoteManager").join("vault.rmv");
+        assert!(FolderTarget { file: gone.clone(), synced: false }.ensure_folders().unwrap_err().contains("nicht vorhanden"));
+        assert!(!dir.join("OneDrive").exists());
+        std::fs::create_dir(dir.join("OneDrive")).unwrap(); // leerer Einhängepunkt
+        assert!(FolderTarget { file: gone.clone(), synced: true }.ensure_folders().is_err(), "schon einmal abgeglichen");
+        assert!(!dir.join("OneDrive").join("RemoteManager").exists());
+        FolderTarget { file: gone, synced: false }.ensure_folders().unwrap();
+        assert!(dir.join("OneDrive").join("RemoteManager").is_dir(), "beim ersten Mal wird er angelegt");
 
         // Eingabeprüfung: Ordner wird ergänzt, der lokale Tresor selbst und fehlende Ordner werden abgelehnt
         let vault = dir.join("lokal.rmv");

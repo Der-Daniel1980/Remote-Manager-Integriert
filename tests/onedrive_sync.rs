@@ -164,7 +164,7 @@ fn onedrive_two_machines() {
     // ---------- Ordner-Weg (§6.2) ----------
     let file = dir.join("OneDrive").join("RemoteManager").join("vault.rmv");
     std::fs::create_dir_all(dir.join("OneDrive")).unwrap();
-    let folder = FolderTarget { file: file.clone() };
+    let folder = FolderTarget { file: file.clone(), synced: false };
     let (a, _b, ea, _) = two_machines(&dir, "ordner", &folder);
     assert!(file.exists() && !dir.join("OneDrive").join("RemoteManager").join("vault.rmv.tmp").exists());
     assert_eq!(ea, onedrive::content_tag(&std::fs::read(&file).unwrap()), "ETag = SHA-256 des Inhalts");

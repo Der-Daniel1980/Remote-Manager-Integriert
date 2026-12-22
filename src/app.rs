@@ -1417,11 +1417,10 @@ impl App {
             self.selected.insert(clicked.to_string());
         }
         let target = normalize_folder(target);
-        let now = now_utc();
         let ids: Vec<String> = self.selected.iter().cloned().collect();
         for k in self.vault.as_mut().unwrap().data.connections.iter_mut().filter(|k| ids.contains(&k.id)) {
             k.group = target.clone();
-            k.modified = now.clone();
+            k.modified = now_after(&k.modified);
         }
         self.save();
     }
@@ -2211,7 +2210,7 @@ impl App {
                     v.data.default_ssh_credential_id = d.ssh_cred;
                     v.data.credential_cleanup = d.cleanup;
                     v.data.rdp_launch_mode = d.launch;
-                    v.data.settings_modified = now_utc();
+                    v.data.settings_modified = now_after(&v.data.settings_modified);
                     self.save();
                 }
             }
@@ -2325,7 +2324,7 @@ impl App {
             }
             Outcome::OdDownload { mut cfg, access, refresh_token } => {
                 let target: Box<dyn Remote> = match cfg.mode {
-                    onedrive::Mode::Folder => Box::new(onedrive::FolderTarget { file: PathBuf::from(&cfg.file) }),
+                    onedrive::Mode::Folder => Box::new(onedrive::FolderTarget { file: PathBuf::from(&cfg.file), synced: false }),
                     onedrive::Mode::Graph => Box::new(onedrive::GraphTarget::new(&cfg, access.unwrap_or_default())),
                 };
                 let got = target.get();

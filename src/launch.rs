@@ -37,10 +37,6 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 #[cfg_attr(not(windows), allow(dead_code))]
 struct Sessions {
     count: usize,
-    /// eigener Eintrag des Benutzers, den die erste Sitzung vorgefunden und überschrieben hat – wird wiederhergestellt,
-    /// sobald die letzte Sitzung endet (egal welche das ist)
-    #[cfg(windows)]
-    previous: Option<crate::platform::CredEntry>,
 }
 
 #[derive(Clone)]
@@ -177,7 +173,13 @@ pub fn sweep_leftovers() {
         if !running {
             for e in crate::platform::cred_enumerate("TERMSRV/*") {
                 if e.is_ours() && e.kind == crate::platform::TYPE_GENERIC && e.persist == crate::platform::PERSIST_SESSION {
-                    crate::platform::cred_delete(&e.target, e.kind);
+                    remove_credential(&e.target);
+                }
+            }
+            // Sicherungen, deren Sitzungseintrag schon weg ist (Windows entfernt ihn beim Abmelden)
+            for e in crate::platform::cred_enumerate(&format!("{BACKUP_PREFIX}*")) {
+                if let Some(target) = e.target.strip_prefix(BACKUP_PREFIX) {
+                    restore_backup(target);
                 }
             }
             let _ = std::fs::remove_dir_all(paths::local_dir().join("rdp"));
@@ -228,14 +230,12 @@ impl Launcher {
             // Schreiben und Zählen unter derselben Sperre wie das spätere Entfernen: sonst könnte eine gerade endende
             // Sitzung den Eintrag löschen, den diese neue eben geschrieben hat.
             let mut map = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            let foreign = cred_read(&target, TYPE_GENERIC).filter(|e| !e.is_ours());
+            if track {
+                back_up_credential(&target)?;
+            }
             cred_write(&target, &cr.rdp_user(), &cr.password, if keep { PERSIST_LOCAL_MACHINE } else { PERSIST_SESSION }, MARKER)?;
             if track {
-                let s = map.entry(target.clone()).or_default();
-                s.count += 1;
-                if s.previous.is_none() {
-                    s.previous = foreign;
-                }
+                map.entry(target.clone()).or_default().count += 1;
             }
         }
         // Scheitert der Start danach, den Eintrag wieder freigeben – ein Kennwort soll keinen fehlgeschlagenen Start überleben
@@ -473,21 +473,42 @@ fn start_via_default_rdp(mstsc: &Path, c: &Connection, lines: &[rdp::Line], swit
     child
 }
 
+/// Unter diesem Namen (davor gestellt) liegt der eigene Eintrag des Benutzers, solange unserer an seiner Stelle steht –
+/// ebenfalls in der Windows-Anmeldeinformationsverwaltung. Nur im Speicher gemerkt, wäre er verloren, wenn der Remote
+/// Manager vor der RDP-Sitzung beendet wird.
 #[cfg(windows)]
-fn remove_credential(target: &str, previous: Option<&crate::platform::CredEntry>) {
+const BACKUP_PREFIX: &str = "RemoteManager-Sicherung:";
+
+/// Vor dem Überschreiben: den eigenen Eintrag des Benutzers sichern. Steht dort unserer (oder nichts), bleibt eine
+/// Sicherung aus einer früheren Sitzung unangetastet.
+#[cfg(windows)]
+fn back_up_credential(target: &str) -> Result<(), String> {
     use crate::platform::*;
-    if let Some(cur) = cred_read(target, TYPE_GENERIC) {
-        if !cur.is_ours() {
-            return;
-        }
+    match cred_read(target, TYPE_GENERIC).filter(|e| !e.is_ours()) {
+        Some(e) => cred_write(&format!("{BACKUP_PREFIX}{target}"), &e.user, &e.secret, e.persist, &e.comment)
+            .map_err(|e| format!("Die in Windows gespeicherte Anmeldung für diesen Host lässt sich nicht sichern ({e}).")),
+        None => Ok(()),
     }
-    match previous {
-        Some(p) => {
-            let _ = cred_write(&p.target, &p.user, &p.secret, p.persist, &p.comment);
-        }
-        None => {
-            cred_delete(target, TYPE_GENERIC);
-        }
+}
+
+/// Unseren Eintrag entfernen und den des Benutzers wiederherstellen, falls es einen gab
+#[cfg(windows)]
+fn remove_credential(target: &str) {
+    use crate::platform::*;
+    if cred_read(target, TYPE_GENERIC).is_some_and(|e| e.is_ours()) {
+        cred_delete(target, TYPE_GENERIC);
+    }
+    restore_backup(target);
+}
+
+/// Sicherung zurückschreiben. Steht am Ziel inzwischen ein anderer Eintrag, gilt der – die Sicherung ist dann überholt.
+#[cfg(windows)]
+fn restore_backup(target: &str) {
+    use crate::platform::*;
+    let backup = format!("{BACKUP_PREFIX}{target}");
+    let Some(b) = cred_read(&backup, TYPE_GENERIC) else { return };
+    if cred_read(target, TYPE_GENERIC).is_some() || cred_write(target, &b.user, &b.secret, b.persist, &b.comment).is_ok() {
+        cred_delete(&backup, TYPE_GENERIC);
     }
 }
 
@@ -497,8 +518,8 @@ fn release(active: &Arc<Mutex<HashMap<String, Sessions>>>, target: &str) {
     let Some(s) = map.get_mut(target) else { return };
     s.count = s.count.saturating_sub(1);
     if s.count == 0 {
-        let s = map.remove(target).unwrap_or_default();
-        remove_credential(target, s.previous.as_ref());
+        map.remove(target);
+        remove_credential(target);
     }
 }
 
@@ -557,4 +578,52 @@ fn open_terminal(helper: &Path, pkg: &Path, title: &str, mode: &str) -> Result<(
         }
     }
     Err("Kein Terminalprogramm gefunden (konsole, gnome-terminal, xterm …).".into())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::platform::*;
+
+    /// Der eigene Windows-Eintrag des Benutzers übersteht eine Sitzung, auch wenn der Remote Manager vorher beendet wird.
+    /// Benutzt nur einen eigenen, erfundenen Hostnamen.
+    #[test]
+    fn users_own_credential_survives() {
+        let target = format!("TERMSRV/rm-test-{}.invalid", crate::model::new_id());
+        let backup = format!("{BACKUP_PREFIX}{target}");
+        let read = || cred_read(&target, TYPE_GENERIC).map(|e| (e.user.clone(), e.secret.clone(), e.persist, e.comment.clone()));
+        let ours = || {
+            back_up_credential(&target).unwrap();
+            cred_write(&target, "rm", "von uns", PERSIST_SESSION, MARKER).unwrap();
+        };
+        let own = Some(("ich".to_string(), "meins".to_string(), PERSIST_LOCAL_MACHINE, "Notiz".to_string()));
+
+        // kein eigener Eintrag: danach ist nichts übrig
+        ours();
+        remove_credential(&target);
+        assert!(read().is_none() && cred_read(&backup, TYPE_GENERIC).is_none());
+
+        // eigener Eintrag, zwei Starts nacheinander (dazwischen könnte das Programm beendet worden sein)
+        cred_write(&target, "ich", "meins", PERSIST_LOCAL_MACHINE, "Notiz").unwrap();
+        ours();
+        ours();
+        assert_eq!(read().unwrap().1, "von uns");
+        remove_credential(&target);
+        assert_eq!(read(), own);
+        assert!(cred_read(&backup, TYPE_GENERIC).is_none(), "Sicherung aufgeräumt");
+
+        // Windows hat unseren Sitzungseintrag beim Abmelden entfernt
+        ours();
+        cred_delete(&target, TYPE_GENERIC);
+        restore_backup(&target);
+        assert_eq!(read(), own);
+
+        // der Benutzer hat inzwischen selbst einen neuen gespeichert: der bleibt
+        ours();
+        cred_write(&target, "ich", "neu", PERSIST_LOCAL_MACHINE, "").unwrap();
+        remove_credential(&target);
+        assert_eq!(read().unwrap().1, "neu");
+        assert!(cred_read(&backup, TYPE_GENERIC).is_none());
+        cred_delete(&target, TYPE_GENERIC);
+    }
 }

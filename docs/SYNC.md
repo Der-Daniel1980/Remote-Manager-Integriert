@@ -31,12 +31,17 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
 - Beim Anlegen eines Ordners (auch als Ziel von Umbenennen/Verschieben) wird `folder+:<Pfad>` mit dem aktuellen Zeitpunkt
   angelegt bzw. aktualisiert (und die eigene `folder:<Pfad>`-Marke entfernt). Sonst würde ein gelöschter und später unter
   demselben Namen neu angelegter leerer Ordner beim Abgleich durch die alte Löschmarke der anderen Seite wieder verschwinden.
+- Ordnermarken (`folder:`/`folder+:`) werden immer später gesetzt als alle Marken, die es zu diesem Pfad schon gibt
+  (wie `Modified`, §1.3).
 - Löschmarken älter als 180 Tage werden beim Speichern entfernt.
 
 ### 1.3 Wann `Modified` gesetzt wird
 - Neu anlegen, bearbeiten (Dialog „Speichern“), duplizieren, importieren, Ordner verschieben/umbenennen (betroffene Verbindungen),
   Anmeldung im Zugangsdaten-Dialog geändert (nur tatsächlich geänderte Einträge; Vergleich aller Felder außer Modified).
 - Verbinden (LastUsed) ändert `Modified` NICHT.
+- Der neue Zeitstempel liegt immer **nach** dem bisherigen des Eintrags: jetzt, mindestens aber alter Wert + 1 µs. Sonst
+  verliert eine Änderung gegen einen Stand von einem Rechner, dessen Uhr vorgeht. Gilt für alle Änderungen, auch
+  Verschieben, Ordner umbenennen und `SettingsModified`.
 - `SettingsModified` beim Übernehmen der Standard-Einstellungen, wenn sich etwas geändert hat.
 
 ## 2. Ordner (Gruppen mit Untergruppen)
@@ -58,10 +63,12 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
 2. Verbindungen und Anmeldungen je `Id`:
    - nur auf einer Seite vorhanden: übernehmen, außer es existiert eine Löschmarke mit `When >= Modified` des Eintrags.
    - auf beiden Seiten: der Eintrag mit neuerem `Modified` gewinnt (Gleichstand: lokal). Bei Verbindungen danach
-     `LastUsed = max(lokal, entfernt)`. Danach dieselbe Löschmarken-Prüfung wie oben.
+     `LastUsed = max(lokal, entfernt)`. Bei Gleichstand gilt für `CredentialId`: ist sie nur auf einer Seite `""`, gilt die
+     der anderen (dort wurde der Verweis nur nach Regel 6 zurückgesetzt, ohne `Modified` zu ändern). Danach dieselbe Löschmarken-Prüfung wie oben.
    - Reihenfolge der Liste: lokale Reihenfolge, neue entfernte Einträge hinten anhängen.
 3. Einstellungen (RdpDefaults, SshDefaults, DefaultRdpCredentialId, DefaultSshCredentialId, CredentialCleanup,
-   RdpLaunchMode, SettingsModified): komplett von der Seite mit neuerem `SettingsModified` (Gleichstand: lokal).
+   RdpLaunchMode, SettingsModified): komplett von der Seite mit neuerem `SettingsModified` (Gleichstand: lokal,
+   für die beiden `Default*CredentialId` aber wie bei `CredentialId` in Regel 2).
 4. `Folders`: Vereinigung beider Listen, ohne Pfade mit Löschmarke `folder:<Pfad>` – außer es gibt `folder+:<Pfad>` mit
    echt neuerem `When` (Ordner nach dem Löschen neu angelegt).
 5. `Version` = Maximum.
@@ -103,6 +110,7 @@ Nur `https://` zulassen (Ausnahme `http://localhost`/`http://127.0.0.1` für Tes
   hat inzwischen gespeichert → neu abgleichen (max. 3 Versuche).
 - Ordner anlegen: `MKCOL` für jeden Elternordner von `RemotePath` (405 = existiert schon, ok).
 - Systemproxy verwenden (Windows: Internet-Optionen/PAC inkl. Windows-Anmeldung am Proxy; Linux: `HTTPS_PROXY`).
+  `NO_PROXY` gilt zusätzlich zu den festen Ausnahmen `127.0.0.1` und `localhost`.
 - Zertifikate gegen den Zertifikatsspeicher des Systems prüfen (Firmen-Proxys mit eigener Stamm-CA).
 
 ### 4.4 Ablauf „Abgleichen“
@@ -213,7 +221,10 @@ Die Abgleichsdatei liegt in einem Ordner, den ein OneDrive-Client synchronisiert
 - Schreiben mit `If-Match`: Datei erneut lesen, ETag vergleichen, weicht er ab → Konflikt (nächster Versuch).
   Ohne vorhandene Datei: existiert sie inzwischen doch → Konflikt. Geschrieben wird in `<File>.tmp` im selben Ordner und
   dann über die Zieldatei umbenannt (ersetzend); schlägt das Umbenennen fehl (Datei vom Client gesperrt), direkt
-  überschreiben und die `.tmp`-Datei löschen. Elternordner werden angelegt.
+  überschreiben und die `.tmp`-Datei löschen.
+- Ordner: Nur der Ordner der Datei selbst wird angelegt, und nur solange noch nie abgeglichen wurde (gespeicherter ETag
+  leer). Fehlt mehr oder fehlt er später, ist OneDrive verschoben oder nicht eingehängt → Fehler statt eines neuen
+  Ordners, den niemand überträgt.
 - Nachsehen: ohne Wartezeit erneut lesen und byte-genau vergleichen.
 - Konfliktkopien des OneDrive-Clients (`vault-RECHNERNAME.rmv`) werden nicht ausgewertet: der betroffene Rechner hat
   seine Änderungen lokal und führt sie beim nächsten Abgleich wieder zusammen (wie §4.4 „heilt sich“).

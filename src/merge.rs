@@ -52,6 +52,16 @@ fn merge_items<T: Clone>(
     out
 }
 
+/// Verweis auf eine Anmeldung bei gleichem Änderungszeitpunkt: Unterscheiden sich die Seiten, hat eine ihn nur auf
+/// „Standard“ zurückgesetzt, weil die Anmeldung dort gelöscht war (das ändert `Modified` nicht). Der Verweis der anderen
+/// Seite gilt weiter – gibt es die Anmeldung wirklich nicht mehr, setzt ihn `fix_credential_refs` am Ende zurück. Würde
+/// jede Seite bei ihrem Stand bleiben, lüden zwei Rechner endlos gegenseitig hoch.
+fn keep_ref(win: &mut String, other: &str) {
+    if win.as_str() == CRED_DEFAULT && other != CRED_DEFAULT {
+        *win = other.to_string();
+    }
+}
+
 pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
     let tombs = merged_tombstones(&local.deleted, &remote.deleted);
     let mut out = local.clone();
@@ -64,6 +74,9 @@ pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
         |c| &c.modified,
         |l, r| {
             let mut win = if ts(&r.modified) > ts(&l.modified) { r.clone() } else { l.clone() };
+            if ts(&r.modified) == ts(&l.modified) {
+                keep_ref(&mut win.credential_id, &r.credential_id);
+            }
             if ts(&r.last_used) > ts(&win.last_used) {
                 win.last_used = r.last_used.clone();
             }
@@ -85,6 +98,9 @@ pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
         out.credential_cleanup = remote.credential_cleanup.clone();
         out.rdp_launch_mode = remote.rdp_launch_mode.clone();
         out.settings_modified = remote.settings_modified.clone();
+    } else if ts(&remote.settings_modified) == ts(&local.settings_modified) {
+        keep_ref(&mut out.default_rdp_credential_id, &remote.default_rdp_credential_id);
+        keep_ref(&mut out.default_ssh_credential_id, &remote.default_ssh_credential_id);
     }
 
     let mut folders: Vec<String> = Vec::new();
@@ -180,6 +196,73 @@ mod tests {
         // Reihenfolge: lokal zuerst, dann neue von entfernt
         assert_eq!(m.connections.first().unwrap().id, "a1");
         assert_eq!(m.connections.last().unwrap().id, "d2");
+    }
+
+    /// B löscht eine Anmeldung, A ändert sie danach noch: Sie bleibt, und beide Rechner müssen sich auf denselben Verweis
+    /// einigen (früher blieb B bei „Standard“, und beide luden bei jedem Abgleich erneut hoch).
+    #[test]
+    fn revived_credential_converges() {
+        use crate::sync::same_content;
+        let mut base = VaultData { settings_modified: at("08:00:00"), ..Default::default() };
+        let mut cred = Credential::new();
+        cred.id = "c1".into();
+        cred.modified = at("08:00:00");
+        base.credentials.push(cred);
+        base.connections.push(conn("x", "X", "08:00:00"));
+        base.connections[0].credential_id = "c1".into();
+        base.default_rdp_credential_id = "c1".into();
+        for revived in [true, false] {
+            let (mut a, mut b) = (base.clone(), base.clone());
+            b.delete_credential("c1");
+            if revived {
+                a.credentials[0].password = "neu".into();
+                a.credentials[0].modified = now_after(&b.deleted[0].when);
+            }
+            let mut server = b.clone();
+            let mut uploads = 0;
+            for _ in 0..4 {
+                for side in [&mut a, &mut b] {
+                    *side = merge(side, &server);
+                    if !same_content(side, &server) {
+                        server = side.clone();
+                        uploads += 1;
+                    }
+                }
+            }
+            assert!(same_content(&a, &b), "beide Rechner haben denselben Stand");
+            assert_eq!(uploads, usize::from(revived), "höchstens die eine echte Änderung wird hochgeladen");
+            let want = if revived { "c1" } else { CRED_DEFAULT };
+            assert_eq!(b.connections[0].credential_id, want);
+            assert_eq!(b.default_rdp_credential_id, want);
+        }
+    }
+
+    /// Der letzte Stand stammt von einem Rechner, dessen Uhr vorgeht: Umbenennen, Löschen und Neuanlegen von Ordnern
+    /// müssen sich beim Zusammenführen trotzdem durchsetzen.
+    #[test]
+    fn folder_changes_survive_a_clock_ahead() {
+        const AHEAD: &str = "2099-01-01T10:00:00.000000Z";
+        let mut base = VaultData::default();
+        let mut c = conn("x", "X", "08:00:00");
+        c.group = "Alt".into();
+        c.modified = AHEAD.into();
+        base.connections.push(c);
+        base.folders = vec!["Alt".into(), "Leer".into()];
+        for f in &base.folders {
+            base.deleted.push(Tombstone { id: format!("folder+:{f}"), when: AHEAD.into() });
+        }
+        let mut a = base.clone();
+        a.rename_folder("Alt", "Neu");
+        a.delete_folder("Leer").unwrap();
+        for m in [merge(&a, &base), merge(&base, &a)] {
+            assert_eq!(m.connections[0].group, "Neu");
+            assert_eq!(m.all_folders(), vec!["Neu"]);
+        }
+        let mut again = a.clone();
+        again.add_folder("Leer");
+        for m in [merge(&again, &a), merge(&a, &again)] {
+            assert!(m.folders.contains(&"Leer".to_string()), "nach dem Löschen neu angelegt");
+        }
     }
 
     #[test]

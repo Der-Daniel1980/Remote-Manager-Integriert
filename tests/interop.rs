@@ -291,7 +291,7 @@ fn onedrive_folder_interop(tool: &str, dir: &Path) {
     let base = dir.join("onedrive");
     let file = base.join("OneDrive").join("RemoteManager").join("vault.rmv");
     std::fs::create_dir_all(base.join("OneDrive")).unwrap();
-    let target = FolderTarget { file: file.clone() };
+    let target = FolderTarget { file: file.clone(), synced: false };
     let f = file.to_string_lossy().to_string();
     let sync_rust = |v: &mut Vault, etag: &mut String| -> (bool, bool) {
         match sync::run_with(v, &target, etag, None) {

@@ -56,6 +56,18 @@ fn q(s: &str) -> Result<String, String> {
     Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
+/// Ausnahmen vom Proxy für curl: immer der eigene Rechner, dazu die aus `no_proxy`/`NO_PROXY`. Die Angabe in der
+/// curl-Konfiguration ersetzt die Umgebungsvariable – ohne sie hier zu übernehmen, bliebe sie wirkungslos.
+fn no_proxy_list(env: Option<&str>) -> String {
+    const LOCAL: &str = "127.0.0.1,localhost";
+    match env.map(str::trim) {
+        None | Some("") => LOCAL.into(),
+        // „*“ (nie einen Proxy benutzen) versteht curl nur als einzigen Eintrag
+        Some("*") => "*".into(),
+        Some(list) => format!("{LOCAL},{}", list.replace(|c: char| c.is_control(), ",")),
+    }
+}
+
 pub struct Request<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -96,7 +108,10 @@ fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
     let mut cfg = String::new();
     cfg += &format!("url = {}\nrequest = {}\n", q(r.url)?, q(r.method)?);
     // globoff: Klammern in Adressen (IPv6, vorab signierte Download-Adressen) wörtlich nehmen
-    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nnoproxy = \"127.0.0.1,localhost\"\nuser-agent = \"RemoteManager\"\n";
+    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nuser-agent = \"RemoteManager\"\n";
+    // wie curl: die kleingeschriebene Variable hat Vorrang, eine leere zählt nicht
+    let no_proxy = ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    cfg += &format!("noproxy = {}\n", q(&no_proxy_list(no_proxy.as_deref()))?);
     if cfg!(windows) {
         cfg += "ssl-revoke-best-effort\n";
         let env_proxy = std::env::var_os("HTTPS_PROXY").or_else(|| std::env::var_os("https_proxy")).is_some();
@@ -264,6 +279,11 @@ mod tests {
         assert_eq!(enc("Mein Tresor.rmv"), "Mein%20Tresor.rmv");
         assert_eq!(form(&[("a", "1 2"), ("b", "x&y=z")]), "a=1%202&b=x%26y%3Dz");
         assert!(is_local_http("http://127.0.0.1:18555/x") && is_local_http("http://localhost") && is_local_http("http://localhost:8080?a=1"));
+        // Ausnahmen vom Proxy
+        assert_eq!(no_proxy_list(None), "127.0.0.1,localhost");
+        assert_eq!(no_proxy_list(Some(" ")), "127.0.0.1,localhost");
+        assert_eq!(no_proxy_list(Some("cloud.example,.intern.example")), "127.0.0.1,localhost,cloud.example,.intern.example");
+        assert_eq!(no_proxy_list(Some("*")), "*");
         // Proxy aus den Windows-Einstellungen
         assert_eq!(pick_proxy("proxy.firma.example:9090", true).as_deref(), Some("http://proxy.firma.example:9090"));
         assert_eq!(pick_proxy("http=p1:80;https=p2:8443", true).as_deref(), Some("http://p2:8443"));

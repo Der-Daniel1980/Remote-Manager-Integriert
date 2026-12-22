@@ -362,6 +362,17 @@ impl VaultData {
         }
     }
 
+    /// Ordner als angelegt (`folder+:`) bzw. gelöscht (`folder:`) markieren – sicher später als die Marken, die es zu ihm
+    /// schon gibt. Stammen die von einem Rechner, dessen Uhr vorgeht, würde „jetzt“ beim Zusammenführen verlieren.
+    fn mark_folder(&mut self, path: &str, created: bool) {
+        let (gone, made) = (format!("folder:{path}"), format!("folder+:{path}"));
+        let latest = self.deleted.iter().filter(|t| t.id == gone || t.id == made).max_by_key(|t| ts(&t.when)).map(|t| t.when.clone()).unwrap_or_default();
+        if created {
+            self.deleted.retain(|t| t.id != gone);
+        }
+        self.tombstone_after(if created { &made } else { &gone }, &latest);
+    }
+
     pub fn delete_connections(&mut self, ids: &[String]) {
         for id in ids {
             let modified = self.connections.iter().find(|c| &c.id == id).map(|c| c.modified.clone()).unwrap_or_default();
@@ -396,8 +407,7 @@ impl VaultData {
         let p = normalize_folder(path);
         if !p.is_empty() && !self.folders.contains(&p) {
             self.folders.push(p.clone());
-            self.deleted.retain(|t| t.id != format!("folder:{p}"));
-            self.tombstone(&format!("folder+:{p}"));
+            self.mark_folder(&p, true);
         }
     }
 
@@ -423,18 +433,16 @@ impl VaultData {
                 *f = n;
             }
         }
-        let now = now_utc();
         for c in &mut self.connections {
             if let Some(n) = map(&c.group) {
                 c.group = n;
-                c.modified = now.clone();
+                c.modified = now_after(&c.modified);
             }
         }
         for f in affected {
-            self.tombstone(&format!("folder:{f}"));
+            self.mark_folder(&f, false);
             if let Some(n) = map(&f) {
-                self.deleted.retain(|t| t.id != format!("folder:{n}"));
-                self.tombstone(&format!("folder+:{n}"));
+                self.mark_folder(&n, true);
                 if !self.folders.contains(&n) {
                     self.folders.push(n);
                 }
@@ -454,7 +462,7 @@ impl VaultData {
         let affected: Vec<String> = self.all_folders().into_iter().filter(|f| in_folder(f, &p)).collect();
         self.folders.retain(|f| !in_folder(&normalize_folder(f), &p));
         for f in affected {
-            self.tombstone(&format!("folder:{f}"));
+            self.mark_folder(&f, false);
         }
         Ok(())
     }

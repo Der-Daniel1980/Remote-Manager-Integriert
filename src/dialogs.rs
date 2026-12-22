@@ -1133,7 +1133,7 @@ pub fn take_key_file(c: &mut Credential) -> Result<(), String> {
     c.private_key = text.replace("\r\n", "\n").trim().to_string() + "\n";
     c.public_key = std::fs::read_to_string(format!("{path}.pub")).map(|s| s.trim().to_string()).unwrap_or_default();
     c.key_file.clear();
-    c.modified = now_utc();
+    c.modified = now_after(&c.modified);
     Ok(())
 }
 
