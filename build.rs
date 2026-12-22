@@ -8,12 +8,13 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-env-changed=RM_EMBED_ICON");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && !flags.contains("lld") {
-        println!("cargo:warning=Programmsymbol nicht eingebettet: GNU-ld liest keine .res-Dateien – build-windows.cmd verwenden");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && !flags.contains("lld") && std::env::var_os("RM_EMBED_ICON").is_none() {
+        println!("cargo:warning=Programmsymbol nicht eingebettet: GNU-ld liest keine .res-Dateien – build-windows.cmd oder build-windows-wsl.sh verwenden");
         return;
     }
     let res = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icon.res");

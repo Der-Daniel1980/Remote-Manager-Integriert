@@ -1,0 +1,359 @@
+// RemoteManager-Setup.exe / Uninstall.exe (gleiche Quelle; Uninstall mit /define:UNINSTALLER).
+// Installation pro Benutzer, ohne Administratorrechte, nach %LOCALAPPDATA%\Programs\RemoteManager.
+// Optionen: /S = still (Standardwerte), /D=<Ordner>, /NOSTART, /NODESKTOP, /NOSTARTMENU
+// Der Tresor (%APPDATA%\RemoteManager) wird weder von der Installation noch von der Deinstallation angefasst.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Remote Manager Setup")]
+[assembly: AssemblyProduct("Remote Manager")]
+[assembly: AssemblyVersion("0.0.0.0")]
+[assembly: AssemblyFileVersion("0.0.0.0")]
+
+static class Setup
+{
+    public const string Version = "0.0.0";
+    const string AppName = "Remote Manager";
+    const string MainExe = "remote-manager.exe";
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteManager-Rust";
+    // Alles, was die Installation in den Programmordner legt – nur das entfernt die Deinstallation wieder
+    static readonly string[] Files = { MainExe, "remote-manager-ssh.exe", "remote-manager-cli.exe", "README.md", "Uninstall.exe" };
+    static readonly string[] Folders = { "docs", "licenses" };
+
+    public static string DefaultDir
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RemoteManager"); }
+    }
+    static string VaultDir
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteManager"); }
+    }
+    // Zweiter Name, falls unter dem ersten schon die Verknüpfung eines anderen Programms liegt (z. B. der C#-Version)
+    static readonly string[] LinkNames = { "Remote Manager.lnk", "Remote Manager (Rust).lnk" };
+    static readonly Environment.SpecialFolder[] LinkFolders = { Environment.SpecialFolder.Programs, Environment.SpecialFolder.DesktopDirectory };
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        bool silent = Has(args, "/S");
+#if UNINSTALLER
+        return RunUninstall(args, silent);
+#else
+        string dir = DefaultDir;
+        foreach (string a in args) if (a.StartsWith("/D=", StringComparison.OrdinalIgnoreCase)) dir = a.Substring(3).Trim(new[] { '"' });
+        var opts = new Options { Dir = dir, StartMenu = !Has(args, "/NOSTARTMENU"), Desktop = !Has(args, "/NODESKTOP"), Start = !Has(args, "/NOSTART") };
+        if (silent)
+        {
+            try { Install(opts, s => { }); return 0; }
+            catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        }
+        Application.Run(new SetupForm(opts));
+        return 0;
+#endif
+    }
+
+    static bool Has(string[] args, string flag)
+    {
+        foreach (string a in args) if (string.Equals(a, flag, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// Läuft das Hauptfenster aus diesem Ordner? Es wird nie von hier aus beendet: dort könnten Eingaben offen sein.
+    static bool IsRunning(string dir)
+    {
+        string exe = Path.Combine(dir, MainExe);
+        bool found = false;
+        foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(MainExe)))
+        {
+            try { if (string.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) found = true; }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        return found;
+    }
+
+    static void RequireClosed(string dir)
+    {
+        if (IsRunning(dir)) throw new Exception("Der Remote Manager läuft noch. Bitte zuerst beenden und dann erneut versuchen.");
+    }
+
+    /// Datei entfernen. Laufende Programme (z. B. der SSH-Helfer einer offenen Sitzung) lassen sich nicht löschen, wohl aber
+    /// umbenennen – so läuft die Sitzung weiter; den Rest räumt die nächste Installation weg.
+    static void RemoveFile(string path)
+    {
+        if (!File.Exists(path)) return;
+        try { File.Delete(path); }
+        catch (Exception)
+        {
+            File.Move(path, path + ".alt-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        }
+    }
+
+    static void RemoveLeftovers(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        foreach (string old in Directory.GetFiles(dir, "remote-manager*.exe.alt-*")) { try { File.Delete(old); } catch { } }
+    }
+
+    /// Ziel einer vorhandenen Verknüpfung, sonst null
+    static string LinkTarget(string lnk)
+    {
+        if (!File.Exists(lnk)) return null;
+        string target = "";
+        WithShortcut(lnk, (t, sc) => { target = t.InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null) as string; });
+        return target ?? "";
+    }
+
+    static void WithShortcut(string lnk, Action<Type, object> action)
+    {
+        Type t = Type.GetTypeFromProgID("WScript.Shell");
+        object shell = Activator.CreateInstance(t);
+        try
+        {
+            object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+            try { action(sc.GetType(), sc); }
+            finally { Marshal.FinalReleaseComObject(sc); }
+        }
+        finally { Marshal.FinalReleaseComObject(shell); }
+    }
+
+#if !UNINSTALLER
+    public class Options { public string Dir; public bool StartMenu, Desktop, Start; }
+
+    // ------------------------------------------------------------------ Installation
+    public static void Install(Options o, Action<string> log)
+    {
+        string dir = Path.GetFullPath(o.Dir).TrimEnd(new[] { '\\' });
+        RequireClosed(dir);
+        Directory.CreateDirectory(dir);
+        RemoveLeftovers(dir);
+        log("Entpacke Programmdateien …");
+        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+        using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
+        {
+            foreach (ZipArchiveEntry e in zip.Entries)
+            {
+                string target = Path.GetFullPath(Path.Combine(dir, e.FullName));
+                if (!target.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+                if (e.Name.Length == 0) { Directory.CreateDirectory(target); continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                // erst daneben entpacken: bricht das ab, bleibt die alte Datei stehen
+                string part = target + ".neu";
+                e.ExtractToFile(part, true);
+                RemoveFile(target);
+                File.Move(part, target);
+            }
+        }
+        string uninstall = Path.Combine(dir, "Uninstall.exe");
+        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Uninstall.exe"))
+        using (var f = File.Create(uninstall)) s.CopyTo(f);
+
+        string exe = Path.Combine(dir, MainExe);
+        log("Erstelle Verknüpfungen …");
+        if (o.StartMenu) CreateLink(LinkFolders[0], exe, dir);
+        if (o.Desktop) CreateLink(LinkFolders[1], exe, dir);
+
+        using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
+        {
+            k.SetValue("DisplayName", AppName);
+            k.SetValue("DisplayVersion", Version);
+            k.SetValue("Publisher", AppName);
+            k.SetValue("DisplayIcon", exe + ",0");
+            k.SetValue("InstallLocation", dir);
+            k.SetValue("UninstallString", "\"" + uninstall + "\"");
+            k.SetValue("QuietUninstallString", "\"" + uninstall + "\" /S");
+            k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            long size = 0;
+            foreach (string f in Files) { var i = new FileInfo(Path.Combine(dir, f)); if (i.Exists) size += i.Length; }
+            k.SetValue("EstimatedSize", (int)(size / 1024), RegistryValueKind.DWord);
+        }
+        log("Installation abgeschlossen.");
+        if (o.Start) Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = dir });
+    }
+
+    static void CreateLink(Environment.SpecialFolder folder, string exe, string dir)
+    {
+        foreach (string name in LinkNames)
+        {
+            string lnk = Path.Combine(Environment.GetFolderPath(folder), name);
+            string old = LinkTarget(lnk);
+            if (old != null && !string.Equals(old, exe, StringComparison.OrdinalIgnoreCase) && File.Exists(old)) continue;
+            WithShortcut(lnk, (t, sc) =>
+            {
+                t.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { exe });
+                t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { dir });
+                t.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "RDP- und SSH-Verbindungen verwalten" });
+                t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { exe + ",0" });
+                t.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+            });
+            return;
+        }
+    }
+#endif
+
+#if UNINSTALLER
+    // ------------------------------------------------------------------ Deinstallation
+    static int RunUninstall(string[] args, bool silent)
+    {
+        string self = Assembly.GetExecutingAssembly().Location;
+        string dir = null;
+        foreach (string a in args) if (a.StartsWith("/DIR=", StringComparison.OrdinalIgnoreCase)) dir = a.Substring(5).Trim(new[] { '"' });
+
+        if (dir == null)
+        {
+            // Aufruf aus dem Programmordner: Rückfrage, dann Kopie in %TEMP% starten (die eigene Datei ist sonst gesperrt)
+            dir = Path.GetDirectoryName(self);
+            if (!silent && MessageBox.Show("Remote Manager wirklich deinstallieren?\n\nDein Tresor mit allen Verbindungen und Zugangsdaten bleibt erhalten:\n" + VaultDir,
+                AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
+            while (IsRunning(dir))
+            {
+                if (silent) return 2;
+                if (MessageBox.Show("Der Remote Manager läuft noch. Bitte zuerst beenden.", AppName, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return 1;
+            }
+            string tmp = Path.Combine(Path.GetTempPath(), "RemoteManager-Uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
+            File.Copy(self, tmp, true);
+            Process.Start(new ProcessStartInfo(tmp, "/DIR=\"" + dir + "\"" + (silent ? " /S" : "")) { UseShellExecute = false });
+            return 0; // beendet sich sofort, damit die Kopie diese Datei löschen kann
+        }
+
+        Thread.Sleep(500);
+        var errors = new List<string>();
+        string exe = Path.Combine(dir, MainExe);
+        foreach (var folder in LinkFolders)
+            foreach (string name in LinkNames)
+                Try(errors, () =>
+                {
+                    string lnk = Path.Combine(Environment.GetFolderPath(folder), name);
+                    if (string.Equals(LinkTarget(lnk), exe, StringComparison.OrdinalIgnoreCase)) File.Delete(lnk);
+                });
+        Try(errors, () => Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false));
+        foreach (string f in Files)
+            Try(errors, () =>
+            {
+                string p = Path.Combine(dir, f);
+                for (int i = 0; File.Exists(p); i++)
+                {
+                    try { File.Delete(p); }
+                    catch (Exception) { if (i >= 20) throw; Thread.Sleep(250); }
+                }
+            });
+        foreach (string sub in Folders) Try(errors, () => { string p = Path.Combine(dir, sub); if (Directory.Exists(p)) Directory.Delete(p, true); });
+        RemoveLeftovers(dir);
+        Try(errors, () => { if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir); });
+
+        // temporäre Kopie nach dem Ende löschen
+        Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 >nul & del \"" + self + "\"") { CreateNoWindow = true, UseShellExecute = false });
+        if (!silent)
+        {
+            if (errors.Count == 0) MessageBox.Show("Remote Manager wurde deinstalliert.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else MessageBox.Show("Nicht alles konnte entfernt werden:\n\n" + string.Join("\n", errors.ToArray()), AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        return errors.Count == 0 ? 0 : 2;
+    }
+
+    static void Try(List<string> errors, Action a)
+    {
+        try { a(); } catch (Exception e) { errors.Add(e.Message); }
+    }
+#endif
+}
+
+#if !UNINSTALLER
+// ------------------------------------------------------------------ Installationsfenster
+class SetupForm : Form
+{
+    readonly Setup.Options opts;
+    readonly TextBox dirBox = new TextBox();
+    readonly CheckBox desktop = new CheckBox(), start = new CheckBox();
+    readonly Button installBtn = new Button(), cancelBtn = new Button(), browseBtn = new Button();
+    readonly Label status = new Label();
+    bool busy;
+
+    public SetupForm(Setup.Options o)
+    {
+        opts = o;
+        SuspendLayout();
+        Text = "Remote Manager " + Setup.Version + " installieren";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = new Font("Segoe UI", 9.75f);
+        ClientSize = new Size(560, 310);
+        BackColor = Color.White;
+        try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
+
+        var title = new Label { Text = "Remote Manager", Font = new Font("Segoe UI Semibold", 18f), AutoSize = true, Location = new Point(16, 12) };
+        var sub = new Label { Text = "RDP- und SSH-Verbindungen verwalten – Version " + Setup.Version, ForeColor = Color.DimGray, AutoSize = true, Location = new Point(20, 52) };
+        var lbl = new Label { Text = "Installationsordner (keine Administratorrechte nötig):", AutoSize = true, Location = new Point(20, 92) };
+        dirBox.SetBounds(20, 116, 420, 26); dirBox.Text = o.Dir;
+        browseBtn.Text = "Ändern …"; browseBtn.SetBounds(450, 115, 90, 28);
+        browseBtn.Click += (s, e) =>
+        {
+            using (var d = new FolderBrowserDialog { Description = "Ordner für den Remote Manager wählen", SelectedPath = dirBox.Text })
+                if (d.ShowDialog(this) == DialogResult.OK) dirBox.Text = Path.Combine(d.SelectedPath, "RemoteManager");
+        };
+        desktop.Text = "Verknüpfung auf dem Desktop"; desktop.Checked = o.Desktop; desktop.SetBounds(20, 158, 500, 24);
+        start.Text = "Nach der Installation starten"; start.Checked = o.Start; start.SetBounds(20, 184, 500, 24);
+        status.SetBounds(20, 222, 520, 22); status.ForeColor = Color.DimGray;
+        status.Text = "Ein vorhandener Tresor bleibt unverändert.";
+        installBtn.Text = "Installieren"; installBtn.SetBounds(330, 260, 110, 32);
+        cancelBtn.Text = "Abbrechen"; cancelBtn.SetBounds(450, 260, 90, 32);
+        cancelBtn.Click += (s, e) => Close();
+        installBtn.Click += (s, e) => DoInstall();
+        FormClosing += (s, e) => { if (busy) e.Cancel = true; };
+        AcceptButton = installBtn; CancelButton = cancelBtn;
+        Controls.AddRange(new Control[] { title, sub, lbl, dirBox, browseBtn, desktop, start, status, installBtn, cancelBtn });
+        ResumeLayout(false);
+        PerformLayout();
+    }
+
+    void SetBusy(bool on)
+    {
+        busy = on;
+        foreach (Control c in Controls) if (!(c is Label)) c.Enabled = !on;
+    }
+
+    void DoInstall()
+    {
+        opts.Dir = dirBox.Text.Trim(new[] { ' ', '"' });
+        opts.Desktop = desktop.Checked; opts.Start = start.Checked;
+        if (opts.Dir.Length < 4 || !Path.IsPathRooted(opts.Dir)) { MessageBox.Show(this, "Bitte einen vollständigen Ordnerpfad angeben.", Text); return; }
+        SetBusy(true);
+        var t = new Thread(() =>
+        {
+            string error = null;
+            try { Setup.Install(opts, msg => BeginInvoke(new Action(() => status.Text = msg))); }
+            catch (Exception ex) { error = ex.Message; }
+            BeginInvoke(new Action(() =>
+            {
+                SetBusy(false);
+                if (error == null)
+                {
+                    MessageBox.Show(this, "Remote Manager wurde installiert.\n\nDu findest ihn im Startmenü" + (opts.Desktop ? " und auf dem Desktop" : "") + ".\nDeinstallieren: Windows-Einstellungen → Apps.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Close();
+                    return;
+                }
+                status.Text = "Nicht installiert.";
+                MessageBox.Show(this, "Installation fehlgeschlagen:\n\n" + error, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }));
+        });
+        t.SetApartmentState(ApartmentState.STA); // WScript.Shell für die Verknüpfungen
+        t.IsBackground = true;
+        t.Start();
+    }
+}
+#endif

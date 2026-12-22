@@ -1,6 +1,6 @@
 [package]
 name = "remote-manager"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "RDP- und SSH-Verbindungsmanager mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
 

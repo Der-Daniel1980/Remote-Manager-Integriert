@@ -16,6 +16,14 @@ Unter Windows teilen sich beide auch die Einzelinstanz (Mutex `Local\RemoteManag
 C#-Version schon, meldet die Rust-Version das; ein zweiter Start – egal welcher Version – holt das laufende Fenster nach vorn.
 Sonst würden sich zwei gleichzeitig geöffnete Programme gegenseitig Änderungen überschreiben.
 
+## Installieren (Windows)
+
+`RemoteManager-Setup-<Version>.exe` von der [Release-Seite](https://github.com/Der-Daniel1980/Remote-Manager-Rust/releases/latest)
+herunterladen und starten. Installiert wird nur für das eigene Benutzerkonto (`%LOCALAPPDATA%\Programs\RemoteManager`, keine
+Administratorrechte); ein Update geht genauso. Ein vorhandener Tresor bleibt bei Installation, Update und Deinstallation
+unverändert. Das Setup ist nicht signiert – Windows SmartScreen warnt deshalb eventuell („Weitere Informationen → Trotzdem
+ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/S`, dazu `/D=<Ordner>`, `/NODESKTOP`, `/NOSTART`.
+
 ## Ordner mit Unterordnern
 
 Links steht der Ordnerbaum (z. B. „Firma Muster“ → „Domaincontroller“, „Fileserver“), rechts die Verbindungen des gewählten
@@ -217,6 +225,9 @@ Hinweis zur Toolchain: Ohne Visual Studio nutzt rustup die GNU-Toolchain. Deren 
 der dort fehlt; außerdem verträgt GNU-ld keine LLVM-Importbibliotheken mehrerer Crates für dieselbe DLL (Absturz).
 Darum baut das Skript zuerst `tools\dlltool-shim` (Importbibliotheken per `lld-link /lib`, Linken per `rust-lld`)
 und setzt `RUSTFLAGS` entsprechend. Mit der MSVC-Toolchain genügt `cargo build --release`.
+Ohne Rust unter Windows: `./build-windows-wsl.sh` baut dieselben Programme in WSL oder Linux (zig und `cargo-zigbuild`).
+Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManager-Setup-<Version>.exe`. Nach Änderungen an
+`Cargo.lock` vorher `python3 tools/licenses.py` ausführen (Lizenztexte der einkompilierten Bibliotheken).
 `build.rs` bettet das Programmsymbol als `.res` ein (liest lld bzw. link.exe; mit GNU-ld ohne Shim fehlt nur das Symbol).
 
 ## Tests
