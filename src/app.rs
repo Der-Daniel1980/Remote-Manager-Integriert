@@ -5,7 +5,6 @@ use crate::dialogs::*;
 use crate::pmui::*;
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
-use egui_extras::{Column, TableBuilder};
 use rmcore::launch::{Job, Launcher, Msg};
 use rmcore::model::*;
 use rmcore::options::Resolved;
@@ -19,6 +18,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
+
+#[path = "view.rs"]
+mod view;
+use view::View;
 
 #[derive(PartialEq)]
 enum LockMode {
@@ -50,30 +53,6 @@ fn idx(c: Cloud) -> usize {
     c as usize
 }
 
-/// Spalten der Liste; die Zahl ist zugleich der Sortierschlüssel
-#[derive(Clone, Copy, PartialEq)]
-enum Col {
-    Name = 0,
-    Host = 1,
-    Kind = 2,
-    Cred = 3,
-    Last = 4,
-    Notes = 5,
-}
-
-impl Col {
-    fn title(self) -> &'static str {
-        ["Name", "Host", "Typ", "Anmeldung", "Zuletzt verbunden", "Notizen"][self as usize]
-    }
-}
-
-enum Row<'a> {
-    Group { name: String, count: usize },
-    Conn(&'a Connection),
-}
-
-const ROW_HEIGHT: f32 = 28.0;
-
 pub struct App {
     vault_path: PathBuf,
     vault: Option<Vault>,
@@ -82,6 +61,10 @@ pub struct App {
     focus_search: bool,
     selected: BTreeSet<String>,
     anchor: Option<String>,
+    /// zuletzt angesprochene Zeile (Ausgangspunkt der Pfeiltasten)
+    cursor: Option<String>,
+    /// Zeile, die im nächsten Bild sichtbar sein soll
+    scroll_to: Option<String>,
     status: String,
     dialogs: Vec<Dialog>,
     launcher: Launcher,
@@ -92,6 +75,7 @@ pub struct App {
     clear_clipboard_at: Option<(Instant, String)>,
     /// Verbindungen, die nach einer Rückfrage (Windows-Anmeldung) noch gestartet werden sollen
     pending_connect: Vec<(String, Option<Credential>)>,
+    view: View,
     /// gewählter Ordner im Baum ("" = alle)
     selected_folder: String,
     /// zugeklappte Ordner im Baum
@@ -152,6 +136,8 @@ impl App {
             focus_search: false,
             selected: BTreeSet::new(),
             anchor: None,
+            cursor: None,
+            scroll_to: None,
             status: String::new(),
             dialogs: Vec::new(),
             launcher: Launcher::new(tx, notify.clone()),
@@ -161,6 +147,7 @@ impl App {
             clipboard: None,
             clear_clipboard_at: None,
             pending_connect: Vec::new(),
+            view: View::Folder,
             selected_folder: String::new(),
             collapsed: BTreeSet::new(),
             notify,
@@ -544,14 +531,14 @@ impl App {
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
             let create = self.lock.mode == LockMode::Create;
             let inner = (ui.available_width() - 60.0).clamp(240.0, 400.0);
-            let estimate = if create { 520.0 } else { 430.0 };
+            let estimate = if create { 610.0 } else { 500.0 };
             ui.add_space(((ui.available_height() - estimate) / 2.0).max(0.0));
             ui.vertical_centered(|ui| {
                 let mut submit = false;
                 card(ui).show(ui, |ui| {
                     ui.set_width(inner);
                     if let Some(icon) = &self.icon {
-                        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(56.0, 56.0))));
+                        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(76.0, 76.0))));
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new(if create { "Neuen Tresor anlegen" } else { "Tresor entsperren" }).heading());
@@ -559,13 +546,13 @@ impl App {
                         hint(ui, "Alle Verbindungen und Zugangsdaten werden mit diesem Master-Passwort verschlüsselt (AES-256, PBKDF2 mit 600.000 Runden). Ohne das Passwort lassen sich die Daten nicht wiederherstellen.");
                     }
                     ui.add_space(8.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(8, 6)));
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
                     if !r.has_focus() && ui.memory(|m| m.focused().is_none()) && self.dialogs.is_empty() {
                         r.request_focus();
                     }
                     submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if create {
-                        let r2 = ui.add(egui::TextEdit::singleline(&mut self.lock.pw2).password(true).hint_text("Wiederholen").desired_width(inner).margin(egui::Margin::symmetric(8, 6)));
+                        let r2 = ui.add(egui::TextEdit::singleline(&mut self.lock.pw2).password(true).hint_text("Wiederholen").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
                         submit = r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     }
                     ui.add_space(2.0);
@@ -609,17 +596,19 @@ impl App {
     /// Hell/Dunkel/wie das System und Schriftgröße (Menü „Mehr“ und Sperrbildschirm) – sofort wirksam und gemerkt
     fn look_controls(&mut self, ui: &mut egui::Ui) {
         let before = self.look;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Darstellung").color(muted(ui)));
-            ui.selectable_value(&mut self.look.theme, egui::ThemePreference::Light, "Hell");
-            ui.selectable_value(&mut self.look.theme, egui::ThemePreference::Dark, "Dunkel");
-            ui.selectable_value(&mut self.look.theme, egui::ThemePreference::System, "Wie das System");
+        let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            let size = egui::vec2(ui.available_width(), 34.0);
+            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(82.0, 34.0), egui::Sense::hover());
+                ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), muted(ui));
+                add(ui);
+            });
+        };
+        row(ui, "Farben", &mut |ui| {
+            segmented(ui, &mut self.look.theme, &[(egui::ThemePreference::Light, "Hell", ""), (egui::ThemePreference::Dark, "Dunkel", ""), (egui::ThemePreference::System, if cfg!(windows) { "Wie Windows" } else { "Wie das System" }, "")]);
         });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Schrift").color(muted(ui)));
-            for (zoom, name) in ZOOM_STEPS {
-                ui.selectable_value(&mut self.look.zoom, zoom, name);
-            }
+        row(ui, "Schrift", &mut |ui| {
+            segmented(ui, &mut self.look.zoom, &ZOOM_STEPS.map(|(zoom, name)| (zoom, name, "")));
         });
         if self.look != before {
             self.look.apply(ui.ctx());
@@ -670,206 +659,8 @@ impl App {
 
     // ---------------- Hauptfenster ----------------
 
-    fn filtered(&self) -> Vec<Connection> {
-        let d = self.data();
-        let terms: Vec<String> = self.search.split_whitespace().map(|t| t.to_lowercase()).collect();
-        let mut list: Vec<Connection> = d
-            .connections
-            .iter()
-            // Suche durchsucht alle Ordner, sonst nur den gewählten (inkl. Unterordner)
-            .filter(|c| !terms.is_empty() || in_folder(&normalize_folder(&c.group), &self.selected_folder))
-            .filter(|c| {
-                if terms.is_empty() {
-                    return true;
-                }
-                let cred = d.resolve_credential(c);
-                let hay = format!("{} {} {} {} {} {} {}", c.name, c.host, c.group, c.kind, c.notes, cred.map(|x| x.rdp_user()).unwrap_or_default(), cred.map(|x| x.name.clone()).unwrap_or_default()).to_lowercase();
-                terms.iter().all(|t| hay.contains(t))
-            })
-            .cloned()
-            .collect();
-        let col = self.sort_col;
-        list.sort_by(|a, b| {
-            let key = |c: &Connection| -> String {
-                match col {
-                    1 => c.host_display(),
-                    2 => c.kind.clone(),
-                    3 => d.resolve_credential(c).map(|x| x.display_name()).unwrap_or_default(),
-                    5 => c.notes.clone(),
-                    _ => c.name.clone(),
-                }
-                .to_lowercase()
-            };
-            // „Zuletzt verbunden“ als Zeitpunkt vergleichen, nicht als Text (verschiedene Zeitzonen/Schreibweisen)
-            let r = if col == 4 { ts(&a.last_used).cmp(&ts(&b.last_used)) } else { key(a).cmp(&key(b)) };
-            let r = r.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-            if self.sort_desc { r.reverse() } else { r }
-        });
-        // Ordner: alphabetisch, „Ohne Ordner“ zuletzt
-        list.sort_by_key(|c| (c.group.is_empty(), c.group.to_lowercase()));
-        list
-    }
-
-    fn main_screen(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let p = palette(ui);
-        let mut lock = false;
-        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| lock = self.toolbar(ui));
-        egui::Panel::bottom("status").frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(12, 5))).show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("folders").resizable(true).default_size(236.0).size_range(170.0..=440.0).frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.folder_tree(ui));
-        });
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show(ui, |ui| {
-            if self.data().connections.is_empty() {
-                self.empty_state(ui);
-            } else {
-                self.table(ui);
-            }
-        });
-        lock |= self.shortcuts(&ctx);
-        // erst jetzt sperren: bis hierher greift die Oberfläche dieses Bilds noch auf den Tresor zu
-        if lock {
-            self.lock_vault();
-        }
-    }
-
-    fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space((ui.available_height() / 2.0 - 90.0).max(8.0));
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Noch keine Verbindungen").heading());
-            ui.label(RichText::new("Lege die erste Verbindung an oder übernimm vorhandene aus mRemoteNG.").color(muted(ui)));
-            ui.add_space(10.0);
-            if primary_button_wide(ui, "+  Neue RDP-Verbindung", 240.0).clicked() {
-                self.new_connection(RDP);
-            }
-            if ui.add(egui::Button::new("+  Neue SSH-Verbindung").min_size(egui::vec2(240.0, 30.0))).clicked() {
-                self.new_connection(SSH);
-            }
-            if ui.add(egui::Button::new("Aus mRemoteNG importieren …").min_size(egui::vec2(240.0, 30.0))).clicked() {
-                self.dialogs.push(Dialog::Import(Box::new(ImportDlg::new())));
-            }
-        });
-    }
-
-    fn new_folder_dialog(&mut self, parent: String) {
-        self.dialogs.push(Dialog::Input {
-            title: "Neuer Ordner".into(),
-            label: if parent.is_empty() { "Name des Ordners (Unterordner mit „/“, z. B. Firma Muster / Domaincontroller):".into() } else { format!("Neuer Unterordner in „{parent}“:") },
-            value: String::new(),
-            kind: InputKind::NewFolder { parent },
-            error: String::new(),
-        });
-    }
-
-    /// Werkzeugleiste; true = „Sperren“ wurde geklickt
-    fn toolbar(&mut self, ui: &mut egui::Ui) -> bool {
-        let width = ui.available_width();
-        // bei schmalem Fenster (oder großer Schrift) fallen erst seltene Knöpfe weg, dann wandert die Suche in eine zweite Zeile
-        let (roomy, medium, search_inline) = (width >= 1100.0, width >= 950.0, width >= 790.0);
-        let (any, one) = (!self.selected.is_empty(), self.selected.len() == 1);
-        let mut lock = false;
-        ui.horizontal(|ui| {
-            if primary_button_enabled(ui, any, "▶  Verbinden").aid("btnConnect").on_hover_text("Ausgewählte Verbindung(en) öffnen (Enter oder Doppelklick)").clicked() {
-                self.connect_selected(None);
-            }
-            ui.menu_button("+  Neu", |ui| {
-                if ui.add(egui::Button::new("RDP-Verbindung").shortcut_text("Strg+N")).aid("btnNewRdp").clicked() {
-                    self.new_connection(RDP);
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("SSH-Verbindung").shortcut_text("Strg+Umschalt+N")).aid("btnNewSsh").clicked() {
-                    self.new_connection(SSH);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Ordner").aid("btnNewFolder").clicked() {
-                    self.new_folder_dialog(self.selected_folder.clone());
-                    ui.close();
-                }
-            })
-            .response
-            .aid("btnNew");
-            if medium {
-                if ui.add_enabled(one, egui::Button::new("Bearbeiten")).aid("btnEdit").on_hover_text("F2").clicked() {
-                    self.edit_selected();
-                }
-                if roomy && ui.add_enabled(one, egui::Button::new("Duplizieren")).aid("btnDuplicate").on_hover_text("Strg+D").clicked() {
-                    self.duplicate_selected();
-                }
-                if ui.add_enabled(any, egui::Button::new("Löschen")).aid("btnDelete").on_hover_text("Entf").clicked() {
-                    self.delete_selected();
-                }
-            }
-            ui.separator();
-            if ui.button("Zugangsdaten").aid("btnCredentials").on_hover_text("Anmeldungen und SSH-Schlüssel verwalten").clicked() {
-                let e = CredEditor::new(self.data(), None, false);
-                self.dialogs.push(Dialog::Credentials(Box::new(e)));
-            }
-            if ui.button("Einstellungen").aid("btnDefaults").on_hover_text("Standard-Einstellungen für RDP und SSH").clicked() {
-                let e = DefaultsEditor::new(self.data());
-                self.dialogs.push(Dialog::Defaults(Box::new(e)));
-            }
-            ui.menu_button("Mehr  ⏷", |ui| self.more_menu(ui, !medium)).response.aid("btnMore");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Lock, "Tresor sperren (Strg+L)").aid("btnLock").clicked() {
-                    lock = true;
-                }
-                let dark = ui.visuals().dark_mode;
-                if icon_button(ui, if dark { Icon::Sun } else { Icon::Moon }, if dark { "Helle Darstellung" } else { "Dunkle Darstellung" }).aid("btnTheme").clicked() {
-                    self.look.theme = if dark { egui::ThemePreference::Light } else { egui::ThemePreference::Dark };
-                    self.look.apply(ui.ctx());
-                    self.look.save();
-                }
-                if search_inline {
-                    let w = ui.available_width().clamp(150.0, 320.0);
-                    self.search_box(ui, w);
-                }
-            });
-        });
-        if !search_inline {
-            let w = ui.available_width();
-            self.search_box(ui, w);
-        }
-        lock
-    }
-
-    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
-        let r = search_field(ui, &mut self.search, "Suchen …  (Strg+F)", width).aid("txtSearch");
-        if self.focus_search {
-            r.request_focus();
-            self.focus_search = false;
-        }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if self.selected.is_empty() {
-                if let Some(first) = self.filtered().first() {
-                    self.selected.insert(first.id.clone());
-                }
-            }
-            self.connect_selected(None);
-        }
-        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.search.clear();
-        }
-    }
-
-    /// Menü „Mehr“; `with_edit`: enthält zusätzlich die Knöpfe, die in der schmalen Werkzeugleiste fehlen
-    fn more_menu(&mut self, ui: &mut egui::Ui, with_edit: bool) {
-        if with_edit {
-            let (any, one) = (!self.selected.is_empty(), self.selected.len() == 1);
-            if ui.add_enabled(one, egui::Button::new("Bearbeiten").shortcut_text("F2")).clicked() {
-                self.edit_selected();
-                ui.close();
-            }
-            if ui.add_enabled(any, egui::Button::new("Löschen").shortcut_text("Entf")).clicked() {
-                self.delete_selected();
-                ui.close();
-            }
-        }
-        if ui.add_enabled(self.selected.len() == 1, egui::Button::new("Duplizieren").shortcut_text("Strg+D")).clicked() {
-            self.duplicate_selected();
-            ui.close();
-        }
-        ui.separator();
+    /// Menü „Mehr“
+    fn more_menu(&mut self, ui: &mut egui::Ui) {
         for c in Cloud::ALL {
             if !self.connected(c) {
                 if ui.button(format!("{} verbinden …", c.label())).clicked() {
@@ -951,7 +742,7 @@ impl App {
         let d = self.data();
         let left = if self.status.is_empty() {
             let rdp = d.connections.iter().filter(|c| c.is_rdp()).count();
-            format!("{} Verbindungen ({} RDP, {} SSH)  ·  {} Zugangsdaten", d.connections.len(), rdp, d.connections.len() - rdp, d.credentials.len())
+            format!("{rdp} RDP  ·  {} SSH  ·  {} Zugangsdaten", d.connections.len() - rdp, d.credentials.len())
         } else {
             self.status.clone()
         };
@@ -961,7 +752,7 @@ impl App {
         egui::Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {
-                ui.label(RichText::new(left).color(p.muted)).aid("lblStatus");
+                ui.label(RichText::new(left).small().color(if self.status.is_empty() { p.muted } else { p.text })).aid("lblStatus");
             },
             |ui| {
                 ui.label(RichText::new(format!("{}{file}", if auto { "automatisch entsperrt  ·  " } else { "" })).small().color(p.muted))
@@ -985,362 +776,8 @@ impl App {
         );
     }
 
-    fn folder_tree(&mut self, ui: &mut egui::Ui) {
-        let data = self.data();
-        let folders = data.all_folders();
-        let groups: Vec<String> = data.connections.iter().map(|c| normalize_folder(&c.group)).collect();
-        let count = |f: &str| groups.iter().filter(|g| in_folder(g, f)).count();
-        let total = groups.len();
-        let without = groups.iter().filter(|g| g.is_empty()).count();
-        // sichtbare Zeilen: (Pfad, Tiefe, hat Unterordner)
-        fn collect(path: &str, depth: usize, folders: &[String], collapsed: &BTreeSet<String>, out: &mut Vec<(String, usize, bool)>) {
-            let prefix = format!("{path} / ");
-            let children: Vec<&String> = folders.iter().filter(|f| f.strip_prefix(&prefix).is_some_and(|rest| !rest.contains(" / "))).collect();
-            out.push((path.to_string(), depth, !children.is_empty()));
-            if !collapsed.contains(path) {
-                for c in children {
-                    collect(c, depth + 1, folders, collapsed, out);
-                }
-            }
-        }
-        let mut rows = Vec::new();
-        for top in folders.iter().filter(|f| !f.contains(" / ")) {
-            collect(top, 0, &folders, &self.collapsed, &mut rows);
-        }
-        let counts: Vec<usize> = rows.iter().map(|(path, _, _)| count(path)).collect();
-
-        let mut action: Option<(&'static str, String)> = None;
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            caption(ui, "Ordner");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Plus, "Neuer Ordner").aid("btnTreeNewFolder").clicked() {
-                    action = Some(("new", self.selected_folder.clone()));
-                }
-            });
-        });
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let all = tree_row(ui, 0, None, false, self.selected_folder.is_empty(), "Alle Verbindungen", total);
-        set_aid(&all.resp, "treeAll");
-        if all.resp.clicked() {
-            self.selected_folder.clear();
-        }
-        all.resp.context_menu(|ui| {
-            if ui.button("Neuer Ordner …").clicked() {
-                action = Some(("new", String::new()));
-                ui.close();
-            }
-        });
-        for ((path, depth, has_children), n) in rows.iter().zip(counts) {
-            let name = path.rsplit(" / ").next().unwrap_or(path);
-            let open = !self.collapsed.contains(path);
-            let row = tree_row(ui, *depth, has_children.then_some(open), true, self.selected_folder == *path, name, n);
-            set_aid(&row.resp, &format!("treeFolder:{path}"));
-            if row.toggled || (*has_children && row.resp.double_clicked()) {
-                if open {
-                    self.collapsed.insert(path.clone());
-                } else {
-                    self.collapsed.remove(path);
-                }
-            }
-            if row.resp.clicked() {
-                self.selected_folder = path.clone();
-            }
-            row.resp.context_menu(|ui| {
-                for (label, act) in [("Neuer Unterordner …", "new"), ("Umbenennen / verschieben …", "rename"), ("Löschen", "delete")] {
-                    if ui.button(label).clicked() {
-                        action = Some((act, path.clone()));
-                        ui.close();
-                    }
-                }
-            });
-        }
-        if without > 0 && !folders.is_empty() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("Ohne Ordner: {without}")).small().color(muted(ui)));
-            });
-        }
-        match action {
-            Some(("new", parent)) => self.new_folder_dialog(parent),
-            Some(("rename", old)) => self.dialogs.push(Dialog::Input {
-                title: "Ordner umbenennen / verschieben".into(),
-                label: "Neuer vollständiger Pfad (Ebenen mit „/“ trennen):".into(),
-                value: old.clone(),
-                kind: InputKind::RenameFolder { old },
-                error: String::new(),
-            }),
-            Some(("delete", path)) => {
-                let n = count(&path);
-                if n > 0 {
-                    self.message("Ordner löschen", format!("Der Ordner enthält noch {n} Verbindung(en). Bitte zuerst verschieben oder löschen."));
-                } else {
-                    self.dialogs.push(Dialog::Confirm { text: format!("Ordner „{path}“ löschen?"), action: Action::DeleteFolder(path) });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn table(&mut self, ui: &mut egui::Ui) {
-        let p = palette(ui);
-        // In den ersten beiden Bildern stehen Schriftgröße und Fensterbreite noch nicht fest; die Tabelle würde ihre
-        // Spaltenbreiten daraus ableiten und behalten.
-        if ui.ctx().cumulative_pass_nr() < 2 {
-            ui.ctx().request_repaint();
-            return;
-        }
-        let list = self.filtered();
-        if list.is_empty() {
-            ui.add_space((ui.available_height() / 2.0 - 30.0).max(8.0));
-            ui.vertical_centered(|ui| {
-                let text = if self.search.trim().is_empty() { "Dieser Ordner ist leer.".to_string() } else { format!("Keine Treffer für „{}“.", self.search.trim()) };
-                ui.label(RichText::new(text).color(muted(ui)));
-            });
-            return;
-        }
-        let data = self.data().clone();
-        let mut clicked: Option<(String, egui::Modifiers)> = None;
-        let mut double: Option<String> = None;
-        let mut menu_action: Option<(String, &'static str, Option<Credential>)> = None;
-        let mut move_to: Option<(String, String)> = None;
-        let mut sort_click: Option<usize> = None;
-
-        // Zeilen inkl. Ordner-Überschriften
-        let mut rows: Vec<Row> = Vec::new();
-        let mut last: Option<&str> = None;
-        for c in &list {
-            if last != Some(c.group.as_str()) {
-                let count = list.iter().filter(|x| x.group == c.group).count();
-                rows.push(Row::Group { name: if c.group.is_empty() { "Ohne Ordner".into() } else { c.group.clone() }, count });
-                last = Some(c.group.as_str());
-            }
-            rows.push(Row::Conn(c));
-        }
-
-        // Spalten je nach Platz; die letzte füllt den Rest
-        let full = ui.max_rect();
-        let width = full.width();
-        let mut cols = vec![Col::Name, Col::Host, Col::Kind, Col::Cred];
-        if width >= 620.0 {
-            cols.push(Col::Last);
-        }
-        if width >= 840.0 {
-            cols.push(Col::Notes);
-        }
-        // Anteile so, dass für die letzte Spalte spürbar Platz bleibt
-        let share = if cols.len() == 6 { [0.24, 0.19, 0.19] } else { [0.27, 0.21, 0.22] };
-        let initial = |c: Col| match c {
-            Col::Name => (width * share[0]).clamp(140.0, 380.0),
-            Col::Host => (width * share[1]).clamp(110.0, 320.0),
-            Col::Kind => 56.0,
-            Col::Cred => (width * share[2]).clamp(120.0, 340.0),
-            Col::Last => 120.0,
-            Col::Notes => 120.0,
-        };
-
-        // Texte in den Zeilen nicht markierbar – sonst fängt der Text Klick und Doppelklick ab (Doppelklick markiert dann ein Wort,
-        // statt zu verbinden)
-        ui.style_mut().interaction.selectable_labels = false;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let small = egui::TextStyle::Small.resolve(ui.style());
-        let strong_font = egui::FontId::new(14.0, semibold());
-        let mut header_bottom = full.top();
-        // Die Tabelle merkt sich ihre Spaltenbreiten. Mit anderer Spaltenzahl oder Schriftgröße beginnt sie neu – sonst
-        // stünden die für ein breiteres Fenster berechneten Breiten weiter da und die hinteren Spalten wären abgeschnitten.
-        let layout_key = ("verbindungen", cols.len(), (ui.ctx().zoom_factor() * 100.0) as i32);
-        let mut table = TableBuilder::new(ui).id_salt(layout_key).striped(false).sense(egui::Sense::click()).resizable(true).cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (i, c) in cols.iter().enumerate() {
-            let column = if i + 1 == cols.len() { Column::remainder().at_least(60.0) } else { Column::initial(initial(*c)).at_least(if *c == Col::Kind { 52.0 } else { 70.0 }) };
-            table = table.column(column.clip(true));
-        }
-        table
-            .header(30.0, |mut header| {
-                for c in &cols {
-                    let (_, r) = header.col(|ui| {
-                        let i = *c as usize;
-                        let arrow = if self.sort_col == i { if self.sort_desc { "  ⏷" } else { "  ⏶" } } else { "" };
-                        let text = RichText::new(format!("{}{arrow}", c.title())).font(egui::FontId::new(12.5, semibold())).color(p.muted);
-                        if ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).on_hover_text("Klicken zum Sortieren").clicked() {
-                            sort_click = Some(i);
-                        }
-                    });
-                    header_bottom = r.rect.bottom();
-                }
-            })
-            .body(|body| {
-                body.rows(ROW_HEIGHT, rows.len(), |mut row| {
-                    let index = row.index();
-                    match &rows[index] {
-                        Row::Group { name, count } => {
-                            for i in 0..cols.len() {
-                                row.col(|ui| {
-                                    if i > 0 {
-                                        return;
-                                    }
-                                    // Band und Text über alle Spalten: mit eigenem Zeichenbereich statt dem der ersten Zelle
-                                    let cell = ui.max_rect();
-                                    let band = egui::Rect::from_x_y_ranges(full.x_range(), cell.y_range());
-                                    let clip = egui::Rect::from_x_y_ranges(full.x_range(), ui.clip_rect().y_range());
-                                    let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(clip);
-                                    painter.rect_filled(band.shrink2(egui::vec2(0.0, 2.0)), 6, p.band);
-                                    let y = band.center().y;
-                                    paint_folder(&painter, egui::Rect::from_center_size(egui::pos2(band.left() + 18.0, y), egui::vec2(16.0, 13.0)), p);
-                                    let n = painter.text(egui::pos2(band.right() - 12.0, y), egui::Align2::RIGHT_CENTER, count.to_string(), small.clone(), p.muted);
-                                    painter.with_clip_rect(egui::Rect::from_min_max(band.left_top(), egui::pos2(n.left() - 8.0, band.bottom()))).text(
-                                        egui::pos2(band.left() + 34.0, y),
-                                        egui::Align2::LEFT_CENTER,
-                                        name,
-                                        strong_font.clone(),
-                                        p.text,
-                                    );
-                                });
-                            }
-                        }
-                        Row::Conn(c) => {
-                            row.set_selected(self.selected.contains(&c.id));
-                            let cred = data.resolve_credential(c);
-                            for col in &cols {
-                                row.col(|ui| {
-                                    ui.add_space(4.0);
-                                    match col {
-                                        Col::Name => {
-                                            ui.add(egui::Label::new(c.name.as_str()).truncate());
-                                        }
-                                        Col::Host => {
-                                            ui.add(egui::Label::new(c.host_display()).truncate());
-                                        }
-                                        Col::Kind => {
-                                            kind_badge(ui, c.is_rdp());
-                                        }
-                                        Col::Cred => {
-                                            if c.credential_id == CRED_NONE {
-                                                ui.add(egui::Label::new(RichText::new("nachfragen").color(p.muted)).truncate());
-                                            } else if let Some(x) = cred {
-                                                ui.add(egui::Label::new(x.display_name()).truncate());
-                                                if c.credential_id == CRED_DEFAULT {
-                                                    ui.add(egui::Label::new(RichText::new("Standard").small().color(p.muted)).truncate());
-                                                }
-                                            } else {
-                                                ui.add(egui::Label::new(RichText::new("keine").color(p.muted)).truncate());
-                                            }
-                                        }
-                                        Col::Last => {
-                                            let (short, long) = last_used(c);
-                                            let r = ui.add(egui::Label::new(RichText::new(short).color(p.muted)).truncate());
-                                            if !long.is_empty() {
-                                                r.on_hover_text(long);
-                                            }
-                                        }
-                                        Col::Notes => {
-                                            ui.add(egui::Label::new(RichText::new(c.notes.replace('\n', " ")).color(p.muted)).truncate());
-                                        }
-                                    }
-                                });
-                            }
-                            let resp = row.response();
-                            let selected = self.selected.contains(&c.id);
-                            resp.widget_info(|| {
-                                let login = if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
-                                let folder = if c.group.is_empty() { "–" } else { c.group.as_str() };
-                                let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}", c.name, c.host_display(), c.kind);
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, text)
-                            });
-                            set_item(&resp, selected);
-                            set_aid(&resp, &format!("connItem:{}", c.id));
-                            if resp.double_clicked() {
-                                double = Some(c.id.clone());
-                            } else if resp.clicked() {
-                                clicked = Some((c.id.clone(), resp.ctx.input(|i| i.modifiers)));
-                            }
-                            if resp.secondary_clicked() && !self.selected.contains(&c.id) {
-                                clicked = Some((c.id.clone(), egui::Modifiers::NONE));
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.add(egui::Button::new("▶  Verbinden").shortcut_text("Enter")).clicked() {
-                                    menu_action = Some((c.id.clone(), "connect", None));
-                                    ui.close();
-                                }
-                                ui.menu_button("Verbinden mit", |ui| {
-                                    let mut creds: Vec<&Credential> = data.credentials.iter().collect();
-                                    creds.sort_by_key(|x| x.display_name().to_lowercase());
-                                    for cr in creds {
-                                        if ui.button(cr.display_name()).clicked() {
-                                            menu_action = Some((c.id.clone(), "connect-as", Some(cr.clone())));
-                                            ui.close();
-                                        }
-                                    }
-                                    ui.separator();
-                                    if ui.button("Ohne gespeicherte Zugangsdaten").clicked() {
-                                        menu_action = Some((c.id.clone(), "connect-as", Some(Credential::default())));
-                                        ui.close();
-                                    }
-                                });
-                                ui.separator();
-                                for (label, key, act) in [("Bearbeiten …", "F2", "edit"), ("Duplizieren", "Strg+D", "dup"), ("Löschen", "Entf", "delete")] {
-                                    if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
-                                        menu_action = Some((c.id.clone(), act, None));
-                                        ui.close();
-                                    }
-                                }
-                                ui.separator();
-                                ui.menu_button("Kopieren", |ui| {
-                                    for (label, act) in [("Host", "copy-host"), ("Benutzername", "copy-user"), ("Kennwort (30 s, nicht im Verlauf)", "copy-pw")] {
-                                        if ui.button(label).clicked() {
-                                            menu_action = Some((c.id.clone(), act, None));
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                                ui.menu_button("Verschieben nach", |ui| {
-                                    if ui.button("(oberste Ebene)").clicked() {
-                                        move_to = Some((c.id.clone(), String::new()));
-                                        ui.close();
-                                    }
-                                    for f in data.all_folders() {
-                                        if ui.button(&f).clicked() {
-                                            move_to = Some((c.id.clone(), f.clone()));
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                                if c.is_rdp() && ui.button("Als .rdp-Datei speichern …").clicked() {
-                                    menu_action = Some((c.id.clone(), "export", None));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    }
-                });
-            });
-        ui.painter().hline(full.x_range(), header_bottom, egui::Stroke::new(1.0, p.border));
-
-        if let Some(col) = sort_click {
-            if self.sort_col == col {
-                self.sort_desc = !self.sort_desc;
-            } else {
-                self.sort_col = col;
-                self.sort_desc = false;
-            }
-        }
-        if let Some((id, mods)) = clicked {
-            self.click(&list, &id, mods);
-        }
-        if let Some(id) = double {
-            self.selected.clear();
-            self.selected.insert(id);
-            self.connect_selected(None);
-        }
-        if let Some((id, target)) = move_to {
-            self.move_selected(&id, &target);
-        }
-        if let Some((id, act, cred)) = menu_action {
-            self.menu(&id, act, cred);
-        }
-    }
-
     fn click(&mut self, list: &[Connection], id: &str, mods: egui::Modifiers) {
+        self.cursor = Some(id.to_string());
         if mods.command {
             if !self.selected.remove(id) {
                 self.selected.insert(id.to_string());
@@ -1418,11 +855,20 @@ impl App {
         }
         let target = normalize_folder(target);
         let ids: Vec<String> = self.selected.iter().cloned().collect();
+        // schon dort: nichts ändern (kein neuer Änderungszeitpunkt, kein Abgleich)
+        if !self.data().connections.iter().any(|k| ids.contains(&k.id) && normalize_folder(&k.group) != target) {
+            return;
+        }
         for k in self.vault.as_mut().unwrap().data.connections.iter_mut().filter(|k| ids.contains(&k.id)) {
+            if normalize_folder(&k.group) == target {
+                continue;
+            }
             k.group = target.clone();
             k.modified = now_after(&k.modified);
         }
         self.save();
+        let what = if ids.len() == 1 { "Verbindung".to_string() } else { format!("{} Verbindungen", ids.len()) };
+        self.status = if target.is_empty() { format!("{what} aus dem Ordner genommen") } else { format!("{what} nach „{target}“ verschoben") };
     }
 
     fn copy_plain(&mut self, text: &str) {
@@ -2073,8 +1519,40 @@ impl App {
         if new_ssh {
             self.new_connection(SSH);
         }
-        if typing {
+        if typing || egui::Popup::is_any_open(ctx) {
             return false;
+        }
+        // Lostippen: der Text geht in die Suche
+        let typed: String = ctx.input(|i| {
+            if i.modifiers.command || i.modifiers.alt {
+                return String::new();
+            }
+            i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None }).collect()
+        });
+        if !typed.trim().is_empty() {
+            self.search.push_str(typed.trim_start());
+            self.focus_search = true;
+            ctx.request_repaint();
+            return false;
+        }
+        let (step, extend, all, esc) = ctx.input(|i| {
+            let step = [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1), (egui::Key::PageDown, 8), (egui::Key::PageUp, -8), (egui::Key::Home, isize::MIN + 1), (egui::Key::End, isize::MAX)]
+                .iter()
+                .find(|(k, _)| i.key_pressed(*k))
+                .map(|(_, s)| *s);
+            (step, i.modifiers.shift, i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape))
+        });
+        if let Some(step) = step {
+            self.step_selection(step, extend);
+        }
+        if all {
+            self.selected = self.filtered().into_iter().map(|c| c.id).collect();
+        }
+        if esc {
+            if self.search.is_empty() {
+                self.selected.clear();
+            }
+            self.search.clear();
         }
         if enter {
             self.connect_selected(None);
@@ -2355,6 +1833,7 @@ impl App {
                         }
                         v.data.add_folder(&path);
                         self.collapsed.remove(&parent);
+                        self.view = View::Folder;
                         self.selected_folder = path;
                     }
                     InputKind::RenameFolder { old } => {
@@ -2381,50 +1860,6 @@ impl App {
             }
         }
     }
-}
-
-/// Ergebnis einer Zeile im Ordnerbaum
-struct TreeRow {
-    resp: egui::Response,
-    /// Pfeil zum Auf-/Zuklappen wurde angeklickt
-    toggled: bool,
-}
-
-/// Zeile im Ordnerbaum über die ganze Breite: Pfeil (bei Unterordnern), Symbol, Name, rechts die Anzahl
-fn tree_row(ui: &mut egui::Ui, depth: usize, chevron: Option<bool>, folder: bool, selected: bool, name: &str, count: usize) -> TreeRow {
-    let p = palette(ui);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, 6, p.select);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 6, p.row_hover);
-    }
-    let y = rect.center().y;
-    let mut x = rect.left() + 4.0 + depth as f32 * 16.0;
-    let mut toggled = false;
-    if let Some(open) = chevron {
-        let hit = egui::Rect::from_center_size(egui::pos2(x + 8.0, y), egui::vec2(18.0, 24.0));
-        let r = ui.interact(hit, resp.id.with("auf-zu"), egui::Sense::click());
-        paint_chevron(ui.painter(), hit.center(), open, if r.hovered() { p.text } else { p.muted });
-        toggled = r.clicked();
-    }
-    x += 18.0;
-    if folder {
-        paint_folder(ui.painter(), egui::Rect::from_center_size(egui::pos2(x + 8.0, y), egui::vec2(16.0, 13.0)), p);
-    } else {
-        // „alle“: drei Zeilen
-        for dy in [-4.5, 0.0, 4.5] {
-            ui.painter().line_segment([egui::pos2(x + 1.0, y + dy), egui::pos2(x + 15.0, y + dy)], egui::Stroke::new(1.6, if selected { p.accent_text } else { p.muted }));
-        }
-    }
-    x += 24.0;
-    let n = ui.painter().text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, count.to_string(), egui::TextStyle::Small.resolve(ui.style()), p.muted);
-    let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(n.left() - 6.0, rect.bottom()));
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.painter().with_clip_rect(clip).text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, name, font, if selected { p.accent_text } else { p.text });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} ({count})")));
-    set_item(&resp, selected);
-    TreeRow { resp, toggled }
 }
 
 /// „Zuletzt verbunden“ kurz (heute/gestern mit Uhrzeit, sonst Datum) und ausführlich für den Hinweis
@@ -2530,7 +1965,8 @@ fn unknown_source(c: &Credential) -> String {
 }
 
 /// spielt Mausklicks ein – ohne die Maus des Benutzers zu bewegen und ohne seine Darstellungseinstellung zu ändern.
-/// `RM_GALLERY=<tresor> [RM_GALLERY_THEME=hell|dunkel] [RM_GALLERY_ZOOM=1.3] [RM_GALLERY_DIALOG=…] [RM_GALLERY_CLICKS="x,y;rx,y"]
+/// `RM_GALLERY=<tresor> [RM_GALLERY_THEME=hell|dunkel] [RM_GALLERY_ZOOM=1.3] [RM_GALLERY_DIALOG=…] [RM_GALLERY_CLICKS="x,y;rx,y;t:Text;D:x,y>x,y"]
+/// [RM_GALLERY_SIZE=900x560] [RM_GALLERY_OUT=<bild.png>: Foto schreiben und beenden]
 ///  cargo test --bin remote-manager gallery -- --ignored`
 #[cfg(test)]
 mod gallery {
@@ -2541,18 +1977,32 @@ mod gallery {
         /// (Bild, Ereignisse) – der Reihe nach eingespielt
         script: Vec<(u64, Vec<egui::Event>)>,
         frame: u64,
+        /// Bildschirmfoto hierhin schreiben und danach beenden (`RM_GALLERY_OUT`)
+        out: Option<PathBuf>,
     }
 
     impl eframe::App for Gallery {
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
             self.frame += 1;
             self.app.ui(ui, frame);
-            if self.script.last().is_some_and(|(at, _)| *at >= self.frame) {
+            let last = self.script.last().map(|(at, _)| *at).unwrap_or(0);
+            if last >= self.frame || self.out.is_some() {
                 ui.ctx().request_repaint();
+            }
+            let Some(out) = &self.out else { return };
+            if self.frame == last + 40 {
+                let out = out.clone();
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    std::fs::write(&out, crate::icon::encode_png(img.as_raw(), img.size[0] as u32, img.size[1] as u32)).unwrap();
+                    // sofort beenden: on_exit würde den Test-Tresor speichern
+                    std::process::exit(0);
+                })));
             }
         }
 
         fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+            // Tasten gelten nur im Fenster mit Fokus – für das Foto so tun, als hätte es ihn
+            raw.focused |= !self.script.is_empty();
             for (at, events) in &self.script {
                 if *at == self.frame + 1 {
                     raw.events.extend(events.iter().cloned());
@@ -2565,6 +2015,32 @@ mod gallery {
         let mut script = Vec::new();
         let mut frame = 20;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            // „t:Text“ tippt, „d:x,y>x,y“ zieht (ohne loszulassen), „D:x,y>x,y“ zieht und lässt los, „k:ArrowDown“ drückt eine Taste
+            if let Some((kind @ ("t" | "d" | "D" | "k"), rest)) = part.split_once(':') {
+                match kind {
+                    "t" => script.push((frame, vec![egui::Event::Text(rest.into())])),
+                    "k" => {
+                        let key = egui::Key::from_name(rest).expect("Taste");
+                        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+                        script.push((frame, vec![event(true)]));
+                        script.push((frame + 1, vec![event(false)]));
+                    }
+                    _ => {
+                        let at = |s: &str| s.split_once(',').map(|(x, y)| egui::pos2(x.parse().unwrap(), y.parse().unwrap())).expect("x,y");
+                        let (a, b) = rest.split_once('>').map(|(a, b)| (at(a), at(b))).expect("x,y>x,y");
+                        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                        script.push((frame, vec![egui::Event::PointerMoved(a)]));
+                        script.push((frame + 2, vec![press(a, true)]));
+                        script.push((frame + 5, vec![egui::Event::PointerMoved(a + (b - a) * 0.5)]));
+                        script.push((frame + 8, vec![egui::Event::PointerMoved(b)]));
+                        if kind == "D" {
+                            script.push((frame + 11, vec![press(b, false)]));
+                        }
+                    }
+                }
+                frame += 24;
+                continue;
+            }
             let (button, coords) = match part.strip_prefix('r') {
                 Some(rest) => (egui::PointerButton::Secondary, rest),
                 None => (egui::PointerButton::Primary, part),
@@ -2588,7 +2064,7 @@ mod gallery {
         let var = |k: &str| std::env::var(k).unwrap_or_default();
         let (theme, zoom, dialog, script) = (var("RM_GALLERY_THEME"), var("RM_GALLERY_ZOOM"), var("RM_GALLERY_DIALOG"), clicks(&var("RM_GALLERY_CLICKS")));
         let size: Vec<f32> = var("RM_GALLERY_SIZE").split('x').filter_map(|v| v.parse().ok()).collect();
-        let size = if size.len() == 2 { [size[0], size[1]] } else { [1120.0, 700.0] };
+        let size = if size.len() == 2 { [size[0], size[1]] } else { START_SIZE };
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_title("Remote Manager – RDP & SSH").with_inner_size(size).with_icon(app_icon()),
             event_loop_builder: Some(Box::new(|builder| {
@@ -2692,7 +2168,7 @@ mod gallery {
                 } else if dialog == "onedrive" {
                     app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(true, None))));
                 }
-                Ok(Box::new(Gallery { app, script, frame: 0 }))
+                Ok(Box::new(Gallery { app, script, frame: 0, out: std::env::var_os("RM_GALLERY_OUT").map(PathBuf::from) }))
             }),
         );
     }

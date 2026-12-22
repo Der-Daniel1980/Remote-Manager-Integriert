@@ -50,54 +50,54 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 pub const LIGHT: Palette = Palette {
-    bg: rgb(243, 244, 247),
+    bg: rgb(245, 246, 251),
     surface: rgb(255, 255, 255),
     input: rgb(255, 255, 255),
     raised: rgb(255, 255, 255),
-    hover: rgb(238, 242, 247),
-    active: rgb(226, 232, 240),
-    row_hover: rgb(241, 245, 249),
-    band: rgb(246, 247, 250),
-    stripe: rgb(250, 251, 252),
-    border: rgb(223, 227, 233),
-    border_strong: rgb(203, 210, 219),
-    text: rgb(17, 24, 39),
-    muted: rgb(86, 96, 112),
-    accent: rgb(37, 99, 235),
-    accent_hover: rgb(29, 78, 216),
+    hover: rgb(240, 242, 249),
+    active: rgb(226, 229, 241),
+    row_hover: rgb(243, 244, 251),
+    band: rgb(246, 247, 252),
+    stripe: rgb(250, 251, 253),
+    border: rgb(228, 231, 240),
+    border_strong: rgb(207, 212, 225),
+    text: rgb(22, 27, 45),
+    muted: rgb(90, 98, 120),
+    accent: rgb(79, 70, 229),
+    accent_hover: rgb(67, 56, 202),
     on_accent: rgb(255, 255, 255),
-    accent_text: rgb(29, 78, 216),
-    select: rgb(219, 234, 254),
+    accent_text: rgb(67, 56, 202),
+    select: rgb(230, 232, 255),
     ok: rgb(21, 128, 61),
     err: rgb(185, 28, 28),
-    rdp: (rgb(30, 64, 175), rgb(219, 234, 254)),
-    ssh: (rgb(22, 101, 52), rgb(220, 252, 231)),
+    rdp: (rgb(29, 78, 216), rgb(222, 234, 255)),
+    ssh: (rgb(4, 102, 74), rgb(211, 245, 230)),
     folder: (rgb(217, 141, 14), rgb(250, 190, 60)),
 };
 
 pub const DARK: Palette = Palette {
-    bg: rgb(22, 24, 29),
-    surface: rgb(30, 33, 40),
-    input: rgb(20, 22, 27),
-    raised: rgb(44, 48, 58),
-    hover: rgb(56, 61, 74),
-    active: rgb(68, 74, 90),
-    row_hover: rgb(40, 44, 54),
-    band: rgb(36, 39, 48),
-    stripe: rgb(33, 36, 44),
-    border: rgb(48, 53, 64),
-    border_strong: rgb(66, 72, 87),
-    text: rgb(232, 234, 238),
-    muted: rgb(163, 172, 186),
-    accent: rgb(37, 99, 235),
-    accent_hover: rgb(59, 130, 246),
+    bg: rgb(17, 19, 28),
+    surface: rgb(24, 27, 38),
+    input: rgb(17, 19, 28),
+    raised: rgb(38, 42, 58),
+    hover: rgb(49, 54, 74),
+    active: rgb(61, 67, 91),
+    row_hover: rgb(33, 37, 51),
+    band: rgb(29, 32, 45),
+    stripe: rgb(27, 30, 42),
+    border: rgb(43, 48, 65),
+    border_strong: rgb(63, 70, 93),
+    text: rgb(234, 236, 244),
+    muted: rgb(161, 169, 191),
+    accent: rgb(94, 84, 236),
+    accent_hover: rgb(79, 70, 229),
     on_accent: rgb(255, 255, 255),
-    accent_text: rgb(138, 180, 255),
-    select: rgb(29, 58, 102),
+    accent_text: rgb(174, 180, 255),
+    select: rgb(44, 46, 90),
     ok: rgb(74, 222, 128),
     err: rgb(252, 129, 129),
-    rdp: (rgb(165, 200, 255), rgb(29, 52, 92)),
-    ssh: (rgb(134, 239, 172), rgb(22, 61, 40)),
+    rdp: (rgb(154, 193, 255), rgb(29, 49, 90)),
+    ssh: (rgb(110, 231, 183), rgb(17, 63, 51)),
     folder: (rgb(201, 138, 22), rgb(240, 184, 64)),
 };
 
@@ -127,14 +127,35 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
 
 /// Abschnittsüberschrift in Formularen
 pub fn header(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(text).strong().color(accent(ui)));
+    ui.add_space(12.0);
+    ui.label(RichText::new(text).family(semibold()).size(15.0));
     ui.add_space(1.0);
 }
 
-/// Kleine Überschrift in Großbuchstaben (Seitenleiste)
+/// Kleine Überschrift (Seitenleiste)
 pub fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(11.0).strong().color(muted(ui)));
+    ui.label(RichText::new(text).size(12.0).family(semibold()).color(muted(ui)));
+}
+
+/// Beschriftung über einem Eingabefeld
+pub fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.5).family(semibold()).color(muted(ui)));
+}
+
+/// Beschriftung mit Feld darunter, in fester Breite – für Felder nebeneinander (`ui.horizontal_top`)
+pub fn labeled<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        field_label(ui, label);
+        add(ui)
+    })
+    .inner
+}
+
+/// Einzeiliges Eingabefeld über die ganze verfügbare Breite
+pub fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))
 }
 
 // ---------------- Darstellung (hell/dunkel, Schriftgröße) ----------------
@@ -151,7 +172,7 @@ pub const ZOOM_STEPS: [(f32, &str); 3] = [(1.0, "Normal"), (1.15, "Groß"), (1.3
 
 /// Fenstergröße beim Start und kleinste Fenstergröße, in Punkten – also in Schriftgrößen gerechnet: mit größerer Schrift
 /// wächst auch das kleinste Fenster, damit jeder Dialog hineinpasst (Test `dialogs_keep_their_size_and_fit_on_screen`).
-pub const START_SIZE: [f32; 2] = [1120.0, 700.0];
+pub const START_SIZE: [f32; 2] = [1200.0, 720.0];
 pub const MIN_SIZE: [f32; 2] = [900.0, 560.0];
 
 impl Look {
@@ -228,13 +249,13 @@ pub fn setup_style(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Heading, FontId::new(19.0, semibold()));
+        s.text_styles.insert(TextStyle::Heading, FontId::new(20.0, semibold()));
         s.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
         let sp = &mut s.spacing;
         sp.item_spacing = egui::vec2(8.0, 7.0);
-        sp.button_padding = egui::vec2(11.0, 5.0);
-        sp.interact_size = egui::vec2(40.0, 30.0);
-        sp.menu_margin = egui::Margin::same(6);
+        sp.button_padding = egui::vec2(13.0, 6.0);
+        sp.interact_size = egui::vec2(40.0, 32.0);
+        sp.menu_margin = egui::Margin::same(8);
         sp.window_margin = egui::Margin::same(18);
         sp.indent = 18.0;
         sp.combo_height = 320.0;
@@ -247,7 +268,7 @@ pub fn setup_style(ctx: &egui::Context) {
 
 fn apply_palette(v: &mut egui::Visuals, p: &Palette) {
     let dark = v.dark_mode;
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(8);
     v.panel_fill = p.bg;
     v.window_fill = p.surface;
     v.extreme_bg_color = p.input;
@@ -258,8 +279,8 @@ fn apply_palette(v: &mut egui::Visuals, p: &Palette) {
     v.warn_fg_color = p.err;
     v.error_fg_color = p.err;
     v.window_stroke = Stroke::new(1.0, p.border_strong);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(12);
     let shadow = |blur: u8, alpha: u8| egui::Shadow { offset: [0, (blur / 3) as i8], blur, spread: 0, color: Color32::from_black_alpha(alpha) };
     v.window_shadow = shadow(36, if dark { 150 } else { 60 });
     v.popup_shadow = shadow(18, if dark { 120 } else { 45 });
@@ -286,7 +307,7 @@ fn apply_palette(v: &mut egui::Visuals, p: &Palette) {
     // hovered.bg_fill ist zugleich die Farbe der Tabellenzeile unter der Maus
     w.hovered.bg_fill = p.row_hover;
     w.hovered.weak_bg_fill = p.hover;
-    w.hovered.bg_stroke = Stroke::new(1.0, if dark { rgb(96, 104, 124) } else { rgb(148, 163, 184) });
+    w.hovered.bg_stroke = Stroke::new(1.0, if dark { rgb(98, 106, 134) } else { rgb(158, 166, 190) });
     w.hovered.fg_stroke = Stroke::new(1.5, p.text);
     w.hovered.corner_radius = radius;
     w.hovered.expansion = 0.0;
@@ -404,7 +425,7 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// Reiterleiste: gewählter Reiter in Akzentfarbe mit Unterstrich, darunter eine durchgehende Linie
 pub fn tabs(ui: &mut egui::Ui, current: &mut u8, labels: &[&str]) {
     let p = palette(ui);
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    let font = egui::FontId::new(14.0, semibold());
     let resp = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, label) in labels.iter().enumerate() {
@@ -430,22 +451,6 @@ pub fn tabs(ui: &mut egui::Ui, current: &mut u8, labels: &[&str]) {
     let y = resp.response.rect.bottom();
     ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
     ui.add_space(4.0);
-}
-
-/// Kleine farbige Marke (z. B. RDP / SSH)
-pub fn badge(ui: &mut egui::Ui, text: &str, colors: (Color32, Color32)) -> egui::Response {
-    let font = egui::FontId::new(11.5, egui::FontFamily::Proportional);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, colors.0);
-    let (rect, r) = ui.allocate_exact_size(galley.size() + egui::vec2(14.0, 5.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 9, colors.1);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, colors.0);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    r
-}
-
-pub fn kind_badge(ui: &mut egui::Ui, rdp: bool) -> egui::Response {
-    let p = palette(ui);
-    badge(ui, if rdp { "RDP" } else { "SSH" }, if rdp { p.rdp } else { p.ssh })
 }
 
 /// Fußzeile eines Dialogs: Trennlinie, dann Schaltflächen rechtsbündig in der angegebenen Reihenfolge
@@ -493,11 +498,31 @@ pub enum Icon {
     Sun,
     Moon,
     Plus,
+    Play,
+    Pencil,
+    Copy,
+    Trash,
+    Key,
+    Sliders,
+    Dots,
+    Clock,
+    List,
+    Tray,
+    Monitor,
+    Terminal,
+    Eye,
+    Folder,
+    Sort,
 }
 
 /// Symbol (etwa 16×16) mittig um `c`
 pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
     let line = Stroke::new(1.6, color);
+    let path = |pts: &[(f32, f32)], closed: bool| {
+        let pts: Vec<egui::Pos2> = pts.iter().map(|(x, y)| c + egui::vec2(*x, *y)).collect();
+        painter.add(if closed { egui::Shape::closed_line(pts, line) } else { egui::Shape::line(pts, line) });
+    };
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(c + egui::vec2(x0, y0), c + egui::vec2(x1, y1));
     match icon {
         Icon::Lock => {
             // Bügel, darüber der Kasten
@@ -522,6 +547,78 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: Icon, color: Col
             painter.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], line);
             painter.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], line);
         }
+        Icon::Play => {
+            painter.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-3.5, -5.5), c + egui::vec2(5.5, 0.0), c + egui::vec2(-3.5, 5.5)], color, Stroke::new(1.5, color)));
+        }
+        Icon::Pencil => {
+            path(&[(-6.0, 6.0), (-5.2, 2.6), (3.2, -5.8), (5.8, -3.2), (-2.6, 5.2)], true);
+            path(&[(1.2, -3.8), (3.8, -1.2)], false);
+        }
+        Icon::Copy => {
+            painter.rect_stroke(rect(-2.5, -2.5, 6.5, 6.5), 2, line, egui::StrokeKind::Middle);
+            path(&[(-4.5, 2.5), (-6.0, 2.0), (-6.0, -6.0), (2.0, -6.0), (2.5, -4.5)], false);
+        }
+        Icon::Trash => {
+            path(&[(-6.0, -4.0), (6.0, -4.0)], false);
+            path(&[(-2.2, -4.0), (-2.2, -6.3), (2.2, -6.3), (2.2, -4.0)], false);
+            path(&[(-4.6, -4.0), (-3.9, 6.4), (3.9, 6.4), (4.6, -4.0)], false);
+            path(&[(-1.4, -1.2), (-1.2, 3.8)], false);
+            path(&[(1.4, -1.2), (1.2, 3.8)], false);
+        }
+        Icon::Key => {
+            painter.circle_stroke(c + egui::vec2(-3.0, 3.0), 3.4, line);
+            path(&[(-0.6, 0.6), (6.2, -6.2)], false);
+            path(&[(3.0, -3.0), (5.6, -0.4)], false);
+        }
+        Icon::Sliders => {
+            for (y, x) in [(-4.5, 2.5), (0.0, -2.5), (4.5, 1.0)] {
+                path(&[(-6.5, y), (6.5, y)], false);
+                painter.circle_filled(c + egui::vec2(x, y), 2.3, color);
+            }
+        }
+        Icon::Dots => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(c + egui::vec2(x, 0.0), 1.6, color);
+            }
+        }
+        Icon::Clock => {
+            painter.circle_stroke(c, 6.3, line);
+            path(&[(0.0, -3.6), (0.0, 0.3), (2.6, 1.9)], false);
+        }
+        Icon::List => {
+            for y in [-4.5, 0.0, 4.5] {
+                painter.circle_filled(c + egui::vec2(-5.8, y), 1.1, color);
+                path(&[(-2.8, y), (6.5, y)], false);
+            }
+        }
+        Icon::Tray => {
+            path(&[(-6.3, 1.0), (-4.3, -5.0), (4.3, -5.0), (6.3, 1.0), (6.3, 5.5), (-6.3, 5.5)], true);
+            path(&[(-6.3, 1.0), (-2.5, 1.0), (-1.5, 2.8), (1.5, 2.8), (2.5, 1.0), (6.3, 1.0)], false);
+        }
+        Icon::Monitor => {
+            painter.rect_stroke(rect(-7.0, -6.0, 7.0, 3.5), 2, line, egui::StrokeKind::Middle);
+            path(&[(-3.2, 6.5), (3.2, 6.5)], false);
+            path(&[(0.0, 3.5), (0.0, 6.5)], false);
+        }
+        Icon::Terminal => {
+            path(&[(-6.0, -4.5), (-1.5, 0.0), (-6.0, 4.5)], false);
+            path(&[(0.8, 4.8), (6.5, 4.8)], false);
+        }
+        Icon::Eye => {
+            let arc = |sign: f32| -> Vec<egui::Pos2> { (0..=16).map(|i| i as f32 / 16.0).map(|t| c + egui::vec2(-7.0 + 14.0 * t, sign * 4.6 * (t * std::f32::consts::PI).sin())).collect() };
+            painter.line(arc(-1.0), line);
+            painter.line(arc(1.0), line);
+            painter.circle_filled(c, 2.0, color);
+        }
+        Icon::Folder => {
+            path(&[(-6.5, 5.5), (-6.5, -5.0), (-1.8, -5.0), (-0.2, -3.0), (6.5, -3.0), (6.5, 5.5)], true);
+        }
+        Icon::Sort => {
+            path(&[(-3.5, 5.5), (-3.5, -5.0)], false);
+            path(&[(-6.0, -2.6), (-3.5, -5.2), (-1.0, -2.6)], false);
+            path(&[(3.5, -5.5), (3.5, 5.0)], false);
+            path(&[(1.0, 2.6), (3.5, 5.2), (6.0, 2.6)], false);
+        }
     }
 }
 
@@ -537,11 +634,116 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Respon
     r.on_hover_text(tooltip)
 }
 
+/// Schaltfläche mit Symbol und Text; `primary` in Akzentfarbe. `width` = 0: so breit wie nötig
+pub fn icon_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool, width: f32, height: f32) -> egui::Response {
+    let p = palette(ui);
+    let font = if primary { egui::FontId::new(14.0, semibold()) } else { egui::TextStyle::Button.resolve(ui.style()) };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    let content = 16.0 + 9.0 + galley.size().x;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(if width > 0.0 { width.max(content + 10.0) } else { content + 28.0 }, height), egui::Sense::click());
+    let down = r.is_pointer_button_down_on();
+    let (fill, on, stroke) = if primary {
+        let c = if r.hovered() || r.has_focus() { p.accent_hover } else { p.accent };
+        (c, p.on_accent, Stroke::NONE)
+    } else {
+        (if down { p.active } else if r.hovered() { p.hover } else { p.raised }, p.text, Stroke::new(1.0, p.border_strong))
+    };
+    ui.painter().rect(rect, 8, fill, stroke, egui::StrokeKind::Inside);
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 10, Stroke::new(1.5, p.accent_text), egui::StrokeKind::Outside);
+    }
+    let x = rect.center().x - content / 2.0;
+    paint_icon(ui.painter(), egui::pos2(x + 8.0, rect.center().y), icon, on);
+    // die Buchstaben sitzen in der Zeile etwas tief – um einen Punkt anheben, damit sie mit dem Symbol fluchten
+    ui.painter().galley(egui::pos2(x + 25.0, rect.center().y - galley.size().y / 2.0 - 1.0), galley, on);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    r
+}
+
+/// Breite einer gewöhnlichen Schaltfläche mit diesem Text (um ein Feld daneben bündig abschließen zu lassen)
+pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::PLACEHOLDER).size().x + 2.0 * ui.spacing().button_padding.x
+}
+
+/// Kachel mit Symbol für die Art einer Verbindung (RDP: Bildschirm, SSH: Konsole); `strong`: kräftig, auf der Auswahlfarbe
+pub fn paint_kind_tile(painter: &egui::Painter, rect: egui::Rect, rdp: bool, strong: bool, p: &Palette) {
+    let (mut fg, mut bg) = if rdp { p.rdp } else { p.ssh };
+    if strong {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    painter.rect_filled(rect, (rect.width() * 0.26) as u8, bg);
+    paint_icon(painter, rect.center(), if rdp { Icon::Monitor } else { Icon::Terminal }, fg);
+}
+
+/// Einzeilig gesetzter Text, bei Platzmangel mit „…“ gekürzt
+pub fn fit(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(8.0));
+    painter.layout_job(job)
+}
+
+/// Umschalter aus nebeneinanderliegenden Feldern: (Wert, Beschriftung, AutomationId); true = geändert
+pub fn segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
+    let p = palette(ui);
+    let mut changed = false;
+    egui::Frame::new().fill(if ui.visuals().dark_mode { p.raised } else { p.active }).corner_radius(9).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (v, label, aid) in items {
+                let selected = value == v;
+                let font = if selected { egui::FontId::new(13.5, semibold()) } else { egui::FontId::new(13.5, egui::FontFamily::Proportional) };
+                let galley = ui.painter().layout_no_wrap((*label).to_string(), font, Color32::PLACEHOLDER);
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(galley.size().x + 26.0, 27.0), egui::Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 7, if ui.visuals().dark_mode { p.active } else { p.surface });
+                } else if r.hovered() {
+                    ui.painter().rect_filled(rect, 7, p.hover);
+                }
+                if r.has_focus() {
+                    ui.painter().rect_stroke(rect, 7, Stroke::new(1.5, p.accent_text), egui::StrokeKind::Inside);
+                }
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, if selected { p.accent_text } else { p.text });
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+                set_item(&r, selected);
+                if !aid.is_empty() {
+                    set_aid(&r, aid);
+                }
+                if r.clicked() && !selected {
+                    *value = v.clone();
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+/// Schalter „Ein/Aus“
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> egui::Response {
+    let p = palette(ui);
+    let (rect, mut r) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(r.id, *on);
+    let off = if ui.visuals().dark_mode { p.border_strong } else { rgb(148, 156, 178) };
+    let fill = if *on { if r.hovered() { p.accent_hover } else { p.accent } } else { off };
+    ui.painter().rect_filled(rect, 11, fill);
+    ui.painter().circle_filled(egui::pos2(egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t), rect.center().y), 8.0, Color32::WHITE);
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 13, Stroke::new(1.5, p.accent_text), egui::StrokeKind::Outside);
+    }
+    let value = *on;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, value, name));
+    r
+}
+
 /// Suchfeld mit Lupe
 pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint_text: &str, width: f32) -> egui::Response {
     let color = muted(ui);
-    let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint_text).desired_width(width - 40.0).margin(egui::Margin { left: 30, right: 8, top: 5, bottom: 5 }));
-    let icon = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 16.0, r.rect.center().y), egui::vec2(14.0, 14.0));
+    let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint_text).desired_width(width - 40.0).margin(egui::Margin { left: 34, right: 10, top: 8, bottom: 8 }));
+    let icon = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 18.0, r.rect.center().y), egui::vec2(14.0, 14.0));
     paint_search(ui.painter(), icon, color);
     r
 }
@@ -549,7 +751,7 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint_text: &str, width
 /// Umrandete Karte auf der Inhaltsfläche
 pub fn card(ui: &egui::Ui) -> egui::Frame {
     let p = palette(ui);
-    egui::Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.border)).corner_radius(10).inner_margin(egui::Margin::same(22))
+    egui::Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.border)).corner_radius(16).inner_margin(egui::Margin::same(28))
 }
 
 /// Rahmen um einen Bereich (Liste in einem Dialog)
@@ -561,7 +763,7 @@ pub fn inset(ui: &egui::Ui) -> egui::Frame {
 /// Auswählbare Zeile über die ganze Breite (Listen in Dialogen)
 pub fn list_row(ui: &mut egui::Ui, selected: bool, text: &str, sub: &str) -> egui::Response {
     let p = palette(ui);
-    let h = if sub.is_empty() { 28.0 } else { 42.0 };
+    let h = if sub.is_empty() { 32.0 } else { 46.0 };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
     if selected {
         ui.painter().rect_filled(rect, 6, p.select);
@@ -573,7 +775,7 @@ pub fn list_row(ui: &mut egui::Ui, selected: bool, text: &str, sub: &str) -> egu
     if sub.is_empty() {
         painter.text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, text, body, p.text);
     } else {
-        painter.text(rect.left_top() + egui::vec2(10.0, 5.0), egui::Align2::LEFT_TOP, text, body, p.text);
+        painter.text(rect.left_top() + egui::vec2(10.0, 5.0), egui::Align2::LEFT_TOP, text, egui::FontId::new(14.0, semibold()), p.text);
         painter.text(rect.left_bottom() + egui::vec2(10.0, -5.0), egui::Align2::LEFT_BOTTOM, sub, egui::TextStyle::Small.resolve(ui.style()), p.muted);
     }
     // für UI Automation mit der zweiten Zeile (z. B. Benutzer) im Namen
@@ -614,6 +816,15 @@ pub fn options_ui(ui: &mut egui::Ui, id: &str, defs: &'static [OptDef], values: 
 
 fn choice(ui: &mut egui::Ui, id: &str, d: &'static OptDef, values: &mut Vec<Setting>, per_connection: bool, default_of: &dyn Fn(&str) -> String) {
     let current = get_setting(values, d.key).map(str::to_string);
+    // reine Ein/Aus-Optionen als Schalter (nur wo es kein drittes „Standard“ gibt)
+    let value_of = |label: &str| d.values.iter().zip(d.labels.iter()).find(|(_, l)| **l == label).map(|(v, _)| *v);
+    if let (false, 2, Some(on_value), Some(off_value)) = (per_connection, d.values.len(), value_of("Ein"), value_of("Aus")) {
+        let mut on = current.as_deref().unwrap_or(d.factory) == on_value;
+        if switch(ui, &mut on, d.label).changed() {
+            set_setting(values, d.key, Some(if on { on_value } else { off_value }));
+        }
+        return;
+    }
     let label = match &current {
         Some(v) => d.label_of(v),
         None if per_connection => format!("Standard ({})", d.label_of(&default_of(d.key))),
@@ -685,6 +896,8 @@ mod tests {
     fn contrast_of_text_colors() {
         for (name, p) in [("hell", &LIGHT), ("dunkel", &DARK)] {
             let pairs = [
+                ("Schrift auf Akzentfläche unter der Maus", p.on_accent, p.accent_hover),
+                ("Nebentext auf Auswahl", p.muted, p.select),
                 ("Text auf Fläche", p.text, p.surface),
                 ("Text auf Grund", p.text, p.bg),
                 ("Text auf Auswahl", p.text, p.select),

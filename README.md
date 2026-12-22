@@ -24,11 +24,31 @@ Administratorrechte); ein Update geht genauso. Ein vorhandener Tresor bleibt bei
 unverändert. Das Setup ist nicht signiert – Windows SmartScreen warnt deshalb eventuell („Weitere Informationen → Trotzdem
 ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/S`, dazu `/D=<Ordner>`, `/NODESKTOP`, `/NOSTART`.
 
+## Bedienung
+
+![Hauptfenster](docs/bilder/hauptfenster-hell.png)
+
+- **Verbinden:** Doppelklick, Enter oder der Knopf „Verbinden“ (in der Zeile unter der Maus und im Detailbereich rechts).
+- **Suchen:** einfach lostippen. Gesucht wird in allen Ordnern; der erste Treffer ist gleich gewählt, Enter verbindet.
+- **Zuletzt verwendet** (links oben) zeigt die 20 zuletzt geöffneten Verbindungen.
+- **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
+- **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
+
+| Taste | Wirkung |
+|---|---|
+| Pfeiltasten, Bild auf/ab, Pos1, Ende | durch die Liste (mit Umschalt: Auswahl erweitern) |
+| Enter | verbinden |
+| Strg+F / Esc | Suche öffnen / leeren |
+| Strg+N, Strg+Umschalt+N | neue RDP- bzw. SSH-Verbindung |
+| F2, Strg+D, Entf | bearbeiten, duplizieren, löschen |
+| Strg+L | Tresor sperren |
+
 ## Ordner mit Unterordnern
 
-Links steht der Ordnerbaum (z. B. „Firma Muster“ → „Domaincontroller“, „Fileserver“), rechts die Verbindungen des gewählten
-Ordners samt Unterordnern; die Suche durchsucht immer alles. Ordner anlegen über „+ Neu → Ordner“, das Plus im Baum oder Rechtsklick
-(Unterordner, umbenennen/verschieben, löschen – nur leere). Verbindungen per Rechtsklick → „Verschieben nach“.
+Links steht der Ordnerbaum (z. B. „Firma Muster“ → „Domaincontroller“, „Fileserver“), in der Mitte die Verbindungen des
+gewählten Ordners samt Unterordnern. Ordner anlegen über „Neue Verbindung → Ordner“, das Plus im Baum oder Rechtsklick
+(Unterordner, umbenennen/verschieben, löschen – nur leere). Verbindungen auf einen Ordner ziehen oder per Rechtsklick →
+„Verschieben nach“.
 Intern ist der Ordner ein Pfad wie `Firma Muster / Domaincontroller`.
 
 ## Nextcloud – überall dieselben Verbindungen
@@ -103,14 +123,17 @@ alle Rechner mit demselben Tresor (auch Linux) gemeinsam aktualisieren. Festlegu
 
 ## Darstellung
 
-Hell, Dunkel oder wie das System, dazu drei Schriftgrößen („Mehr → Darstellung“, Sonne/Mond in der Werkzeugleiste). Gemerkt
+![Dunkle Darstellung](docs/bilder/hauptfenster-dunkel.png)
+
+Hell, Dunkel oder wie das System, dazu drei Schriftgrößen („Mehr → Darstellung“, Sonne/Mond oben rechts). Gemerkt
 wird das je Rechner in `darstellung.txt` im lokalen Ordner. Farben und Abstände stehen an einer Stelle (`src/widgets.rs`,
 `Palette`); ein Test prüft, dass jede Textfarbe auf ihrer Fläche mindestens 4,5:1 Kontrast hat. Wird das Fenster schmal
-oder die Schrift groß, wandern seltene Knöpfe ins Menü „Mehr“ und hintere Spalten fallen weg; die Mindestgröße des Fensters
+oder die Schrift groß, zeigt die Liste nur noch Name und Host – alles andere steht im Detailbereich; die Mindestgröße des Fensters
 ist so gewählt, dass jeder Dialog hineinpasst (ebenfalls getestet).
 
 Bildschirmfotos ohne Eingriff in Maus oder Einstellungen: `RM_GALLERY=<test-tresor> cargo test --bin remote-manager gallery -- --ignored`
-(Test-Tresor mit `RM_MAKE_VAULT=<pfad> cargo test --test make_vault` anlegen; weitere Schalter stehen am Test in `src/app.rs`).
+(mit `RM_GALLERY_OUT=<bild.png>` schreibt es das Bild und beendet sich; Test-Tresor mit
+`RM_MAKE_VAULT=<pfad> cargo test --test make_vault` anlegen; weitere Schalter stehen am Test in `src/app.rs`).
 
 ## Automatisierung (CLI & UI Automation)
 
@@ -175,8 +198,9 @@ Knöpfe „Ja“ und „Nein“.
 
 | Bereich | AutomationIds |
 |---|---|
-| Hauptfenster | `btnConnect`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewFolder`), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnCredentials`, `btnDefaults`, `btnMore`, `btnTheme`, `btnLock`, `txtSearch`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
-| Ordnerbaum | `treeAll`, `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
+| Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
+| Detailbereich (nur wenn etwas gewählt ist) | `btnConnect`, `btnEdit`, `btnDuplicate`, `btnDelete`, `btnConnMore` – bei mehreren gewählten nur `btnConnect` und `btnDelete` |
+| Seitenleiste | `treeAll`, `treeRecent`, `treeLoose` (ohne Ordner), `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
 | Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …` |
 | Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
 | Verbindung | `optConnRdp`, `optConnSsh`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
@@ -236,7 +260,7 @@ Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManager
 cargo test                                   # Tresor, XML, Merge, Ordner, RDP/FreeRDP, Import, SSH-Helfer mit SSH_ASKPASS,
                                              # Abgleich zweier Rechner: Nextcloud gegen tools/mock_nextcloud.py, OneDrive als
                                              # Ordner und gegen tools/mock_onedrive.py (Simulatoren brauchen Python),
-                                             # Oberfläche: Dialoggrößen, Kontraste, Doppelklick, Sonderzeichen,
+                                             # Oberfläche: Dialoggrößen, Kontraste, Maus und Tastatur, Sonderzeichen,
                                              # Bitwarden/Passbolt gegen tools/mock_bw.py und tools/mock_passbolt.py
 RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # mit einem Tresor der C#-Version (ändert ihn!)
 RM_RDP_LIVE=1 cargo test --test rdp_live     # Windows: echter mstsc-Start gegen 192.0.2.10

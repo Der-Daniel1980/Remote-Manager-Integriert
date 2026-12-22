@@ -175,11 +175,15 @@ pub fn dib(size: u32) -> Vec<u8> {
     d
 }
 
-/// Symbol als PNG (unkomprimiert gespeichert – kein Kompressor nötig)
+/// Symbol als PNG
 pub fn png(size: u32) -> Vec<u8> {
-    let px = rgba(size);
-    let mut raw = Vec::with_capacity(px.len() + size as usize);
-    for row in px.chunks(size as usize * 4) {
+    encode_png(&rgba(size), size, size)
+}
+
+/// RGBA-Bild als PNG (unkomprimiert gespeichert – kein Kompressor nötig)
+pub fn encode_png(px: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(px.len() + height as usize);
+    for row in px.chunks(width as usize * 4) {
         raw.push(0);
         raw.extend_from_slice(row);
     }
@@ -199,8 +203,8 @@ pub fn png(size: u32) -> Vec<u8> {
     z.extend(((s2 << 16) | s1).to_be_bytes());
 
     let mut ihdr = Vec::new();
-    ihdr.extend(size.to_be_bytes());
-    ihdr.extend(size.to_be_bytes());
+    ihdr.extend(width.to_be_bytes());
+    ihdr.extend(height.to_be_bytes());
     ihdr.extend([8, 6, 0, 0, 0]);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     for (kind, data) in [(b"IHDR", ihdr), (b"IDAT", z), (b"IEND", Vec::new())] {

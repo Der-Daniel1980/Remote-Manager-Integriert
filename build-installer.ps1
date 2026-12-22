@@ -18,6 +18,7 @@ New-Item -ItemType Directory -Force $stage, (Join-Path $stage 'docs') | Out-Null
 foreach ($f in 'remote-manager.exe', 'remote-manager-ssh.exe', 'remote-manager-cli.exe') { Copy-Item (Join-Path $root "dist\windows\$f") $stage }
 Copy-Item (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'docs\*.md') (Join-Path $stage 'docs')
+Copy-Item -Recurse (Join-Path $root 'docs\bilder') (Join-Path $stage 'docs')
 Copy-Item -Recurse (Join-Path $root 'packaging\licenses') $stage
 
 # 2. Symbol: die PNG-Datei als einziges Bild in eine .ico-Hülle packen

@@ -119,13 +119,13 @@ pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, b
         (style.visuals.dark_mode, style.visuals.window_shadow)
     };
     let p = if dark { &DARK } else { &LIGHT };
-    let frame = egui::Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.border_strong)).corner_radius(12).inner_margin(egui::Margin::same(20)).shadow(shadow);
+    let frame = egui::Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.border_strong)).corner_radius(16).inner_margin(egui::Margin::same(22)).shadow(shadow);
     let shown = egui::Modal::new(egui::Id::unique(("rm-dialog", id)))
         .frame(frame)
-        .backdrop_color(egui::Color32::from_black_alpha(if dark { 150 } else { 90 }))
+        .backdrop_color(egui::Color32::from_black_alpha(if dark { 160 } else { 100 }))
         .show(ctx, |ui| {
             // nie breiter als das Fenster (kleines Fenster, große Schrift)
-            ui.set_width(width.min(ctx.content_rect().width() - 72.0).max(280.0));
+            ui.set_width(width.min(ctx.content_rect().width() - 76.0).max(280.0));
             // Platz bis zur Bildschirmhöhe statt der Dialoghöhe des letzten Bilds (egui-Standard): sonst wachsen
             // Bildlaufbereiche erst nach und nach auf ihre Größe, und was die volle Höhe nutzt, wächst mit jedem Bild
             ui.set_max_height((ctx.content_rect().height() - 88.0).max(160.0));
@@ -272,17 +272,10 @@ impl Dialog {
                 out
             }),
             Dialog::ChangePassword { current, pw, pw2, error } => modal(ctx, "chpw", 460.0, "Master-Passwort ändern", |ui| {
-                egui::Grid::new("chpw-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Aktuelles Passwort");
-                    ui.add(egui::TextEdit::singleline(current).password(true).desired_width(260.0));
-                    ui.end_row();
-                    ui.label("Neues Passwort");
-                    ui.add(egui::TextEdit::singleline(pw).password(true).desired_width(260.0));
-                    ui.end_row();
-                    ui.label("Wiederholen");
-                    ui.add(egui::TextEdit::singleline(pw2).password(true).desired_width(260.0));
-                    ui.end_row();
-                });
+                let w = ui.available_width();
+                for (label, text) in [("Aktuelles Passwort", &mut *current), ("Neues Passwort (mindestens 8 Zeichen)", &mut *pw), ("Neues Passwort wiederholen", &mut *pw2)] {
+                    labeled(ui, label, w, |ui| ui.add(line_edit(text).password(true)));
+                }
                 hint(ui, &format!("Tresor: {vault_path}"));
                 error_line(ui, error);
                 let mut out = Outcome::Keep;
@@ -308,6 +301,22 @@ impl Dialog {
 
 // ---------------- Verbindung ----------------
 
+/// Auswahlkarte für die Art der Verbindung
+fn kind_card(ui: &mut egui::Ui, rdp: bool, selected: bool, title: &str, sub: &str, width: f32) -> egui::Response {
+    let p = palette(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 58.0), egui::Sense::click());
+    let fill = if selected { p.select } else if r.hovered() { p.hover } else { p.surface };
+    let stroke = if selected || r.has_focus() { egui::Stroke::new(1.5, p.accent_text) } else { egui::Stroke::new(1.0, p.border_strong) };
+    ui.painter().rect(rect, 10, fill, stroke, egui::StrokeKind::Inside);
+    paint_kind_tile(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 31.0, rect.center().y), egui::vec2(36.0, 36.0)), rdp, selected, p);
+    let x = rect.left() + 61.0;
+    ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_BOTTOM, title, egui::FontId::new(14.0, semibold()), p.text);
+    ui.painter().text(egui::pos2(x, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, egui::FontId::new(12.5, egui::FontFamily::Proportional), p.muted);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} – {sub}")));
+    set_item(&r, selected);
+    r
+}
+
 pub struct ConnEditor {
     pub conn: Connection,
     /// Stand beim Öffnen: Grundlage dafür, was der Benutzer in diesem Dialog geändert hat
@@ -331,7 +340,7 @@ pub fn cred_label(c: &Credential) -> String {
     s
 }
 
-pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, value: &mut String, with_default: bool) {
+pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, value: &mut String, with_default: bool, width: f32) {
     let def = data.find_credential(if kind == RDP { &data.default_rdp_credential_id } else { &data.default_ssh_credential_id });
     let def_text = format!("Standard ({})", def.map(|c| c.display_name()).unwrap_or_else(|| "keine festgelegt".into()));
     let none_text = "Keine – beim Verbinden nachfragen".to_string();
@@ -344,7 +353,7 @@ pub fn cred_combo(ui: &mut egui::Ui, id: &str, data: &VaultData, kind: &str, val
         }
         data.find_credential(v).map(cred_label).unwrap_or_else(|| none_text.clone())
     };
-    let combo = egui::ComboBox::from_id_salt(id).width(380.0).selected_text(label(value)).show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(label(value)).show_ui(ui, |ui| {
         if with_default {
             ui.selectable_value(value, CRED_DEFAULT.to_string(), def_text.clone());
             ui.selectable_value(value, CRED_NONE.to_string(), none_text.clone());
@@ -369,7 +378,7 @@ impl ConnEditor {
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         let title = if self.is_new { "Neue Verbindung".to_string() } else { format!("Verbindung bearbeiten – {}", self.conn.name) };
-        modal(ctx, "conn", 760.0, &title, |ui| {
+        modal(ctx, "conn", 680.0, &title, |ui| {
             tabs(ui, &mut self.tab, &["Allgemein", "Einstellungen"]);
             let max_h = (ctx.content_rect().height() - 260.0).max(120.0);
             let mut out = Outcome::Keep;
@@ -406,28 +415,26 @@ impl ConnEditor {
 
     fn general(&mut self, ui: &mut egui::Ui, data: &VaultData) -> Outcome {
         let mut out = Outcome::Keep;
-        let field = (ui.available_width() - 150.0).clamp(200.0, 520.0);
-        egui::Grid::new("conn-grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
-            ui.label("Typ");
-            let before = self.conn.kind.clone();
-            ui.horizontal(|ui| {
-                let rdp = ui.selectable_value(&mut self.conn.kind, RDP.to_string(), "  RDP (Remotedesktop)  ").aid("optConnRdp");
-                let ssh = ui.selectable_value(&mut self.conn.kind, SSH.to_string(), "  SSH  ").aid("optConnSsh");
-                set_item(&rdp, self.conn.kind == RDP);
-                set_item(&ssh, self.conn.kind == SSH);
-            });
-            if before != self.conn.kind {
-                self.conn.options.clear();
+        // rechts Platz für die Bildlaufleiste (kleines Fenster)
+        let w = ui.available_width() - 10.0;
+        let gap = 12.0;
+        let half = (w - gap) / 2.0;
+        ui.spacing_mut().item_spacing = egui::vec2(gap, 10.0);
+        ui.add_space(2.0);
+        let before = self.conn.kind.clone();
+        ui.horizontal(|ui| {
+            for (kind, title, sub, aid) in [(RDP, "Windows-Rechner", "Remotedesktop (RDP)", "optConnRdp"), (SSH, "Linux-Konsole", "SSH", "optConnSsh")] {
+                if kind_card(ui, kind == RDP, self.conn.kind == kind, title, sub, half).aid(aid).clicked() {
+                    self.conn.kind = kind.to_string();
+                }
             }
-            ui.end_row();
-            ui.label("Name");
-            if ui.add(egui::TextEdit::singleline(&mut self.conn.name).desired_width(field)).aid("txtConnName").changed() {
-                self.name_follows_host = false;
-            }
-            ui.end_row();
-            ui.label("Host");
-            ui.vertical(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.conn.host).desired_width(field).hint_text("Rechnername, FQDN oder IP-Adresse")).aid("txtConnHost");
+        });
+        if before != self.conn.kind {
+            self.conn.options.clear();
+        }
+        ui.horizontal_top(|ui| {
+            labeled(ui, "Host", w - gap - 110.0, |ui| {
+                let r = ui.add(line_edit(&mut self.conn.host).hint_text("Rechnername oder IP-Adresse")).aid("txtConnHost");
                 if self.is_new && self.conn.host.is_empty() && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
                     r.request_focus();
                 }
@@ -435,41 +442,47 @@ impl ConnEditor {
                     self.conn.name = self.conn.host.trim().to_string();
                 }
             });
-            ui.end_row();
-            ui.label("Port");
-            ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.0).hint_text(self.conn.default_port().to_string())).aid("txtConnPort");
-            ui.end_row();
-            ui.label("Ordner");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.conn.group).desired_width(field - 46.0).hint_text("z. B. Server / Berlin")).aid("txtConnFolder");
-                ui.menu_button("⏷", |ui| {
-                    for g in data.all_folders() {
-                        if ui.button(&g).clicked() {
-                            self.conn.group = g.clone();
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Vorhandenen Ordner wählen");
+            labeled(ui, "Port", 110.0, |ui| {
+                ui.add(line_edit(&mut self.port).hint_text(self.conn.default_port().to_string())).aid("txtConnPort");
             });
-            ui.end_row();
-            ui.label("Zugangsdaten");
+        });
+        ui.horizontal_top(|ui| {
+            labeled(ui, "Name in der Liste", half, |ui| {
+                if ui.add(line_edit(&mut self.conn.name).hint_text("wie der Host")).aid("txtConnName").changed() {
+                    self.name_follows_host = false;
+                }
+            });
+            labeled(ui, "Ordner", half, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(line_edit(&mut self.conn.group).desired_width(half - 6.0 - button_width(ui, "⏷")).hint_text("z. B. Server / Berlin")).aid("txtConnFolder");
+                    ui.menu_button("⏷", |ui| {
+                        for g in data.all_folders() {
+                            if ui.button(&g).clicked() {
+                                self.conn.group = g.clone();
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Vorhandenen Ordner wählen");
+                });
+            });
+        });
+        labeled(ui, "Anmeldung", w, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let kind = self.conn.kind.clone();
-                cred_combo(ui, "conn-cred", data, &kind, &mut self.conn.credential_id, true);
+                let combo = w - 8.0 - button_width(ui, "Verwalten …");
+                cred_combo(ui, "conn-cred", data, &kind, &mut self.conn.credential_id, true, combo);
                 if ui.button("Verwalten …").aid("btnConnCredentials").clicked() {
                     let sel = (self.conn.credential_id != CRED_DEFAULT && self.conn.credential_id != CRED_NONE).then(|| self.conn.credential_id.clone());
                     out = Outcome::OpenCredentials { select: sel };
                 }
             });
-            ui.end_row();
-            ui.label("");
-            hint(ui, "„Standard“ nimmt die in den Standard-Einstellungen hinterlegte Anmeldung.");
-            ui.end_row();
-            ui.label("Notizen");
-            ui.add(egui::TextEdit::multiline(&mut self.conn.notes).desired_rows(4).desired_width(field)).aid("txtConnNotes");
-            ui.end_row();
+        });
+        labeled(ui, "Notizen", w, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut self.conn.notes).desired_rows(3).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))).aid("txtConnNotes");
         });
         out
     }
@@ -611,10 +624,11 @@ impl CredEditor {
                         });
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("+ Neu").aid("btnCredNew").clicked() {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if icon_text_button(ui, Icon::Plus, "Neu", false, 0.0, 32.0).aid("btnCredNew").clicked() {
                             self.add(Credential { name: "Neue Anmeldung".into(), ..Credential::new() });
                         }
-                        if ui.add_enabled(self.sel.is_some(), egui::Button::new("Duplizieren")).aid("btnCredDuplicate").clicked() {
+                        if icon_button(ui, Icon::Copy, "Duplizieren").aid("btnCredDuplicate").clicked() {
                             if let Some(i) = self.sel {
                                 let mut c = self.creds[i].clone();
                                 c.id = new_id();
@@ -622,12 +636,12 @@ impl CredEditor {
                                 self.add(c);
                             }
                         }
-                        if ui.add_enabled(self.sel.is_some(), egui::Button::new("Löschen")).aid("btnCredDelete").clicked() {
-                            self.confirm_delete = true;
+                        if icon_button(ui, Icon::Trash, "Löschen").aid("btnCredDelete").clicked() {
+                            self.confirm_delete = self.sel.is_some();
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical().id_salt("cred-edit").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                         if let Some(o) = self.editor(ui, data) {
@@ -709,36 +723,29 @@ impl CredEditor {
         };
         let mut picked: Option<Outcome> = None;
         let mut action: Option<&str> = None;
-        let field = (ui.available_width() - 170.0).clamp(160.0, 420.0);
+        // rechts Platz für die Bildlaufleiste
+        let w = ui.available_width() - 12.0;
+        let gap = 12.0;
+        let half = (w - gap) / 2.0;
+        ui.spacing_mut().item_spacing = egui::vec2(gap, 10.0);
         {
             let c = &mut self.creds[i];
-            ui.label(RichText::new("Anmeldung").strong().color(accent(ui)));
-            egui::Grid::new("cred-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                ui.label("Bezeichnung");
-                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(field)).aid("txtCredLabel");
-                ui.end_row();
-                ui.label("Benutzername");
-                ui.add(egui::TextEdit::singleline(&mut c.user_name).desired_width(field)).aid("txtCredUser");
-                ui.end_row();
-                ui.label("Domäne (nur RDP)");
-                ui.add(egui::TextEdit::singleline(&mut c.domain).desired_width(field)).aid("txtCredDomain");
-                ui.end_row();
-                ui.label("Quelle");
-                ui.horizontal(|ui| {
-                    let before = c.source.clone();
-                    for (value, label, aid) in [(SOURCE_LOCAL, "  Im Tresor  ", "optCredLocal"), (SOURCE_BITWARDEN, "  Bitwarden  ", "optCredBitwarden"), (SOURCE_PASSBOLT, "  Passbolt  ", "optCredPassbolt")] {
-                        let r = ui.selectable_value(&mut c.source, value.to_string(), label).aid(aid);
-                        set_item(&r, c.source == value);
-                    }
-                    if c.source != before {
-                        // anderer Passwortmanager: der alte Verweis passt nicht mehr
-                        c.source_id.clear();
-                    }
-                });
-                ui.end_row();
-                if c.is_external() {
-                    let p = Provider::from_source(&c.source);
-                    ui.label("Eintrag");
+            labeled(ui, "Bezeichnung", w, |ui| {
+                ui.add(line_edit(&mut c.name).hint_text("z. B. Mein Admin-Konto")).aid("txtCredLabel");
+            });
+            ui.horizontal_top(|ui| {
+                labeled(ui, "Benutzername", half, |ui| ui.add(line_edit(&mut c.user_name)).aid("txtCredUser"));
+                labeled(ui, "Domäne (nur RDP)", half, |ui| ui.add(line_edit(&mut c.domain)).aid("txtCredDomain"));
+            });
+            labeled(ui, "Kennwort kommt aus", w, |ui| {
+                if segmented(ui, &mut c.source, &[(SOURCE_LOCAL.to_string(), "diesem Tresor", "optCredLocal"), (SOURCE_BITWARDEN.to_string(), "Bitwarden", "optCredBitwarden"), (SOURCE_PASSBOLT.to_string(), "Passbolt", "optCredPassbolt")]) {
+                    // anderer Passwortmanager: der alte Verweis passt nicht mehr
+                    c.source_id.clear();
+                }
+            });
+            if c.is_external() {
+                let p = Provider::from_source(&c.source);
+                labeled(ui, "Eintrag", w, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let text = if c.source_id.is_empty() {
                             "noch keiner gewählt".to_string()
@@ -760,22 +767,22 @@ impl CredEditor {
                             }
                         }
                     });
-                    ui.end_row();
-                    ui.label("Kennwort");
-                    hint(ui, &format!("Das Kennwort kommt beim Verbinden aus {}.", c.source_label()));
-                    ui.end_row();
-                } else {
-                    ui.label("Kennwort");
+                    hint(ui, &format!("Das Kennwort wird erst beim Verbinden aus {} geholt.", c.source_label()));
+                });
+            } else {
+                labeled(ui, "Kennwort", w, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut c.password).password(!self.show_pw).desired_width(field - 96.0)).aid("txtCredPassword");
-                        ui.checkbox(&mut self.show_pw, "anzeigen").aid("chkCredShowPassword");
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(line_edit(&mut c.password).password(!self.show_pw).desired_width(w - 38.0)).aid("txtCredPassword");
+                        let eye = icon_button(ui, Icon::Eye, if self.show_pw { "Kennwort verbergen" } else { "Kennwort anzeigen" }).aid("chkCredShowPassword");
+                        set_item(&eye, self.show_pw);
+                        if eye.clicked() {
+                            self.show_pw = !self.show_pw;
+                        }
                     });
-                    ui.end_row();
-                    ui.label("");
                     hint(ui, "Leer lassen, wenn bei jeder Verbindung nachgefragt werden soll.");
-                    ui.end_row();
-                }
-            });
+                });
+            }
             header(ui, "SSH-Schlüssel");
             if !c.private_key.is_empty() {
                 ui.colored_label(ok_color(ui), "Im Tresor gespeichert");
@@ -789,45 +796,46 @@ impl CredEditor {
                     ui.colored_label(err_color(ui), "Schlüsseldatei nicht gefunden");
                 }
             } else {
-                hint(ui, "Kein Schlüssel (Anmeldung per Kennwort)");
+                hint(ui, "Kein Schlüssel – die Anmeldung läuft per Kennwort. Ein Schlüssel wird nur für SSH gebraucht.");
             }
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 if ui.button("Aus Datei importieren …").aid("btnCredKeyImport").clicked() {
                     action = Some("import");
                 }
-                if ui.button("Neu erzeugen (Ed25519)").aid("btnCredKeyGenerate").clicked() {
+                if ui.button("Neu erzeugen").aid("btnCredKeyGenerate").on_hover_text("Ed25519-Schlüssel ohne Passphrase, gespeichert im Tresor").clicked() {
                     action = Some("generate");
                 }
-                if ui.button("Öffentlichen Schlüssel kopieren").aid("btnCredKeyCopyPublic").clicked() {
-                    action = Some("copy");
-                }
+                // nur zeigen, was gerade möglich ist
                 if !c.key_file.is_empty() && c.private_key.is_empty() && ui.button("In den Tresor übernehmen").aid("btnCredKeyTake").on_hover_text("Schlüssel verschlüsselt im Tresor speichern – dann ist er auf allen Rechnern verfügbar").clicked() {
                     action = Some("take");
                 }
-                if ui.button("Entfernen").aid("btnCredKeyRemove").clicked() {
+                if !c.public_key.is_empty() && ui.button("Öffentlichen Schlüssel kopieren").aid("btnCredKeyCopyPublic").clicked() {
+                    action = Some("copy");
+                }
+                if (!c.private_key.is_empty() || !c.key_file.is_empty()) && ui.button("Entfernen").aid("btnCredKeyRemove").clicked() {
                     c.private_key.clear();
                     c.public_key.clear();
                     c.key_file.clear();
                 }
             });
-            egui::Grid::new("cred-key-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                ui.label("oder Schlüsseldatei");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut c.key_file).desired_width(field - 46.0)).aid("txtCredKeyFile");
-                    if ui.button("…").aid("btnCredKeyBrowse").on_hover_text("Datei wählen").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().set_title("Schlüsseldatei wählen").set_directory(ssh_dir()).pick_file() {
-                            c.key_file = p.to_string_lossy().to_string();
+            ui.horizontal_top(|ui| {
+                labeled(ui, "oder Schlüsseldatei auf diesem Rechner", half, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(line_edit(&mut c.key_file).desired_width(half - 6.0 - button_width(ui, "…"))).aid("txtCredKeyFile");
+                        if ui.button("…").aid("btnCredKeyBrowse").on_hover_text("Datei wählen").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().set_title("Schlüsseldatei wählen").set_directory(ssh_dir()).pick_file() {
+                                c.key_file = p.to_string_lossy().to_string();
+                            }
                         }
-                    }
+                    });
                 });
-                ui.end_row();
-                ui.label("Passphrase");
-                ui.add(egui::TextEdit::singleline(&mut c.key_passphrase).password(true).desired_width(field - 96.0)).aid("txtCredPassphrase");
-                ui.end_row();
+                labeled(ui, "Passphrase des Schlüssels", half, |ui| ui.add(line_edit(&mut c.key_passphrase).password(true)).aid("txtCredPassphrase"));
             });
-            hint(ui, "Importierte Schlüssel liegen verschlüsselt im Tresor; eine Schlüsseldatei wird nur referenziert.");
-            header(ui, "Sonstiges");
-            ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(3).desired_width(f32::INFINITY).hint_text("Notizen")).aid("txtCredNotes");
+            labeled(ui, "Notizen", w, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))).aid("txtCredNotes");
+            });
             let fixed = data.connections.iter().filter(|x| x.credential_id == c.id).count();
             let mut usage = format!("Fest zugeordnet: {fixed} Verbindung(en)");
             if data.default_rdp_credential_id == c.id {
@@ -968,7 +976,7 @@ impl DefaultsEditor {
                     ui.horizontal(|ui| {
                         ui.label("Standard-Zugangsdaten");
                         let cred = if self.tab == 0 { &mut v.rdp_cred } else { &mut v.ssh_cred };
-                        cred_combo(ui, &format!("def-cred-{kind}"), data, kind, cred, false);
+                        cred_combo(ui, &format!("def-cred-{kind}"), data, kind, cred, false, 380.0);
                     });
                     hint(ui, &format!("Diese Werte gelten für alle {kind}-Verbindungen, die in ihren eigenen Einstellungen „Standard“ verwenden."));
                     if ui.button("Werkseinstellungen laden").clicked() {
@@ -980,7 +988,7 @@ impl DefaultsEditor {
                 }
                 _ => {
                     if cfg!(windows) {
-                        ui.label(RichText::new("RDP-Anmeldedaten").strong().color(accent(ui)));
+                        header(ui, "RDP-Anmeldedaten");
                         egui::ComboBox::from_id_salt("cleanup")
                             .width(480.0)
                             .selected_text(match v.cleanup.as_str() {
@@ -1004,7 +1012,7 @@ impl DefaultsEditor {
                             });
                         hint(ui, "Windows zeigt bei nicht signierten .rdp-Dateien „Unbekannte Remoteverbindung“ und wählt Zwischenablage, Drucker usw. ab. Mit /v:Host liest mstsc die eigene Default.rdp – ohne Warnung.");
                     } else {
-                        ui.label(RichText::new("Programme").strong().color(accent(ui)));
+                        header(ui, "Programme");
                         match rmcore::launch::freerdp() {
                             Some((p, ver)) => {
                                 ui.label(format!("RDP: {} (FreeRDP {ver})", p.display()));

@@ -140,6 +140,8 @@ Name nicht leer.
 `lblCredAssigned` trägt den Text „Fest zugeordnet: N Verbindung(en)“ (mit Zusatz „· Standard für RDP/SSH“).
 In der Rust-Version sind Dialoge Teil des Fensters (kein eigenes Fenster-Element): dort trägt der Titel die Id
 `lblDialogTitle`, Listeneinträge heißen `credItem:<Id>`, `connItem:<Id>` und `treeFolder:<Pfad>`, Reiter `tab:<Name>`.
+`btnConnect`, `btnEdit`, `btnDuplicate` und `btnDelete` stehen dort im Detailbereich und sind erst da, wenn eine Verbindung
+gewählt ist (vorher den Eintrag `connItem:<Id>` auswählen).
 Weitere Dialoge (Standard-Einstellungen, Import, Nextcloud, OneDrive, Passwort ändern, Sperrbildschirm) bekommen Ids
 nach demselben Muster (`btn…`, `txt…`, `cmb…`, `chk…`, `lst…`, `lbl…`, `dlg…`); die vollständige Liste steht im README
 der jeweiligen Version.

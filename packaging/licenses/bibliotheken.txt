@@ -14,11 +14,8 @@ ecolor 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui
 eframe 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui/tree/main/crates/eframe
 egui 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui
 egui-winit 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui/tree/main/crates/egui-winit
-egui_extras 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui
 egui_glow 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui/tree/main/crates/egui_glow
 emath 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui/tree/main/crates/emath
-enum-map 3.1.0 (MIT OR Apache-2.0), https://codeberg.org/sugar700/enum-map
-enum-map-derive 1.0.1 (MIT OR Apache-2.0), https://codeberg.org/sugar700/enum-map
 epaint 0.37.0 (MIT OR Apache-2.0), https://github.com/emilk/egui/tree/main/crates/epaint
 profiling 1.0.18 (MIT OR Apache-2.0), https://github.com/aclysma/profiling
 
