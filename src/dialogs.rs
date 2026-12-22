@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 /// Abgleichsziel
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,7 +80,14 @@ pub enum Outcome {
     /// Übernommene Verbindungen mit dem gelesenen Stand abgleichen
     RefreshDevices(rdserver::Listing),
     /// Inhalt eines Tresors des Remote Managers übernehmen
-    TakeOver { source: Box<VaultData>, settings: bool },
+    TakeOver { source: Box<VaultData>, settings: bool, create: Option<NewVault> },
+}
+
+/// Übernahme auf dem Startbildschirm: Tresor, der dafür erst angelegt wird
+pub struct NewVault {
+    pub password: Zeroizing<String>,
+    /// auf diesem Rechner automatisch entsperren
+    pub remember: bool,
 }
 
 #[derive(Clone)]
@@ -121,6 +129,7 @@ impl Dialog {
             Dialog::PmSettings(d) => d.error = text,
             Dialog::PmUnlock(d) => d.error = text,
             Dialog::Defaults(d) => d.error = text,
+            Dialog::Takeover(d) => d.error = text,
             _ => {}
         }
     }
@@ -1830,6 +1839,8 @@ mod tests {
             ("RustDesk-Geräte Fehler", "devices", Dialog::Devices(Box::new(DeviceDlg::with(Err("Der RustDesk-Server lehnt das API-Token ab (ungültig oder abgelaufen).".into())))), &with_server),
             ("RustDesk-Geräte ohne Server", "devices", Dialog::Devices(Box::new(DeviceDlg::new())), &data),
             ("Übernahme", "takeover", Dialog::Takeover(Box::new(TakeoverDlg::new(true, Some("C:/gibt/es/nicht/vault.rmv".into())))), &data),
+            ("Übernahme beim Start", "takeover", Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(Some("C:/gibt/es/nicht/vault.rmv".into()), true))), &empty),
+            ("Übernahme aus der Nextcloud", "takeover", Dialog::Takeover(Box::new(TakeoverDlg::downloaded("Nextcloud: RemoteManager/vault.rmv".into(), String::new(), true))), &empty),
             ("Standard Allgemein", "defaults", Dialog::Defaults(Box::new(general_defaults)), &data),
             ("Import", "import", Dialog::Import(Box::new(import)), &data),
             ("Nextcloud", "nextcloud", Dialog::NcConnect(Box::new(NcConnect::new(false))), &data),

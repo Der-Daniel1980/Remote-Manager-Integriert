@@ -490,8 +490,9 @@ impl App {
         self.message(c.label(), text);
     }
 
-    /// Neuer Rechner: geladene Datei als lokalen Tresor ablegen. Der Fehlertext landet im Dialog.
-    fn install_downloaded(&mut self, c: Cloud, got: Result<Option<(Vec<u8>, String)>, String>) -> Option<String> {
+    /// Neuer Rechner: geladene Datei als lokalen Tresor ablegen. Der Fehlertext landet im Dialog. Ist es ein Tresor des Remote
+    /// Managers ohne RustDesk, geht es mit der Übernahme daraus weiter; `file` nennt ihn dort.
+    fn install_downloaded(&mut self, c: Cloud, file: &str, got: Result<Option<(Vec<u8>, String)>, String>) -> Option<String> {
         let (bytes, etag) = match got {
             Ok(Some(x)) => x,
             Ok(None) => {
@@ -507,7 +508,13 @@ impl App {
             self.dialog_error("Hier liegt inzwischen schon ein Tresor – er wird nicht überschrieben. Bitte das Programm neu starten.");
             return None;
         }
-        match Vault::install_file(&self.vault_path, &String::from_utf8(bytes).unwrap_or_default()) {
+        let text = String::from_utf8(bytes).unwrap_or_default();
+        if Vault::is_remote_manager_text(&text) {
+            self.dialogs.pop();
+            self.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::downloaded(format!("{}: {file}", c.label()), text, self.lock.remember))));
+            return None;
+        }
+        match Vault::install_file(&self.vault_path, &text) {
             Ok(()) => Some(etag),
             Err(e) => {
                 self.dialog_error(format!("Die Datei ist kein gültiger Tresor: {e}"));
@@ -532,19 +539,22 @@ impl App {
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
             let create = self.lock.mode == LockMode::Create;
             let inner = (ui.available_width() - 60.0).clamp(240.0, 400.0);
-            let estimate = if create { 610.0 } else { 500.0 };
-            ui.add_space(((ui.available_height() - estimate) / 2.0).max(0.0));
-            ui.vertical_centered(|ui| {
+            let estimate = if create { 690.0 } else { 500.0 };
+            let top = ((ui.available_height() - estimate) / 2.0).max(0.0);
+            // kleines Fenster: der Startbildschirm lässt sich rollen
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| ui.vertical_centered(|ui| {
+                ui.add_space(top);
                 let mut submit = false;
                 card(ui).show(ui, |ui| {
                     ui.set_width(inner);
                     if let Some(icon) = &self.icon {
-                        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(76.0, 76.0))));
+                        let side = if create { 52.0 } else { 76.0 };
+                        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(side, side))));
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new(if create { "Neuen Tresor anlegen" } else { "Tresor entsperren" }).heading());
                     if create {
-                        hint(ui, "Alle Verbindungen und Zugangsdaten werden mit diesem Master-Passwort verschlüsselt (AES-256, PBKDF2 mit 600.000 Runden). Ohne das Passwort lassen sich die Daten nicht wiederherstellen.");
+                        hint(ui, "Verschlüsselt alle Verbindungen und Zugangsdaten (AES-256). Ohne dieses Passwort lassen sie sich nicht wiederherstellen.");
                     }
                     ui.add_space(8.0);
                     let r = ui.add(egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
@@ -568,6 +578,11 @@ impl App {
                     }
                     if create {
                         ui.add_space(6.0);
+                        hint(ui, "Bisher den Remote Manager ohne RustDesk benutzt?");
+                        if ui.add(egui::Button::new("Aus Remote Manager übernehmen …").min_size(egui::vec2(inner, 34.0))).aid("btnTakeoverOpen").clicked() {
+                            self.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(takeover::default_file(), self.lock.remember))));
+                        }
+                        ui.add_space(4.0);
                         hint(ui, "Schon einen Tresor auf einem anderen Rechner?");
                         ui.horizontal(|ui| {
                             let w = (inner - ui.spacing().item_spacing.x) / 2.0;
@@ -590,7 +605,7 @@ impl App {
                 if submit {
                     self.submit_lock();
                 }
-            });
+            }));
         });
     }
 
@@ -640,22 +655,26 @@ impl App {
             Vault::unlock(&self.vault_path, &self.lock.pw)
         };
         match res {
-            Ok(v) => {
-                if let Err(e) = v.set_auto_unlock(self.lock.remember) {
-                    self.message("Automatisch entsperren", e.to_string());
-                }
-                self.vault = Some(v);
-                self.lock.pw.clear();
-                self.lock.pw2.clear();
-                self.lock.mode = LockMode::Unlock;
-                self.after_unlock();
-            }
+            Ok(v) => self.opened(v, self.lock.remember),
             Err(VaultError::WrongPassword) => {
                 self.lock.error = VaultError::WrongPassword.to_string();
                 self.lock.pw.clear();
             }
             Err(e) => self.lock.error = e.to_string(),
         }
+    }
+
+    /// Entsperrter oder neu angelegter Tresor: ab hier das Hauptfenster
+    fn opened(&mut self, v: Vault, remember: bool) {
+        if let Err(e) = v.set_auto_unlock(remember) {
+            self.message("Automatisch entsperren", e.to_string());
+        }
+        self.vault = Some(v);
+        self.lock.pw.clear();
+        self.lock.pw2.clear();
+        self.lock.error.clear();
+        self.lock.mode = LockMode::Unlock;
+        self.after_unlock();
     }
 
     // ---------------- Hauptfenster ----------------
@@ -1763,11 +1782,26 @@ impl App {
                     self.message("Nicht mehr auf dem Server", format!("Diese übernommenen Verbindungen nennt der RustDesk-Server nicht mehr. Sie bleiben erhalten:\n\n{}{more}", names.join("\n")));
                 }
             }
-            Outcome::TakeOver { source, settings } => {
-                self.dialogs.pop();
+            Outcome::TakeOver { source, settings, create } => {
+                let mut text = String::new();
+                if let Some(new) = create {
+                    // Startbildschirm: legt nur an, wenn dort noch immer kein Tresor liegt
+                    let v = match Vault::create(&self.vault_path, &new.password) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.dialog_error(e.to_string());
+                            return;
+                        }
+                    };
+                    self.dialogs.pop();
+                    self.opened(v, new.remember);
+                    text = "\n\nDer neue Tresor hat dasselbe Master-Passwort wie der bisherige und liegt bisher nur auf diesem Rechner. Für den Abgleich mit anderen Rechnern im Menü „Mehr“ Nextcloud oder OneDrive verbinden.".into();
+                } else {
+                    self.dialogs.pop();
+                }
                 let sum = takeover::take_over(&mut self.vault.as_mut().unwrap().data, *source, settings);
                 self.save();
-                self.message("Aus Remote Manager übernehmen", format!("{}.", sum.text()));
+                self.message("Aus Remote Manager übernehmen", format!("{}.{text}", sum.text()));
             }
             Outcome::Import { path, take_rdp } => {
                 self.dialogs.pop();
@@ -1854,7 +1888,7 @@ impl App {
             }
             Outcome::NcDownload { mut cfg, app_password } => {
                 let got = nextcloud::get(&cfg, &app_password);
-                if let Some(etag) = self.install_downloaded(Cloud::Nextcloud, got) {
+                if let Some(etag) = self.install_downloaded(Cloud::Nextcloud, &cfg.remote_path, got) {
                     cfg.etag = etag;
                     cfg.pending = false;
                     let saved = nextcloud::store_password(&self.vault_path, &app_password).and_then(|_| cfg.save(&self.vault_path).map_err(|e| e.to_string()));
@@ -1883,7 +1917,7 @@ impl App {
                     onedrive::Mode::Graph => Box::new(onedrive::GraphTarget::new(&cfg, access.unwrap_or_default())),
                 };
                 let got = target.get();
-                if let Some(etag) = self.install_downloaded(Cloud::OneDrive, got) {
+                if let Some(etag) = self.install_downloaded(Cloud::OneDrive, if cfg.mode == onedrive::Mode::Folder { &cfg.file } else { &cfg.remote_path }, got) {
                     cfg.etag = etag;
                     cfg.pending = false;
                     let stored = match &refresh_token {
@@ -2250,6 +2284,10 @@ mod gallery {
                         }
                         app.sync[idx(cloud)] = SyncState { status: text, last: Some(Instant::now()), ..Default::default() };
                     }
+                } else if dialog == "takeover" {
+                    app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(Some("C:/Demo/RemoteManager/vault.rmv".into()), true))));
+                } else if dialog == "takeovernc" {
+                    app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::downloaded("Nextcloud: RemoteManager/vault.rmv".into(), String::new(), true))));
                 } else if dialog == "onedrive" {
                     app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(true, None))));
                 }

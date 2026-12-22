@@ -1334,4 +1334,142 @@ mod tests {
         assert_eq!(twice(&mut ui, egui::pos2(rect.right() - 60.0, rect.center().y)), 1, "Doppelklick auf den Knopf");
         assert_eq!(ui.selected(), ["Alpha"]);
     }
+
+    /// Startbildschirm ohne eigenen Tresor; gezeichnet wird das ganze Programm
+    struct Start {
+        ctx: egui::Context,
+        app: App,
+        time: f64,
+        dir: PathBuf,
+    }
+
+    impl Drop for Start {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Tresor des Remote Managers 1.2.0 mit erfundenen Beispieldaten
+    const OLD_VAULT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/remote-manager-1.2.0.rmv");
+    const OLD_PASSWORD: &str = "Messung-Wegwerf-1";
+
+    impl Start {
+        fn new() -> Start {
+            let dir = std::env::temp_dir().join(format!("rm-start-{}", new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let ctx = egui::Context::default();
+            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), dir.join("neu.rmv"));
+            app.look = Look { theme: egui::ThemePreference::Light, zoom: 1.0 };
+            app.look.apply(&ctx);
+            // Tests fassen den Schlüsselspeicher des Systems nicht an
+            app.lock.remember = false;
+            let mut s = Start { ctx, app, time: 0.0, dir };
+            s.frames(START_SIZE, 4);
+            s
+        }
+
+        fn frame(&mut self, size: [f32; 2], events: Vec<Event>) {
+            self.time += 0.05;
+            let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size.into())), time: Some(self.time), events, focused: true, ..Default::default() };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+            out.textures_delta.clear();
+        }
+
+        fn frames(&mut self, size: [f32; 2], n: usize) {
+            for _ in 0..n {
+                self.frame(size, vec![]);
+            }
+        }
+
+        /// Master-Passwort eintippen (das Feld hat den Fokus), Enter, und das Lesen im Hintergrund abwarten
+        fn password(&mut self, text: &str) {
+            self.frames(START_SIZE, 3);
+            self.frame(START_SIZE, vec![Event::Text(text.into())]);
+            for pressed in [true, false] {
+                self.frame(START_SIZE, vec![Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+            }
+            let end = Instant::now() + Duration::from_secs(60);
+            while self.app.vault.is_none() && self.error().is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+                self.frames(START_SIZE, 1);
+            }
+        }
+
+        fn error(&self) -> String {
+            match self.app.dialogs.last() {
+                Some(Dialog::Takeover(d)) => d.error.clone(),
+                _ => String::new(),
+            }
+        }
+
+        /// Der neue Tresor ist angelegt, gefüllt, geöffnet und gespeichert; der alte unverändert
+        fn check(&self, old: &[u8]) {
+            let source = Vault::read_remote_manager(OLD_VAULT.as_ref(), OLD_PASSWORD).unwrap();
+            assert!(!source.connections.is_empty());
+            assert_eq!(self.app.data().connections.len(), source.connections.len());
+            assert!(matches!(self.app.dialogs.as_slice(), [Dialog::Message { text, .. }] if text.contains("übernommen")));
+            let saved = Vault::unlock_as_is(&self.dir.join("neu.rmv"), OLD_PASSWORD).unwrap();
+            assert_eq!(saved.data.connections.len(), source.connections.len());
+            assert_eq!(saved.data.credentials.len(), source.credentials.len());
+            assert_eq!(saved.data.default_rdp_credential_id, source.default_rdp_credential_id);
+            assert!(self.app.nc.is_none() && self.app.od.is_none(), "nichts wird mit der Datei des Remote Managers abgeglichen");
+            assert_eq!(std::fs::read(OLD_VAULT).unwrap(), old);
+        }
+    }
+
+    /// Der Knopf auf dem Startbildschirm ist auch im kleinsten Fenster erreichbar, und die Übernahme legt den Tresor an
+    #[test]
+    fn start_screen_takes_over() {
+        let old = std::fs::read(OLD_VAULT).unwrap();
+        for size in [START_SIZE, MIN_SIZE] {
+            let mut s = Start::new();
+            assert!(s.app.lock.mode == LockMode::Create);
+            let x = size[0] / 2.0;
+            s.frame(size, vec![Event::PointerMoved(egui::pos2(x, 200.0))]);
+            if size == MIN_SIZE {
+                s.frame(size, vec![Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -90.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE }]);
+                s.frames(size, 20);
+            }
+            for y in (300..size[1] as i32).step_by(10) {
+                let pos = egui::pos2(x, y as f32);
+                s.frame(size, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    s.frame(size, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+                s.time += 1.0;
+                if !s.app.dialogs.is_empty() {
+                    break;
+                }
+            }
+            assert!(matches!(s.app.dialogs.last(), Some(Dialog::Takeover(_))), "Knopf nicht gefunden ({size:?})");
+            assert!(!s.app.vault_path.exists(), "vor der Übernahme wird nichts angelegt");
+        }
+
+        let mut s = Start::new();
+        s.app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(Some(OLD_VAULT.into()), false))));
+        s.password("falsch-falsch");
+        assert!(!s.error().is_empty() && s.app.vault.is_none() && !s.app.vault_path.exists());
+        s.app.dialogs.clear();
+        s.app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(Some(OLD_VAULT.into()), false))));
+        s.password(OLD_PASSWORD);
+        s.check(&old);
+    }
+
+    /// „Aus Nextcloud laden“ mit dem Tresor des Remote Managers: weiter mit der Übernahme statt einer Fehlermeldung
+    #[test]
+    fn downloaded_remote_manager_vault_is_taken_over() {
+        let old = std::fs::read(OLD_VAULT).unwrap();
+        let mut s = Start::new();
+        s.app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(true))));
+        assert!(s.app.install_downloaded(Cloud::Nextcloud, "RemoteManager/vault.rmv", Ok(Some((old.clone(), "etag".into())))).is_none());
+        assert!(matches!(s.app.dialogs.as_slice(), [Dialog::Takeover(_)]) && !s.app.vault_path.exists());
+        s.password(OLD_PASSWORD);
+        s.check(&old);
+        // Unlesbares bleibt eine Fehlermeldung
+        let mut s = Start::new();
+        s.app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(true))));
+        assert!(s.app.install_downloaded(Cloud::Nextcloud, "x.rmv", Ok(Some((b"Unsinn".to_vec(), String::new())))).is_none());
+        assert!(matches!(s.app.dialogs.as_slice(), [Dialog::NcConnect(_)]) && !s.app.vault_path.exists());
+    }
 }

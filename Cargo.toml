@@ -1,6 +1,6 @@
 [package]
 name = "remote-manager-rustdesk"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
 

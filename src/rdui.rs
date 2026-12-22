@@ -1,6 +1,6 @@
 //! Dialoge rund um RustDesk: Geräte vom Server übernehmen und abgleichen, Tresor des Remote Managers übernehmen.
 
-use crate::dialogs::{error_line, escape_pressed, modal, Outcome};
+use crate::dialogs::{error_line, escape_pressed, modal, NewVault, Outcome};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
@@ -287,33 +287,59 @@ fn device_row(ui: &mut egui::Ui, d: &Device, known: bool, chosen: &mut BTreeSet<
 
 pub struct TakeoverDlg {
     path: String,
+    /// schon aus Nextcloud oder OneDrive geladen: (Herkunft zur Anzeige, Dateitext) – dann statt `path`
+    loaded: Option<(String, String)>,
     password: Zeroizing<String>,
     settings: bool,
+    /// Startbildschirm: Es gibt noch keinen eigenen Tresor; er wird mit dem Master-Passwort des alten angelegt.
+    /// Der Wert ist „automatisch entsperren“.
+    create: Option<bool>,
     running: Option<Slot<VaultData>>,
-    error: String,
+    pub error: String,
 }
 
 impl TakeoverDlg {
     /// `settings`: Standard-Einstellungen vorab ankreuzen (sinnvoll, solange der eigene Tresor leer ist)
     pub fn new(settings: bool, path: Option<PathBuf>) -> Self {
-        TakeoverDlg { path: path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(), password: Zeroizing::new(String::with_capacity(256)), settings, running: None, error: String::new() }
+        TakeoverDlg { path: path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(), loaded: None, password: Zeroizing::new(String::with_capacity(256)), settings, create: None, running: None, error: String::new() }
+    }
+
+    /// Startbildschirm: neuen Tresor anlegen und gleich füllen
+    pub fn for_new_vault(path: Option<PathBuf>, remember: bool) -> Self {
+        TakeoverDlg { create: Some(remember), ..Self::new(true, path) }
+    }
+
+    /// Startbildschirm: Die aus Nextcloud oder OneDrive geladene Datei ist ein Tresor des Remote Managers
+    pub fn downloaded(place: String, text: String, remember: bool) -> Self {
+        TakeoverDlg { loaded: Some((place, text)), ..Self::for_new_vault(None, remember) }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
         let mut out = Outcome::Keep;
         match finished(&mut self.running) {
-            Some(Ok(source)) => out = Outcome::TakeOver { source: Box::new(source), settings: self.settings },
+            Some(Ok(source)) => {
+                let create = self.create.map(|remember| NewVault { password: self.password.clone(), remember });
+                out = Outcome::TakeOver { source: Box::new(source), settings: self.settings, create };
+            }
             Some(Err(e)) => self.error = e,
             None => {}
         }
         let busy = self.running.is_some();
         modal(ctx, "takeover", 600.0, "Aus Remote Manager übernehmen", |ui| {
-            hint(ui, "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor des Remote Managers ohne RustDesk. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore.");
+            hint(ui, if self.create.is_some() {
+                "Legt hier einen neuen Tresor an und füllt ihn mit Verbindungen, Zugangsdaten, Ordnern und Einstellungen des bisherigen Remote Managers. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore."
+            } else {
+                "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor des Remote Managers ohne RustDesk. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore."
+            });
             ui.add_space(4.0);
             let w = ui.available_width();
             let mut enter = false;
             ui.add_enabled_ui(!busy, |ui| {
                 labeled(ui, "Tresor des Remote Managers", w, |ui| {
+                    if let Some((place, _)) = &self.loaded {
+                        ui.add(egui::Label::new(place.as_str()).truncate()).aid("lblTakeoverSource");
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let button = button_width(ui, "Wählen …");
@@ -328,8 +354,16 @@ impl TakeoverDlg {
                 labeled(ui, "Master-Passwort dieses Tresors", w, |ui| {
                     let r = ui.add(line_edit(&mut self.password).password(true)).aid("txtTakeoverPassword");
                     enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if self.create.is_some() && !busy && ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
                 });
-                ui.checkbox(&mut self.settings, "Auch die Standard-Einstellungen für RDP und SSH übernehmen (ersetzt die hiesigen)").aid("chkTakeoverSettings");
+                if let Some(remember) = &mut self.create {
+                    hint(ui, "Der neue Tresor bekommt dasselbe Master-Passwort. Ändern lässt es sich später im Menü „Mehr“.");
+                    ui.checkbox(remember, if cfg!(windows) { "Auf diesem PC automatisch entsperren" } else { "Automatisch entsperren (KWallet / Secret Service)" }).aid("chkTakeoverRemember");
+                } else {
+                    ui.checkbox(&mut self.settings, "Auch die Standard-Einstellungen für RDP und SSH übernehmen (ersetzt die hiesigen)").aid("chkTakeoverSettings");
+                }
             });
             error_line(ui, &self.error);
             if busy {
@@ -352,7 +386,7 @@ impl TakeoverDlg {
 
     fn start(&mut self, ctx: &egui::Context) {
         let path = PathBuf::from(self.path.trim().trim_matches('"'));
-        if !path.is_file() {
+        if self.loaded.is_none() && !path.is_file() {
             self.error = "Bitte die Tresordatei wählen (üblich ist vault.rmv im Datenordner des Remote Managers).".into();
             return;
         }
@@ -362,6 +396,13 @@ impl TakeoverDlg {
         }
         self.error.clear();
         let password = self.password.clone();
-        self.running = Some(in_background(ctx, move || Vault::read_remote_manager(&path, &password).map_err(|e| e.to_string())));
+        let loaded = self.loaded.as_ref().map(|(_, text)| text.clone());
+        self.running = Some(in_background(ctx, move || {
+            match loaded {
+                Some(text) => Vault::read_remote_manager_text(&text, &password),
+                None => Vault::read_remote_manager(&path, &password),
+            }
+            .map_err(|e| e.to_string())
+        }));
     }
 }

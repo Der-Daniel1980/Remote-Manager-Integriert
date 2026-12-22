@@ -1,7 +1,7 @@
 # Remote Manager RustDesk (Windows + Linux/KDE)
 
 RDP-, SSH- und **RustDesk**-Verbindungen samt Zugangsdaten in einem verschlüsselten Tresor verwalten und **echte** Sitzungen
-starten. Eigene Version des [Remote Managers](https://github.com/Der-Daniel1980/Remote-Manager-Rust), Stand 0.9.0.
+starten. Eigene Version des [Remote Managers](https://github.com/Der-Daniel1980/Remote-Manager-Rust), Stand 0.9.1.
 
 | | Windows | Linux (KDE) |
 |---|---|---|
@@ -22,7 +22,9 @@ Installationsordner, Verknüpfungen, Deinstallation, Tresor, lokale Daten und de
 Tresordateien tragen deshalb verschiedene Kennungen: Keines der Programme öffnet oder überschreibt den Tresor des anderen,
 auch nicht beim Abgleich über Nextcloud oder OneDrive.
 
-**Vorhandene Verbindungen übernehmen:** „Mehr → Aus Remote Manager übernehmen …“ (oder im leeren Fenster) liest dessen Tresor
+**Vorhandene Verbindungen übernehmen:** Beim ersten Start legt „Aus Remote Manager übernehmen …“ den neuen Tresor an und füllt
+ihn gleich; er bekommt dasselbe Master-Passwort. „Aus Nextcloud laden“ und „Aus OneDrive laden“ erkennen einen Tresor des
+Remote Managers und bieten dasselbe an. Später geht es über „Mehr → Aus Remote Manager übernehmen …“: Das liest dessen Tresor
 nach Eingabe seines Master-Passworts und kopiert Verbindungen, Zugangsdaten und Ordner, auf Wunsch auch die
 Standard-Einstellungen. Die Datei wird dabei nur gelesen. Ein zweiter Lauf holt nur, was noch fehlt.
 
@@ -244,7 +246,7 @@ Knöpfe „Ja“ und „Nein“.
 | Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Einstellungen, Reiter RustDesk | `txtRustDeskServer`, `chkRustDeskHttp`, `txtRustDeskToken`, `txtRustDeskClient`, `btnApply` |
 | Geräte vom RustDesk-Server | `txtDeviceSearch`, `btnDeviceReload`, `chkDeviceAll`, `chkDeviceNew`, `lblDeviceCount`, `deviceItem:<RustDesk-ID>`, `txtDeviceFolder`, `chkDeviceSubfolders`, `lblDeviceNote`, `btnDeviceTake`, `btnDeviceSync`, `btnDeviceSettings`, `btnClose` |
-| Aus Remote Manager übernehmen | `txtTakeoverPath`, `btnTakeoverOpen`, `txtTakeoverPassword`, `chkTakeoverSettings`, `btnTakeover` |
+| Aus Remote Manager übernehmen | `btnTakeoverOpen`, `txtTakeoverPath` (geladene Datei: `lblTakeoverSource`), `txtTakeoverPassword`, `chkTakeoverSettings` (beim ersten Start `chkTakeoverRemember`), `btnTakeover` |
 | Rückfrage | `lblConfirmText`, `btnYes`, `btnNo` |
 | Meldung / Eingabe | `lblMessageText`, `btnOk` / `lblInputText`, `txtInput`, `btnOk`, `btnCancel` |
 | Zugangsdaten: Quelle | `optCredLocal`, `optCredBitwarden`, `optCredPassbolt`, `lblCredSource`, `btnCredPick` |

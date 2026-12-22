@@ -228,7 +228,7 @@ impl VaultFile {
         let f = Self::parse_any(text)?;
         if f.format == Format::RemoteManager {
             return Err(VaultError::Other(
-                "Das ist ein Tresor des Remote Managers ohne RustDesk. Er wird hier nicht direkt geöffnet, sondern über „Mehr → Aus Remote Manager übernehmen …“ gelesen und übernommen; die Datei selbst bleibt unverändert.".into(),
+                "Das ist ein Tresor des Remote Managers ohne RustDesk. Er wird hier nicht direkt geöffnet; sein Inhalt lässt sich mit „Aus Remote Manager übernehmen …“ holen (beim Anlegen eines neuen Tresors oder im Menü „Mehr“). Die Datei selbst bleibt unverändert.".into(),
             ));
         }
         Ok(f)
@@ -332,12 +332,22 @@ impl Vault {
     /// Sperre, keine Sicherung, kein Anheben der Rundenzahl.
     pub fn read_remote_manager(path: &Path, password: &str) -> Result<VaultData, VaultError> {
         let text = std::fs::read_to_string(path).map_err(|e| VaultError::Other(format!("Die Datei lässt sich nicht lesen ({e}).")))?;
-        let f = VaultFile::parse_any(&text)?;
+        Self::read_remote_manager_text(&text, password)
+    }
+
+    /// Ist das der Text eines Tresors des Remote Managers (ohne RustDesk)?
+    pub fn is_remote_manager_text(text: &str) -> bool {
+        VaultFile::parse_any(text).is_ok_and(|f| f.format == Format::RemoteManager)
+    }
+
+    /// Wie `read_remote_manager`, für einen schon geladenen Dateitext (aus Nextcloud oder OneDrive)
+    pub fn read_remote_manager_text(text: &str, password: &str) -> Result<VaultData, VaultError> {
+        let f = VaultFile::parse_any(text)?;
         if f.format != Format::RemoteManager {
             return Err(VaultError::Other("Das ist kein Tresor des Remote Managers, sondern schon einer dieses Programms.".into()));
         }
         let key = derive(password, &f.salt, f.iterations);
-        Ok(Self::open_with_key(path, f, key)?.data.clone())
+        Ok(Self::open_with_key(Path::new(""), f, key)?.data.clone())
     }
 
     /// Dateitext zum Entsperren lesen. Änderungszeit und Größe werden VOR dem Lesen genommen: schreibt dazwischen ein
