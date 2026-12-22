@@ -1,4 +1,4 @@
-//! remote-manager-cli: Kommandozeile des Remote Managers für Skripte und KI-Agenten (docs/AUTOMATION.md §2).
+//! remote-manager-rustdesk-cli: Kommandozeile des Remote Managers für Skripte und KI-Agenten (docs/AUTOMATION.md §2).
 //! Gibt genau ein JSON-Objekt in einer Zeile aus (UTF-8 ohne BOM, Zeilenende LF); der Exit-Code nennt die Art des Fehlers.
 //! Die Arbeit steckt in `rmcore::cli` – dort laufen auch die Tests.
 

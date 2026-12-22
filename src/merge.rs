@@ -97,6 +97,9 @@ pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
         out.default_ssh_credential_id = remote.default_ssh_credential_id.clone();
         out.credential_cleanup = remote.credential_cleanup.clone();
         out.rdp_launch_mode = remote.rdp_launch_mode.clone();
+        out.rustdesk_server = remote.rustdesk_server.clone();
+        out.rustdesk_token = remote.rustdesk_token.clone();
+        out.rustdesk_allow_http = remote.rustdesk_allow_http;
         out.settings_modified = remote.settings_modified.clone();
     } else if ts(&remote.settings_modified) == ts(&local.settings_modified) {
         keep_ref(&mut out.default_rdp_credential_id, &remote.default_rdp_credential_id);

@@ -50,6 +50,9 @@ pub fn same_content(a: &VaultData, b: &VaultData) -> bool {
             stamp(&mut k.last_used);
             stamp(&mut k.modified);
             lines(&mut k.notes);
+            if let Some(s) = &mut k.server {
+                lines(&mut s.notes);
+            }
         }
         for k in &mut c.credentials {
             stamp(&mut k.modified);

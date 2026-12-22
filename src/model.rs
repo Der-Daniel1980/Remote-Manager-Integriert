@@ -1,9 +1,10 @@
-//! Datenmodell – Feldnamen und Reihenfolge entsprechen der C#-Version (XmlSerializer).
+//! Datenmodell des Tresors.
 
 use std::collections::BTreeSet;
 
 pub const RDP: &str = "RDP";
 pub const SSH: &str = "SSH";
+pub const RUSTDESK: &str = "RustDesk";
 /// Verbindung nutzt die Standard-Zugangsdaten
 pub const CRED_DEFAULT: &str = "";
 /// Verbindung ohne Zugangsdaten (Client fragt nach)
@@ -47,6 +48,50 @@ pub fn host_problem(host: &str) -> Option<String> {
     host.chars()
         .find(|ch| !(ch.is_alphanumeric() || ".-_:[]%".contains(*ch)))
         .map(|ch| format!("Der Host enthält ein unzulässiges Zeichen („{ch}“)."))
+}
+
+/// RustDesk-ID zum Lesen: Ziffern in Dreiergruppen, wie im RustDesk-Fenster
+pub fn group_digits(id: &str) -> String {
+    if id.len() < 6 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return id.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in id.chars().enumerate() {
+        if i > 0 && (id.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// RustDesk-ID ohne Leerzeichen – RustDesk zeigt sie in Dreiergruppen an („123 456 789“), so wird sie oft auch kopiert
+pub fn clean_rustdesk_id(id: &str) -> String {
+    id.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Prüft eine RustDesk-ID (nach `clean_rustdesk_id`): Zahl oder eigener Name, auch „ID@Server“ oder eine IP-Adresse.
+/// Der Client baut daraus ungeprüft eine Adresse („rustdesk://connect/<ID>“) – „?“, „&“, „=“ und „/“ könnten dort weitere
+/// Angaben einschleusen (z. B. ein Kennwort), ein „-“ am Anfang eine Option.
+pub fn rustdesk_id_problem(id: &str) -> Option<String> {
+    let id = clean_rustdesk_id(id);
+    if id.is_empty() {
+        return Some("Bitte eine RustDesk-ID angeben.".into());
+    }
+    if id.starts_with('-') || id.starts_with('@') {
+        return Some("Die RustDesk-ID darf nicht mit „-“ oder „@“ beginnen.".into());
+    }
+    if id.len() > 200 {
+        return Some("Die RustDesk-ID ist zu lang.".into());
+    }
+    id.chars()
+        .find(|ch| !(ch.is_ascii_alphanumeric() || ".-_:[]@".contains(*ch)))
+        .map(|ch| format!("Die RustDesk-ID enthält ein unzulässiges Zeichen („{ch}“)."))
+}
+
+/// Host bzw. RustDesk-ID je nach Art der Verbindung prüfen
+pub fn target_problem(kind: &str, host: &str) -> Option<String> {
+    if kind == RUSTDESK { rustdesk_id_problem(host) } else { host_problem(host) }
 }
 
 /// Jump-Host(s) für ssh -J: [benutzer@]host[:port], mehrere durch Komma getrennt
@@ -209,6 +254,17 @@ impl Credential {
     }
 }
 
+/// Angaben des RustDesk-Servers zu einer übernommenen Verbindung, Stand des letzten Abgleichs. Weicht ein Feld der
+/// Verbindung davon ab, hat es der Benutzer geändert – der nächste Abgleich lässt es dann in Ruhe.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerCopy {
+    pub id: String,
+    /// Kennung des Geräts auf dem Server; bleibt gleich, wenn die RustDesk-ID geändert wird (nur Geräteliste)
+    pub guid: String,
+    pub name: String,
+    pub notes: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Connection {
     pub id: String,
@@ -222,6 +278,8 @@ pub struct Connection {
     pub options: Vec<Setting>,
     pub last_used: String,
     pub modified: String,
+    /// vom RustDesk-Server übernommen (nur RustDesk)
+    pub server: Option<ServerCopy>,
 }
 
 impl Connection {
@@ -238,6 +296,7 @@ impl Connection {
             options: Vec::new(),
             last_used: NEVER.into(),
             modified: now_utc(),
+            server: None,
         }
     }
 
@@ -245,11 +304,36 @@ impl Connection {
         self.kind == RDP
     }
 
-    pub fn default_port(&self) -> u16 {
-        if self.is_rdp() { 3389 } else { 22 }
+    pub fn is_ssh(&self) -> bool {
+        self.kind == SSH
     }
 
+    /// Nach einer Änderung von Art oder ID aufrufen: zeigt die Verbindung jetzt auf ein anderes Gerät, gehört der gemerkte
+    /// Serverstand nicht mehr dazu (er würde sonst Angaben des alten Geräts nachführen)
+    pub fn check_server_link(&mut self) {
+        if !self.is_rustdesk() || self.server.as_ref().is_some_and(|s| s.id != self.host) {
+            self.server = None;
+        }
+    }
+
+    pub fn is_rustdesk(&self) -> bool {
+        self.kind == RUSTDESK
+    }
+
+    /// Üblicher Port; 0 = kein Port (RustDesk)
+    pub fn default_port(&self) -> u16 {
+        match self.kind.as_str() {
+            RDP => 3389,
+            RUSTDESK => 0,
+            _ => 22,
+        }
+    }
+
+    /// Host mit Port bzw. RustDesk-ID; reine Zahlen in Dreiergruppen wie im RustDesk-Fenster („123 456 789“)
     pub fn host_display(&self) -> String {
+        if self.is_rustdesk() {
+            return group_digits(&clean_rustdesk_id(&self.host));
+        }
         if self.port > 0 { format!("{}:{}", self.host, self.port) } else { self.host.clone() }
     }
 
@@ -283,6 +367,12 @@ pub struct VaultData {
     pub folders: Vec<String>,
     pub deleted: Vec<Tombstone>,
     pub settings_modified: String,
+    /// Adresse der API des RustDesk-Servers (Pro), leer = nicht eingerichtet
+    pub rustdesk_server: String,
+    /// API-Token – nur hier im verschlüsselten Tresor
+    pub rustdesk_token: String,
+    /// Der Benutzer hat unverschlüsseltes http zu `rustdesk_server` ausdrücklich erlaubt
+    pub rustdesk_allow_http: bool,
 }
 
 impl Default for VaultData {
@@ -300,6 +390,9 @@ impl Default for VaultData {
             folders: Vec::new(),
             deleted: Vec::new(),
             settings_modified: String::new(),
+            rustdesk_server: String::new(),
+            rustdesk_token: String::new(),
+            rustdesk_allow_http: false,
         }
     }
 }
@@ -312,9 +405,9 @@ impl VaultData {
         self.credentials.iter().find(|c| c.id == id)
     }
 
-    /// Löst „Standard“ zur tatsächlichen Anmeldung auf
+    /// Löst „Standard“ zur tatsächlichen Anmeldung auf. RustDesk fragt selbst nach dem Kennwort – dort gibt es keine.
     pub fn resolve_credential(&self, c: &Connection) -> Option<&Credential> {
-        if c.credential_id == CRED_NONE {
+        if c.credential_id == CRED_NONE || c.is_rustdesk() {
             return None;
         }
         if c.credential_id == CRED_DEFAULT {
@@ -338,12 +431,12 @@ impl VaultData {
     }
 
     pub fn usage_count(&self, cred_id: &str) -> usize {
-        let mut n = self.connections.iter().filter(|c| c.credential_id == cred_id).count();
+        let mut n = self.connections.iter().filter(|c| !c.is_rustdesk() && c.credential_id == cred_id).count();
         if self.default_rdp_credential_id == cred_id {
             n += self.connections.iter().filter(|c| c.is_rdp() && c.credential_id == CRED_DEFAULT).count();
         }
         if self.default_ssh_credential_id == cred_id {
-            n += self.connections.iter().filter(|c| !c.is_rdp() && c.credential_id == CRED_DEFAULT).count();
+            n += self.connections.iter().filter(|c| c.is_ssh() && c.credential_id == CRED_DEFAULT).count();
         }
         n
     }
@@ -487,6 +580,33 @@ impl VaultData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rustdesk_ids() {
+        for ok in ["123456789", "123 456 789", "mein-pc_01", "123456789@rd.example:21116", "192.0.2.7:21118", "[2001:db8::1]"] {
+            assert!(rustdesk_id_problem(ok).is_none(), "{ok}");
+        }
+        for bad in ["", "  ", "-connect", "- 1", "@server", "1?password=x", "1&relay=true", "1/r", "1=2", "a\"b", "ä1", "1;2", "1%20"] {
+            assert!(rustdesk_id_problem(bad).is_some(), "{bad}");
+        }
+        assert!(target_problem(RUSTDESK, "123 456 789").is_none() && target_problem(SSH, "123 456 789").is_some());
+        let mut c = Connection::new(RUSTDESK);
+        for (id, shown) in [("123456789", "123 456 789"), ("1234567890", "1 234 567 890"), ("mein-pc", "mein-pc"), ("192.0.2.7", "192.0.2.7"), ("12 34 56", "123 456")] {
+            c.host = id.into();
+            assert_eq!(c.host_display(), shown);
+        }
+        assert_eq!(c.default_port(), 0);
+        // RustDesk fragt selbst nach dem Kennwort: nie eine gespeicherte Anmeldung, auch nicht die Standard-Anmeldung
+        let mut d = VaultData::default();
+        let k = Credential::new();
+        d.default_ssh_credential_id = k.id.clone();
+        d.credentials.push(k.clone());
+        assert!(d.resolve_credential(&c).is_none());
+        c.credential_id = k.id.clone();
+        assert!(d.resolve_credential(&c).is_none());
+        d.connections.push(c);
+        assert_eq!(d.usage_count(&k.id), 0);
+    }
 
     #[test]
     fn hosts() {

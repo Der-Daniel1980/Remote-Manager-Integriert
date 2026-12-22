@@ -7,7 +7,7 @@ fn ui_glyphs() {
     let ctx = egui::Context::default();
     ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // ohne Grafikkarte: Schrifttextur bewusst verwerfen
     let mut missing = Vec::new();
-    for f in ["src/app.rs", "src/view.rs", "src/pmui.rs", "src/dialogs.rs", "src/widgets.rs", "src/askpass.rs"] {
+    for f in ["src/app.rs", "src/view.rs", "src/pmui.rs", "src/rdui.rs", "src/dialogs.rs", "src/widgets.rs", "src/askpass.rs"] {
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap();
         for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
             for ch in line.chars().filter(|c| !c.is_ascii()) {

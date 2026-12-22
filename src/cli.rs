@@ -6,6 +6,7 @@
 use crate::model::*;
 use crate::paths;
 use crate::pm::{self, Provider};
+use crate::rdserver;
 use crate::vault::{auto_unlock_enabled, Vault, VaultError};
 use base64::Engine;
 use sha2::Digest;
@@ -16,12 +17,13 @@ use zeroize::Zeroize;
 /// Umgebungsvariable mit dem Master-Passwort (für Tresore ohne Auto-Entsperrung)
 pub const PASSWORD_ENV: &str = "RM_MASTER_PASSWORD";
 
-const USAGE: &str = "Aufruf: remote-manager-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
-add connection --type ssh|rdp --name <n> --host <h> [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
+const USAGE: &str = "Aufruf: remote-manager-rustdesk-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
+add connection --type ssh|rdp|rustdesk --name <n> --host <h|RustDesk-ID> [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
 set connection <name|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-default | --credential-none] [--notes <t>] | \
 delete connection <name|id> | add credential --label <l> [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id>] | \
 set credential <bezeichnung|id> [--label <l>] [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id> | --local] | \
-delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | backup | export";
+delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | list rustdesk [--search <t>] | \
+import rustdesk --all | --id <RustDesk-ID> [--folder <pfad>] [--subfolders] | sync rustdesk | backup | export";
 
 // ---------- Ausgabe ----------
 
@@ -158,6 +160,10 @@ enum Command {
     ListPm(Provider),
     DeleteCredential { target: String, force: bool },
     Backup,
+    ListRustDesk { search: String },
+    /// `id`: nur dieses Gerät, sonst alle
+    ImportRustDesk { id: Option<String>, folder: String, subfolders: bool },
+    SyncRustDesk,
 }
 
 /// Argumente eines Befehls: was ohne „--“ davor steht, und die Optionen
@@ -225,12 +231,21 @@ fn port_of(text: &str) -> Result<u16, Fail> {
     text.trim().parse::<u16>().map_err(|_| Fail::usage("Der Port muss eine Zahl zwischen 0 und 65535 sein (0 = Standardport)."))
 }
 
-fn host_of(text: &str) -> Result<String, Fail> {
-    let host = text.trim();
-    match host_problem(host) {
+/// Host bzw. RustDesk-ID prüfen
+fn host_of(kind: &str, text: &str) -> Result<String, Fail> {
+    match target_problem(kind, text) {
         Some(problem) => Err(Fail::usage(problem)),
-        None => Ok(host.to_string()),
+        None if kind == RUSTDESK => Ok(clean_rustdesk_id(text)),
+        None => Ok(text.trim().to_string()),
     }
+}
+
+/// Angaben, die es bei RustDesk nicht gibt: Port und Anmeldung (RustDesk fragt selbst nach dem Kennwort)
+fn no_login_for_rustdesk(port: bool, credential: bool) -> Result<(), Fail> {
+    if port || credential {
+        return Err(Fail::usage("RustDesk-Verbindungen haben weder Port noch Zugangsdaten – RustDesk fragt beim Verbinden selbst nach dem Kennwort."));
+    }
+    Ok(())
 }
 
 fn not_blank(text: String, what: &str) -> Result<String, Fail> {
@@ -334,15 +349,23 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             let kind = match p.required("--type")?.to_lowercase().as_str() {
                 "rdp" => RDP,
                 "ssh" => SSH,
-                _ => return Err(Fail::usage("„--type“ muss ssh oder rdp sein.")),
+                "rustdesk" => RUSTDESK,
+                _ => return Err(Fail::usage("„--type“ muss ssh, rdp oder rustdesk sein.")),
             };
+            let name = not_blank(p.required("--name")?, "Der Name")?;
+            let host = p.required("--host")?;
+            let port = p.take("--port").map(|t| port_of(&t)).transpose()?;
+            let credential = credential_choice(&mut p, false)?;
+            if kind == RUSTDESK {
+                no_login_for_rustdesk(port.is_some(), credential.is_some())?;
+            }
             Command::AddConnection {
                 kind,
-                name: not_blank(p.required("--name")?, "Der Name")?,
-                host: host_of(&p.required("--host")?)?,
-                port: p.take("--port").map(|t| port_of(&t)).transpose()?.unwrap_or(0),
+                name,
+                host: host_of(kind, &host)?,
+                port: port.unwrap_or(0),
                 folder: normalize_folder(&p.take("--folder").unwrap_or_default()),
-                credential: credential_choice(&mut p, false)?.unwrap_or(CredChoice::Default),
+                credential: credential.unwrap_or(CredChoice::Default),
                 notes: p.take("--notes").unwrap_or_default(),
             }
         }
@@ -366,7 +389,8 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             Command::SetConnection {
                 target: p.target("Verbindung")?,
                 name: p.take("--name").map(|n| not_blank(n, "Der Name")).transpose()?,
-                host: p.take("--host").map(|h| host_of(&h)).transpose()?,
+                // welche Regeln gelten, hängt von der Art der Verbindung ab – hier fällt nur auf, was nirgends erlaubt ist
+                host: p.take("--host").map(|h| host_of(SSH, &h).or_else(|e| host_of(RUSTDESK, &h).map_err(|_| e))).transpose()?,
                 port: p.take("--port").map(|t| port_of(&t)).transpose()?,
                 folder: p.take("--folder").map(|f| normalize_folder(&f)),
                 credential: credential_choice(&mut p, true)?,
@@ -411,7 +435,24 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             let mut p = parse_args(tail, &[("--force", false)], 1)?;
             Command::DeleteCredential { target: p.target("Zugangsdaten")?, force: p.flag("--force") }
         }
-        ("list", _) => return Err(Fail::usage("Nach „list“ gehört connections, credentials, folders, bitwarden oder passbolt.")),
+        ("list", Some("rustdesk")) => {
+            let mut p = parse_args(tail, &[("--search", true)], 0)?;
+            Command::ListRustDesk { search: p.take("--search").unwrap_or_default() }
+        }
+        ("import", Some("rustdesk")) => {
+            let mut p = parse_args(tail, &[("--id", true), ("--all", false), ("--folder", true), ("--subfolders", false)], 0)?;
+            let id = p.take("--id").map(|t| host_of(RUSTDESK, &t)).transpose()?;
+            if p.flag("--all") == id.is_some() {
+                return Err(Fail::usage("Bitte entweder „--all“ oder „--id“ angeben."));
+            }
+            Command::ImportRustDesk { id, folder: normalize_folder(&p.take("--folder").unwrap_or_default()), subfolders: p.flag("--subfolders") }
+        }
+        ("sync", Some("rustdesk")) => {
+            parse_args(tail, &[], 0)?;
+            Command::SyncRustDesk
+        }
+        ("import" | "sync", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört rustdesk."))),
+        ("list", _) => return Err(Fail::usage("Nach „list“ gehört connections, credentials, folders, bitwarden, passbolt oder rustdesk.")),
         ("add" | "delete" | "set", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört connection oder credential."))),
         _ => return Err(Fail::usage(format!("Unbekannter Befehl. {USAGE}"))),
     };
@@ -444,6 +485,7 @@ fn time_json(stamp: &str) -> J {
 fn connection_json(d: &VaultData, c: &Connection) -> J {
     // bei „default“ die aktuell als Standard hinterlegte Anmeldung (oder null)
     let (mode, credential) = match c.credential_id.as_str() {
+        _ if c.is_rustdesk() => ("none", None),
         CRED_DEFAULT => ("default", d.resolve_credential(c)),
         CRED_NONE => ("none", None),
         id => ("fixed", d.find_credential(id)),
@@ -453,17 +495,49 @@ fn connection_json(d: &VaultData, c: &Connection) -> J {
         None if mode == "fixed" => J::str(&c.credential_id),
         None => J::Null,
     };
-    J::Obj(vec![
+    let mut fields = vec![
         ("id", J::str(&c.id)),
         ("name", J::str(&c.name)),
-        ("type", J::str(if c.is_rdp() { "rdp" } else { "ssh" })),
+        ("type", J::str(if c.is_rdp() { "rdp" } else if c.is_rustdesk() { "rustdesk" } else { "ssh" })),
         ("host", J::str(&c.host)),
-        ("port", J::count(usize::from(if c.port > 0 { c.port } else { c.default_port() }))),
+        // RustDesk hat keinen Port
+        ("port", if c.is_rustdesk() { J::Null } else { J::count(usize::from(if c.port > 0 { c.port } else { c.default_port() })) }),
         ("folder", J::Str(normalize_folder(&c.group))),
         ("notes", J::str(&c.notes)),
         ("lastUsed", time_json(&c.last_used)),
         ("credential", J::Obj(vec![("mode", J::str(mode)), ("id", id), ("label", credential.map(|k| J::str(&k.name)).unwrap_or(J::Null))])),
+    ];
+    if c.is_rustdesk() {
+        fields.push(("fromServer", J::Bool(c.server.is_some())));
+    }
+    J::Obj(fields)
+}
+
+/// Gerät vom RustDesk-Server; `connection`: Id der Verbindung, die es dafür schon gibt
+fn device_json(d: &VaultData, x: &rdserver::Device) -> J {
+    let list = |l: &[String]| J::Arr(l.iter().map(|s| J::str(s)).collect());
+    J::Obj(vec![
+        ("id", J::str(&x.id)),
+        ("name", J::str(x.name())),
+        ("hostName", J::str(&x.host_name)),
+        ("user", J::str(&x.user)),
+        ("os", J::str(&x.os)),
+        ("group", J::str(&x.group)),
+        ("addressBooks", list(&x.books)),
+        ("tags", list(&x.tags)),
+        ("notes", J::str(&x.notes)),
+        ("lastOnline", time_json(&x.last_online)),
+        ("connection", rdserver::existing(d, x).map(|c| J::str(&c.id)).unwrap_or(J::Null)),
     ])
+}
+
+/// Geräteliste holen (nur lesend); Adresse und Token stehen im Tresor
+fn fetch_devices(d: &VaultData) -> Result<rdserver::Listing, Fail> {
+    rdserver::Server::of(d).and_then(|s| rdserver::fetch(&s)).map_err(|e| Fail::new("error", e))
+}
+
+fn warnings_json(l: &rdserver::Listing) -> J {
+    J::Arr(l.warnings.iter().map(|w| J::str(w)).collect())
 }
 
 fn credential_json(d: &VaultData, c: &Credential) -> J {
@@ -628,6 +702,11 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
         }),
         Command::SetConnection { target, name, host, port, folder, credential, notes } => change(&mut vault, |d| {
             let i = pick_connection(d, &target)?;
+            let kind = d.connections[i].kind.clone();
+            if kind == RUSTDESK {
+                no_login_for_rustdesk(port.is_some(), credential.is_some())?;
+            }
+            let host = host.map(|h| host_of(&kind, &h)).transpose()?;
             let credential = credential.map(|choice| credential_id(d, &choice)).transpose()?;
             let c = &mut d.connections[i];
             if let Some(name) = name {
@@ -635,6 +714,7 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
             }
             if let Some(host) = host {
                 c.host = host;
+                c.check_server_link();
             }
             if let Some(port) = port {
                 c.port = stored_port(c, port);
@@ -719,6 +799,44 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
             d.delete_credential(&id);
             Ok(vec![("deleted", J::Obj(vec![("id", J::Str(id)), ("label", J::Str(label)), ("assigned", J::count(used))]))])
         }),
+        Command::ListRustDesk { search } => {
+            let d = &vault.data;
+            let l = fetch_devices(d)?;
+            let list = l.devices.iter().filter(|x| x.matches(&search)).map(|x| device_json(d, x)).collect();
+            Ok(vec![("devices", J::Arr(list)), ("complete", J::Bool(l.complete)), ("warnings", warnings_json(&l))])
+        }
+        Command::ImportRustDesk { id, folder, subfolders } => {
+            // vor der Schreibsperre holen – der Server kann auf sich warten lassen
+            let mut l = fetch_devices(&vault.data)?;
+            if let Some(id) = id {
+                l.devices.retain(|x| x.id == id);
+                if l.devices.is_empty() {
+                    return Err(Fail::new("not_found", "Ein Gerät mit dieser RustDesk-ID nennt der Server nicht."));
+                }
+            }
+            let warnings = warnings_json(&l);
+            if l.devices.iter().all(|x| rdserver::existing(&vault.data, x).is_some()) {
+                // nichts Neues: weder Sicherung noch Schreiben
+                return Ok(vec![("connections", J::Arr(Vec::new())), ("skipped", J::count(l.devices.len())), ("warnings", warnings)]);
+            }
+            change(&mut vault, |d| {
+                let before = d.connections.len();
+                let n = rdserver::take(d, &l.devices, &folder, subfolders);
+                let new = d.connections[before..].iter().map(|c| connection_json(d, c)).collect();
+                Ok(vec![("connections", J::Arr(new)), ("skipped", J::count(l.devices.len() - n)), ("warnings", warnings)])
+            })
+        }
+        Command::SyncRustDesk => {
+            let l = fetch_devices(&vault.data)?;
+            let fields = |r: rdserver::Refreshed| -> Fields {
+                vec![("updated", J::count(r.updated)), ("missing", J::Arr(r.missing.into_iter().map(J::Str).collect())), ("complete", J::Bool(l.complete)), ("warnings", warnings_json(&l))]
+            };
+            let preview = rdserver::refresh(&mut vault.data.clone(), &l);
+            if !preview.changed {
+                return Ok(fields(preview));
+            }
+            change(&mut vault, |d| Ok(fields(rdserver::refresh(d, &l))))
+        }
         Command::Backup => {
             let lock = vault.lock_write()?;
             Ok(vec![("backup", J::path(&vault.manual_backup(&lock)?))])
@@ -840,6 +958,19 @@ mod tests {
             &["set", "credential", "a", "--passbolt", &"a".repeat(65)],
             &["list", "bitwarden", "--search", "x"],
             &["list", "passbolt", "extra"],
+            // RustDesk
+            &["add", "connection", "--type", "rustdesk", "--name", "a", "--host", "1?password=x"],
+            &["add", "connection", "--type", "rustdesk", "--name", "a", "--host", "--connect"],
+            &["add", "connection", "--type", "rustdesk", "--name", "a", "--host", "123456789", "--port", "1"],
+            &["add", "connection", "--type", "rustdesk", "--name", "a", "--host", "123456789", "--credential", "x"],
+            &["list", "rustdesk", "extra"],
+            &["list", "rustdesk", "--token", "x"],
+            &["import", "rustdesk"],
+            &["import", "rustdesk", "--all", "--id", "1"],
+            &["import", "rustdesk", "--id", "a/b"],
+            &["import", "mremote"],
+            &["sync"],
+            &["sync", "rustdesk", "--all"],
         ];
         for case in cases {
             let (code, out) = run(&args(case), &mut std::io::empty());

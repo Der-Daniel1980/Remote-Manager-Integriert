@@ -2,12 +2,14 @@
 //! Passwort ändern, Rückfragen. Die Dialoge der Passwortmanager stehen in pmui.rs.
 
 use crate::pmui::{PmNext, PmPicker, PmSettings, PmUnlock};
+use crate::rdui::{DeviceDlg, TakeoverDlg};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
 use rmcore::onedrive;
 use rmcore::options;
 use rmcore::pm::{self, Provider};
+use rmcore::{rdserver, rustdesk};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +72,14 @@ pub enum Outcome {
     PmPick(Provider, String),
     PmPicked(Provider, String, pm::Entry),
     PmRefresh(Provider, String),
+    /// Einstellungen öffnen, Reiter „RustDesk“
+    OpenRustDeskSettings,
+    /// Geräte vom RustDesk-Server als Verbindungen anlegen
+    TakeDevices { devices: Vec<rdserver::Device>, folder: String, subfolders: bool },
+    /// Übernommene Verbindungen mit dem gelesenen Stand abgleichen
+    RefreshDevices(rdserver::Listing),
+    /// Inhalt eines Tresors des Remote Managers übernehmen
+    TakeOver { source: Box<VaultData>, settings: bool },
 }
 
 #[derive(Clone)]
@@ -97,6 +107,8 @@ pub enum Dialog {
     PmSettings(Box<PmSettings>),
     PmUnlock(Box<PmUnlock>),
     PmPicker(Box<PmPicker>),
+    Devices(Box<DeviceDlg>),
+    Takeover(Box<TakeoverDlg>),
 }
 
 impl Dialog {
@@ -108,6 +120,7 @@ impl Dialog {
             Dialog::ChangePassword { error, .. } | Dialog::SyncPassword { error, .. } | Dialog::Input { error, .. } => *error = text,
             Dialog::PmSettings(d) => d.error = text,
             Dialog::PmUnlock(d) => d.error = text,
+            Dialog::Defaults(d) => d.error = text,
             _ => {}
         }
     }
@@ -155,6 +168,8 @@ fn dialog_aid(id: &str) -> &'static str {
         "pm" => "dlgPasswordManagers",
         "pmunlock" => "dlgPmUnlock",
         "pmpick" => "dlgPmPicker",
+        "devices" => "dlgRustDeskDevices",
+        "takeover" => "dlgTakeover",
         _ => "dlgOther",
     }
 }
@@ -192,7 +207,7 @@ impl Dialog {
                 });
                 out
             }),
-            Dialog::Confirm { text, action } => modal(ctx, "confirm", 460.0, "Remote Manager", |ui| {
+            Dialog::Confirm { text, action } => modal(ctx, "confirm", 460.0, APP_NAME, |ui| {
                 ui.label(text.as_str()).aid("lblConfirmText");
                 let mut out = Outcome::Keep;
                 let destructive = matches!(action, Action::DeleteConnections(_) | Action::DeleteFolder(_));
@@ -235,6 +250,8 @@ impl Dialog {
             Dialog::PmSettings(e) => e.show(ctx),
             Dialog::PmUnlock(e) => e.show(ctx),
             Dialog::PmPicker(e) => e.show(ctx),
+            Dialog::Devices(e) => e.show(ctx, data),
+            Dialog::Takeover(e) => e.show(ctx),
             Dialog::SyncPassword { cloud, pw, error } => modal(ctx, "syncpw", 460.0, &format!("{} – anderes Master-Passwort", cloud.label()), |ui| {
                 ui.label(format!(
                     "Die Datei {} ist mit einem anderen Master-Passwort verschlüsselt (wurde es auf einem anderen Rechner geändert?).\n\nBitte dieses Passwort eingeben – es gilt danach auch hier.",
@@ -302,14 +319,14 @@ impl Dialog {
 // ---------------- Verbindung ----------------
 
 /// Auswahlkarte für die Art der Verbindung
-fn kind_card(ui: &mut egui::Ui, rdp: bool, selected: bool, title: &str, sub: &str, width: f32) -> egui::Response {
+fn kind_card(ui: &mut egui::Ui, kind: &str, selected: bool, title: &str, sub: &str, width: f32) -> egui::Response {
     let p = palette(ui);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 58.0), egui::Sense::click());
     let fill = if selected { p.select } else if r.hovered() { p.hover } else { p.surface };
     let stroke = if selected || r.has_focus() { egui::Stroke::new(1.5, p.accent_text) } else { egui::Stroke::new(1.0, p.border_strong) };
     ui.painter().rect(rect, 10, fill, stroke, egui::StrokeKind::Inside);
-    paint_kind_tile(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 31.0, rect.center().y), egui::vec2(36.0, 36.0)), rdp, selected, p);
-    let x = rect.left() + 61.0;
+    paint_kind_tile(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 31.0, rect.center().y), egui::vec2(36.0, 36.0)), kind, selected, p);
+    let x = rect.left() + 58.0;
     ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_BOTTOM, title, egui::FontId::new(14.0, semibold()), p.text);
     ui.painter().text(egui::pos2(x, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, egui::FontId::new(12.5, egui::FontFamily::Proportional), p.muted);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} – {sub}")));
@@ -379,7 +396,11 @@ impl ConnEditor {
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         let title = if self.is_new { "Neue Verbindung".to_string() } else { format!("Verbindung bearbeiten – {}", self.conn.name) };
         modal(ctx, "conn", 680.0, &title, |ui| {
-            tabs(ui, &mut self.tab, &["Allgemein", "Einstellungen"]);
+            // für RustDesk gibt es keine eigenen Einstellungen – sie stehen im RustDesk-Client
+            if self.conn.is_rustdesk() {
+                self.tab = 0;
+            }
+            tabs(ui, &mut self.tab, if self.conn.is_rustdesk() { &["Allgemein"] } else { &["Allgemein", "Einstellungen"] });
             let max_h = (ctx.content_rect().height() - 260.0).max(120.0);
             let mut out = Outcome::Keep;
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
@@ -423,8 +444,13 @@ impl ConnEditor {
         ui.add_space(2.0);
         let before = self.conn.kind.clone();
         ui.horizontal(|ui| {
-            for (kind, title, sub, aid) in [(RDP, "Windows-Rechner", "Remotedesktop (RDP)", "optConnRdp"), (SSH, "Linux-Konsole", "SSH", "optConnSsh")] {
-                if kind_card(ui, kind == RDP, self.conn.kind == kind, title, sub, half).aid(aid).clicked() {
+            let third = (w - 2.0 * gap) / 3.0;
+            for (kind, title, sub, aid) in [
+                (RDP, "Windows-Rechner", "Remotedesktop (RDP)", "optConnRdp"),
+                (SSH, "Linux-Konsole", "SSH", "optConnSsh"),
+                (RUSTDESK, "RustDesk-Gerät", "Fernwartung per ID", "optConnRustDesk"),
+            ] {
+                if kind_card(ui, kind, self.conn.kind == kind, title, sub, third).aid(aid).clicked() {
                     self.conn.kind = kind.to_string();
                 }
             }
@@ -432,9 +458,11 @@ impl ConnEditor {
         if before != self.conn.kind {
             self.conn.options.clear();
         }
+        let rustdesk = self.conn.is_rustdesk();
         ui.horizontal_top(|ui| {
-            labeled(ui, "Host", w - gap - 110.0, |ui| {
-                let r = ui.add(line_edit(&mut self.conn.host).hint_text("Rechnername oder IP-Adresse")).aid("txtConnHost");
+            let (label, hint_text, width) = if rustdesk { ("RustDesk-ID", "z. B. 123 456 789", w) } else { ("Host", "Rechnername oder IP-Adresse", w - gap - 110.0) };
+            labeled(ui, label, width, |ui| {
+                let r = ui.add(line_edit(&mut self.conn.host).hint_text(hint_text)).aid("txtConnHost");
                 if self.is_new && self.conn.host.is_empty() && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
                     r.request_focus();
                 }
@@ -442,13 +470,15 @@ impl ConnEditor {
                     self.conn.name = self.conn.host.trim().to_string();
                 }
             });
-            labeled(ui, "Port", 110.0, |ui| {
-                ui.add(line_edit(&mut self.port).hint_text(self.conn.default_port().to_string())).aid("txtConnPort");
-            });
+            if !rustdesk {
+                labeled(ui, "Port", 110.0, |ui| {
+                    ui.add(line_edit(&mut self.port).hint_text(self.conn.default_port().to_string())).aid("txtConnPort");
+                });
+            }
         });
         ui.horizontal_top(|ui| {
             labeled(ui, "Name in der Liste", half, |ui| {
-                if ui.add(line_edit(&mut self.conn.name).hint_text("wie der Host")).aid("txtConnName").changed() {
+                if ui.add(line_edit(&mut self.conn.name).hint_text(if rustdesk { "wie die ID" } else { "wie der Host" })).aid("txtConnName").changed() {
                     self.name_follows_host = false;
                 }
             });
@@ -470,6 +500,10 @@ impl ConnEditor {
             });
         });
         labeled(ui, "Anmeldung", w, |ui| {
+            if rustdesk {
+                ui.label("Nach dem Kennwort fragt RustDesk selbst – oder die Verbindung wird am Gerät bestätigt.");
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let kind = self.conn.kind.clone();
@@ -488,14 +522,18 @@ impl ConnEditor {
     }
 
     fn validate(&mut self, connect: bool) -> Outcome {
-        self.conn.host = self.conn.host.trim().to_string();
-        if let Some(p) = host_problem(&self.conn.host) {
+        let rustdesk = self.conn.is_rustdesk();
+        self.conn.host = if rustdesk { clean_rustdesk_id(&self.conn.host) } else { self.conn.host.trim().to_string() };
+        if let Some(p) = target_problem(&self.conn.kind, &self.conn.host) {
             self.error = p;
             self.tab = 0;
             return Outcome::Keep;
         }
+        if rustdesk {
+            self.conn.credential_id = CRED_DEFAULT.into();
+        }
         let p = self.port.trim();
-        let port: u16 = if p.is_empty() {
+        let port: u16 = if p.is_empty() || rustdesk {
             0
         } else {
             match p.parse::<u16>() {
@@ -512,6 +550,7 @@ impl ConnEditor {
             self.conn.name = self.conn.host.clone();
         }
         self.conn.group = normalize_folder(&self.conn.group);
+        self.conn.check_server_link();
         Outcome::SaveConnection { conn: self.conn.clone(), original: self.original.clone(), is_new: self.is_new, connect }
     }
 }
@@ -933,6 +972,9 @@ pub struct DefaultValues {
     pub ssh_cred: String,
     pub cleanup: String,
     pub launch: String,
+    pub rustdesk_server: String,
+    pub rustdesk_token: String,
+    pub rustdesk_allow_http: bool,
 }
 
 impl DefaultValues {
@@ -944,6 +986,9 @@ impl DefaultValues {
             ssh_cred: d.default_ssh_credential_id.clone(),
             cleanup: d.credential_cleanup.clone(),
             launch: d.rdp_launch_mode.clone(),
+            rustdesk_server: d.rustdesk_server.clone(),
+            rustdesk_token: d.rustdesk_token.clone(),
+            rustdesk_allow_http: d.rustdesk_allow_http,
         }
     }
 }
@@ -953,11 +998,90 @@ pub struct DefaultsEditor {
     pub values: DefaultValues,
     /// Stand beim Öffnen – nur wenn der Benutzer etwas geändert hat, wird übernommen
     original: DefaultValues,
+    /// Pfad des RustDesk-Clients auf diesem Rechner (nicht im Tresor); leer = automatisch suchen
+    pub client: String,
+    client_original: String,
+    client_found: Option<PathBuf>,
+    pub error: String,
 }
+
+/// Reiter „RustDesk“
+pub const TAB_RUSTDESK: u8 = 2;
 
 impl DefaultsEditor {
     pub fn new(d: &VaultData) -> Self {
-        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d) }
+        let client = rustdesk::configured_path();
+        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: rustdesk::detect(), error: String::new() }
+    }
+
+    pub fn on_tab(mut self, tab: u8) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    /// Hat der Benutzer den Pfad des Clients geändert?
+    pub fn client_changed(&self) -> bool {
+        self.client.trim() != self.client_original
+    }
+
+    /// Angaben zu RustDesk prüfen und vereinheitlichen
+    fn check_rustdesk(&mut self) -> Result<(), String> {
+        let v = &mut self.values;
+        v.rustdesk_server = v.rustdesk_server.trim().to_string();
+        v.rustdesk_token = v.rustdesk_token.trim().to_string();
+        if !v.rustdesk_server.is_empty() {
+            v.rustdesk_server = rdserver::check_server(&v.rustdesk_server, v.rustdesk_allow_http)?;
+        }
+        if !v.rustdesk_token.is_empty() {
+            v.rustdesk_token = rdserver::check_token(&v.rustdesk_token)?;
+        }
+        self.client = self.client.trim().trim_matches('"').to_string();
+        if self.client_changed() && !self.client.is_empty() {
+            rustdesk::check_path(&self.client)?;
+        }
+        Ok(())
+    }
+
+    fn rustdesk_tab(&mut self, ui: &mut egui::Ui) {
+        let v = &mut self.values;
+        let w = ui.available_width() - 10.0;
+        header(ui, "RustDesk-Server");
+        hint(ui, "Für die Geräteliste und die Adressbücher (Server Pro). Der Remote Manager liest dort nur; er ändert nichts.");
+        labeled(ui, "Adresse", w, |ui| {
+            let r = ui.add(line_edit(&mut v.rustdesk_server).hint_text("https://rustdesk.firma.example")).aid("txtRustDeskServer");
+            // die Erlaubnis gilt nur für die Adresse, für die sie gegeben wurde
+            if r.changed() {
+                v.rustdesk_allow_http = false;
+            }
+        });
+        if rdserver::is_unencrypted(&v.rustdesk_server) {
+            ui.checkbox(&mut v.rustdesk_allow_http, "Unverschlüsselte Verbindung erlauben").aid("chkRustDeskHttp");
+            hint(ui, "Token und Geräteliste sind dann unterwegs lesbar – nur im eigenen Netz oder über VPN verwenden.");
+        }
+        labeled(ui, "API-Token", w, |ui| {
+            ui.add(line_edit(&mut v.rustdesk_token).password(true)).aid("txtRustDeskToken");
+        });
+        hint(ui, "In der Web-Konsole unter „Tokens“ anlegen; Leserechte für Geräte und Adressbuch genügen. Das Token liegt nur verschlüsselt im Tresor.");
+        header(ui, "RustDesk-Client auf diesem Rechner");
+        labeled(ui, "Programm", w, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let found = self.client_found.as_ref().map(|p| format!("gefunden: {}", p.display())).unwrap_or_else(|| "nicht gefunden – bitte Pfad angeben".into());
+                let button = button_width(ui, "Wählen …");
+                ui.add(line_edit(&mut self.client).desired_width(w - 8.0 - button).hint_text(found)).aid("txtRustDeskClient");
+                if ui.button("Wählen …").clicked() {
+                    let dialog = rfd::FileDialog::new().set_title("RustDesk-Programm");
+                    if let Some(p) = if cfg!(windows) { dialog.add_filter("Programm", &["exe"]) } else { dialog }.pick_file() {
+                        self.client = p.to_string_lossy().to_string();
+                    }
+                }
+            });
+        });
+        if self.client.trim().is_empty() && self.client_found.is_none() {
+            ui.colored_label(err_color(ui), "RustDesk ist auf diesem Rechner nicht installiert oder liegt an einem unüblichen Ort.");
+        } else {
+            hint(ui, "Leer lassen, um RustDesk automatisch zu suchen. Diese Angabe gilt nur für diesen Rechner.");
+        }
     }
 
     /// Hat der Benutzer in diesem Dialog etwas geändert?
@@ -967,11 +1091,12 @@ impl DefaultsEditor {
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         modal(ctx, "defaults", 780.0, "Standard-Einstellungen", |ui| {
-            tabs(ui, &mut self.tab, &["RDP", "SSH", "Allgemein"]);
-            let max_h = (ctx.content_rect().height() - 240.0).max(120.0);
-            let v = &mut self.values;
-            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match self.tab {
+            tabs(ui, &mut self.tab, &["RDP", "SSH", "RustDesk", "Allgemein"]);
+            let max_h = (ctx.content_rect().height() - if self.error.is_empty() { 240.0 } else { 300.0 }).max(120.0);
+            egui::ScrollArea::vertical().id_salt(self.tab).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match self.tab {
+                TAB_RUSTDESK => self.rustdesk_tab(ui),
                 0 | 1 => {
+                    let v = &mut self.values;
                     let kind = if self.tab == 0 { RDP } else { SSH };
                     ui.horizontal(|ui| {
                         ui.label("Standard-Zugangsdaten");
@@ -987,6 +1112,7 @@ impl DefaultsEditor {
                     options_ui(ui, &format!("def-{kind}"), options::for_kind(kind), values, false, &|k| options::find(kind, k).map(|o| o.factory.to_string()).unwrap_or_default());
                 }
                 _ => {
+                    let v = &mut self.values;
                     if cfg!(windows) {
                         header(ui, "RDP-Anmeldedaten");
                         egui::ComboBox::from_id_salt("cleanup")
@@ -1030,13 +1156,30 @@ impl DefaultsEditor {
                     }
                 }
             });
+            error_line(ui, &self.error);
             let mut out = Outcome::Keep;
             footer(ui, |ui| {
-                if ui.button("Abbrechen").clicked() || escape_pressed(ctx) {
+                if ui.button("Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
                     out = Outcome::Close;
                 }
-                if primary_button(ui, "Übernehmen").clicked() {
-                    out = Outcome::ApplyDefaults(Box::new(DefaultsEditor { tab: 0, values: self.values.clone(), original: self.original.clone() }));
+                if primary_button(ui, "Übernehmen").aid("btnApply").clicked() {
+                    match self.check_rustdesk() {
+                        Ok(()) => {
+                            out = Outcome::ApplyDefaults(Box::new(DefaultsEditor {
+                                tab: 0,
+                                values: self.values.clone(),
+                                original: self.original.clone(),
+                                client: self.client.clone(),
+                                client_original: self.client_original.clone(),
+                                client_found: None,
+                                error: String::new(),
+                            }))
+                        }
+                        Err(e) => {
+                            self.tab = TAB_RUSTDESK;
+                            self.error = e;
+                        }
+                    }
                 }
             });
             out
@@ -1316,7 +1459,7 @@ impl NcConnect {
                     if go {
                         let path = self.remote_path.trim().trim_matches('/').to_string();
                         if path.is_empty() || path.contains("..") || path.chars().any(|c| c.is_control()) {
-                            self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManager/vault.rmv".into();
+                            self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManagerRustDesk/vault-rustdesk.rmv".into();
                         } else {
                             let cfg = rmcore::nextcloud::Config { server: l.server.clone(), user: l.user.clone(), remote_path: path, etag: String::new(), pending: false };
                             out = if self.download {
@@ -1456,7 +1599,7 @@ impl OdConnect {
                     egui::Grid::new("od-folder").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                         ui.label("Datei im OneDrive-Ordner");
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(field - 46.0).hint_text("…/OneDrive/RemoteManager/vault.rmv"));
+                            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(field - 46.0).hint_text("…/OneDrive/RemoteManagerRustDesk/vault-rustdesk.rmv"));
                             if ui.button("…").on_hover_text("Datei wählen").clicked() {
                                 let mut dlg = rfd::FileDialog::new().set_title("Abgleichsdatei im OneDrive-Ordner").add_filter("Tresor", &["rmv"]).set_file_name("vault.rmv");
                                 if let Some(root) = onedrive::onedrive_root() {
@@ -1619,8 +1762,7 @@ mod tests {
     /// Ein Dialog muss gleich nach dem Öffnen seine Größe haben, darf nicht von Bild zu Bild wachsen und muss ganz auf den
     /// Bildschirm passen – sonst rutschen Titel und Knöpfe aus dem Bild (so geschehen bei „Zugangsdaten“: leeres weißes
     /// Feld über die ganze Höhe). Geprüft auch im Startfenster, im kleinsten Fenster und mit großer Schrift.
-    #[test]
-    fn dialogs_keep_their_size_and_fit_on_screen() {
+    fn dialogs_keep_their_size_and_fit_on_screen(screen: egui::Vec2, zoom: f32) {
         let data = sample_data();
         let empty = VaultData::default();
         let mut conn_settings = ConnEditor::new(data.connections[0].clone(), false);
@@ -1628,7 +1770,16 @@ mod tests {
         let mut ssh_defaults = DefaultsEditor::new(&data);
         ssh_defaults.tab = 1;
         let mut general_defaults = DefaultsEditor::new(&data);
-        general_defaults.tab = 2;
+        general_defaults.tab = 3;
+        let mut with_server = data.clone();
+        with_server.rustdesk_server = "http://rustdesk.example:21114".into();
+        with_server.rustdesk_token = "x".into();
+        let mut rustdesk_defaults = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
+        rustdesk_defaults.error = "Die Adresse beginnt mit http:// – Token und Geräteliste gingen unverschlüsselt durchs Netz. Bitte eine https-Adresse verwenden oder „Unverschlüsselte Verbindung erlauben“ ankreuzen (nur im eigenen Netz oder über VPN).".into();
+        let devices: Vec<rdserver::Device> = (0..60)
+            .map(|i| rdserver::Device { id: format!("{}", 100_000_000 + i), alias: format!("Gerät {i}"), host_name: format!("PC-{i:03}"), user: "eva".into(), group: "Büro".into(), ..Default::default() })
+            .collect();
+        let listing = rdserver::Listing { devices, warnings: vec!["Adressbücher: Dem API-Token fehlt die Berechtigung (Lesen).".into()], complete: false };
         let mut import = ImportDlg::new();
         import.path.clear(); // nie die echte mRemoteNG-Datei lesen
         let mut od_graph = OdConnect::new(false, None);
@@ -1673,6 +1824,12 @@ mod tests {
             ("Verbindung Einstellungen", "conn", Dialog::Connection(Box::new(conn_settings)), &data),
             ("Standard RDP", "defaults", Dialog::Defaults(Box::new(DefaultsEditor::new(&data))), &data),
             ("Standard SSH", "defaults", Dialog::Defaults(Box::new(ssh_defaults)), &data),
+            ("Verbindung RustDesk", "conn", Dialog::Connection(Box::new(ConnEditor::new(Connection::new(RUSTDESK), true))), &data),
+            ("Standard RustDesk", "defaults", Dialog::Defaults(Box::new(rustdesk_defaults)), &with_server),
+            ("RustDesk-Geräte", "devices", Dialog::Devices(Box::new(DeviceDlg::with(Ok(listing)))), &with_server),
+            ("RustDesk-Geräte Fehler", "devices", Dialog::Devices(Box::new(DeviceDlg::with(Err("Der RustDesk-Server lehnt das API-Token ab (ungültig oder abgelaufen).".into())))), &with_server),
+            ("RustDesk-Geräte ohne Server", "devices", Dialog::Devices(Box::new(DeviceDlg::new())), &data),
+            ("Übernahme", "takeover", Dialog::Takeover(Box::new(TakeoverDlg::new(true, Some("C:/gibt/es/nicht/vault.rmv".into())))), &data),
             ("Standard Allgemein", "defaults", Dialog::Defaults(Box::new(general_defaults)), &data),
             ("Import", "import", Dialog::Import(Box::new(import)), &data),
             ("Nextcloud", "nextcloud", Dialog::NcConnect(Box::new(NcConnect::new(false))), &data),
@@ -1687,22 +1844,44 @@ mod tests {
             ("Meldung", "msg", Dialog::Message { title: "Titel".into(), text: "Text".into() }, &data),
         ];
         let mut problems = Vec::new();
-        // Startfenster und kleinstes Fenster: die Mindestgröße gilt in Punkten, also unabhängig von der Schriftgröße
-        let (start, smallest) = (egui::Vec2::from(crate::widgets::START_SIZE), egui::Vec2::from(crate::widgets::MIN_SIZE));
-        let screens = [(egui::vec2(1366.0, 768.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.0), (egui::vec2(1920.0, 1040.0), 1.3), (start, 1.0), (smallest, 1.0)];
-        for (screen, zoom) in screens {
-            for (name, id, dialog, data) in cases.iter_mut() {
-                let rects = frames(screen, zoom, id, dialog, data);
-                // egui zeichnet nur bei Bedarf neu (beim Öffnen etwa 5 Bilder Einblenden) – danach muss die Größe stehen
-                let (settled, last) = (rects[3], rects[rects.len() - 1]);
-                let visible = egui::Rect::from_min_size(egui::Pos2::ZERO, screen / zoom);
-                if (settled.height() - last.height()).abs() > 1.0 {
-                    problems.push(format!("{name} ({screen:?}, Zoom {zoom}): wächst weiter – Höhe {:.0} -> {:.0}", settled.height(), last.height()));
-                } else if !visible.expand(0.5).contains_rect(last) {
-                    problems.push(format!("{name} ({screen:?}, Zoom {zoom}): ragt aus dem Bildschirm – {last:?}"));
-                }
+        for (name, id, dialog, data) in cases.iter_mut() {
+            let rects = frames(screen, zoom, id, dialog, data);
+            // egui zeichnet nur bei Bedarf neu (beim Öffnen etwa 5 Bilder Einblenden) – danach muss die Größe stehen
+            let (settled, last) = (rects[3], rects[rects.len() - 1]);
+            let visible = egui::Rect::from_min_size(egui::Pos2::ZERO, screen / zoom);
+            if (settled.height() - last.height()).abs() > 1.0 {
+                problems.push(format!("{name} ({screen:?}, Zoom {zoom}): wächst weiter – Höhe {:.0} -> {:.0}", settled.height(), last.height()));
+            } else if !visible.expand(0.5).contains_rect(last) {
+                problems.push(format!("{name} ({screen:?}, Zoom {zoom}): ragt aus dem Bildschirm – {last:?}"));
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    // je Bildschirm ein Test, damit sie nebeneinander laufen
+    #[test]
+    fn dialogs_fit_notebook() {
+        dialogs_keep_their_size_and_fit_on_screen(egui::vec2(1366.0, 768.0), 1.0);
+    }
+
+    #[test]
+    fn dialogs_fit_full_hd() {
+        dialogs_keep_their_size_and_fit_on_screen(egui::vec2(1920.0, 1040.0), 1.0);
+    }
+
+    #[test]
+    fn dialogs_fit_full_hd_large_font() {
+        dialogs_keep_their_size_and_fit_on_screen(egui::vec2(1920.0, 1040.0), 1.3);
+    }
+
+    // Startfenster und kleinstes Fenster: die Mindestgröße gilt in Punkten, also unabhängig von der Schriftgröße
+    #[test]
+    fn dialogs_fit_start_window() {
+        dialogs_keep_their_size_and_fit_on_screen(crate::widgets::START_SIZE.into(), 1.0);
+    }
+
+    #[test]
+    fn dialogs_fit_smallest_window() {
+        dialogs_keep_their_size_and_fit_on_screen(crate::widgets::MIN_SIZE.into(), 1.0);
     }
 }

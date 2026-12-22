@@ -13,6 +13,12 @@ fn make_vault() {
     let _ = std::fs::remove_file(p);
     let mut v = Vault::create(p, "Messung-Wegwerf-1").unwrap();
 
+    // leerer Tresor für das Bild des ersten Starts
+    if std::env::var_os("RM_MAKE_VAULT_EMPTY").is_some() {
+        v.set_auto_unlock(true).unwrap();
+        return;
+    }
+
     let mut cred = |name: &str, user: &str, domain: &str, key: bool| {
         let mut c = Credential::new();
         c.name = name.into();
@@ -31,7 +37,7 @@ fn make_vault() {
     v.data.default_rdp_credential_id = user.clone();
     v.data.default_ssh_credential_id = root.clone();
 
-    let rows: [(&str, &str, &str, &str, u16, &str, &str, i64); 16] = [
+    let rows: [(&str, &str, &str, &str, u16, &str, &str, i64); 19] = [
         ("DC01 – Domänencontroller", RDP, "Zentrale / Server", "dc01.muster.example", 0, &admin, "Active Directory, DNS", 1),
         ("DC02 – Domänencontroller", RDP, "Zentrale / Server", "dc02.muster.example", 0, &admin, "", 26),
         ("FS01 – Dateiserver", RDP, "Zentrale / Server", "fs01.muster.example", 0, "", "Freigaben Abteilungen", 3),
@@ -47,6 +53,9 @@ fn make_vault() {
         ("Standort Süd – Server", RDP, "Standorte / Süd", "192.0.2.210", 0, &admin, "", 0),
         ("Nordwind – Warenwirtschaft", RDP, "Kunden / Nordwind", "erp.nordwind.example", 0, &kunde, "Ansprechpartner: Herr Beispiel", 5),
         ("Nordwind – Gateway", SSH, "Kunden / Nordwind", "gw.nordwind.example", 0, CRED_NONE, "", 0),
+        ("Empfang – Infotafel", RUSTDESK, "Zentrale / Arbeitsplätze", "100200305", 0, "", "startet nachts neu", 4),
+        ("Notebook Außendienst", RUSTDESK, "Zentrale / Arbeitsplätze", "123456789", 0, "", "", 28),
+        ("Nordwind – Kasse", RUSTDESK, "Kunden / Nordwind", "987654321", 0, "", "", 0),
         ("Testrechner", RDP, "", "192.0.2.77", 0, "", "", 0),
     ];
     for (name, kind, group, host, port, cred, notes, hours_ago) in rows {
@@ -61,6 +70,12 @@ fn make_vault() {
             c.last_used = (chrono::Local::now() - chrono::Duration::hours(hours_ago)).format("%Y-%m-%dT%H:%M:%S%.6f%:z").to_string();
         }
         v.data.connections.push(c);
+    }
+    // für Bildschirmfotos der Geräteliste: Simulator tools/mock_rustdesk.py auf diesem Rechner
+    if let Ok(url) = std::env::var("RM_MAKE_VAULT_RUSTDESK") {
+        assert!(url.starts_with("http://127.0.0.1:"), "nur der Simulator");
+        v.data.rustdesk_server = url;
+        v.data.rustdesk_token = "rapi_nur-ein-test".into();
     }
     v.data.add_folder("Kunden / Südwind");
     v.save().unwrap();

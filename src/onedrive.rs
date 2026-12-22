@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_REMOTE_PATH: &str = "RemoteManager/vault.rmv";
+pub const DEFAULT_REMOTE_PATH: &str = "RemoteManagerRustDesk/vault-rustdesk.rmv";
 const SCOPE: &str = "Files.ReadWrite offline_access";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -141,16 +141,16 @@ pub fn onedrive_root() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_dir())
 }
 
-/// Vorschlag für die Abgleichsdatei: `<OneDrive-Ordner>/RemoteManager/vault.rmv`
+/// Vorschlag für die Abgleichsdatei: `<OneDrive-Ordner>/RemoteManagerRustDesk/vault-rustdesk.rmv`
 pub fn default_folder_file() -> Option<PathBuf> {
-    onedrive_root().map(|r| r.join("RemoteManager").join("vault.rmv"))
+    onedrive_root().map(|r| r.join("RemoteManagerRustDesk").join("vault-rustdesk.rmv"))
 }
 
 /// Prüft die Eingabe für die Abgleichsdatei und liefert ihren vollständigen Pfad. Ein Ordner wird um `vault.rmv` ergänzt.
 pub fn check_folder_file(vault: &Path, input: &str) -> Result<PathBuf, String> {
     let input = input.trim().trim_matches('"').trim();
     if input.is_empty() || input.chars().any(|c| c.is_control()) {
-        return Err("Bitte die Datei im OneDrive-Ordner angeben, z. B. …/OneDrive/RemoteManager/vault.rmv".into());
+        return Err("Bitte die Datei im OneDrive-Ordner angeben, z. B. …/OneDrive/RemoteManagerRustDesk/vault-rustdesk.rmv".into());
     }
     let mut p = crate::paths::absolute(Path::new(input));
     if p.is_dir() {
@@ -284,7 +284,7 @@ pub fn check_remote_path(s: &str) -> Result<String, String> {
     let parts: Vec<&str> = s.trim().split(['/', '\\']).map(str::trim).filter(|p| !p.is_empty()).collect();
     let bad = |p: &&str| *p == "." || *p == ".." || p.ends_with('.') || p.chars().any(|c| c.is_control() || "\"*:<>?|".contains(c));
     if parts.is_empty() || parts.iter().any(bad) {
-        return Err("Bitte einen gültigen Dateipfad angeben, z. B. RemoteManager/vault.rmv".into());
+        return Err("Bitte einen gültigen Dateipfad angeben, z. B. RemoteManagerRustDesk/vault-rustdesk.rmv".into());
     }
     Ok(parts.join("/"))
 }
@@ -477,7 +477,7 @@ impl Login {
             Some(Err(e)) => ("200 OK", e.clone()),
         };
         let body = format!(
-            "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>Remote Manager</title></head><body style=\"font-family:sans-serif;margin:3em\"><h2>Remote Manager</h2><p>{}</p></body></html>",
+            "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>Remote Manager RustDesk</title></head><body style=\"font-family:sans-serif;margin:3em\"><h2>Remote Manager RustDesk</h2><p>{}</p></body></html>",
             html_escape(&text)
         );
         let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(check_tenant("").unwrap(), "common");
         assert_eq!(check_tenant(" Firma.DE ").unwrap(), "firma.de");
         assert!(check_tenant("firma.de/x").is_err() && check_tenant("a b").is_err());
-        assert_eq!(check_remote_path(" /RemoteManager\\Mein Tresor.rmv/ ").unwrap(), "RemoteManager/Mein Tresor.rmv");
+        assert_eq!(check_remote_path(" /RemoteManagerRustDesk\\Mein Tresor.rmv/ ").unwrap(), "RemoteManagerRustDesk/Mein Tresor.rmv");
         assert!(check_remote_path("a/../b").is_err() && check_remote_path("").is_err() && check_remote_path("a/b?.rmv").is_err());
         assert_eq!(dec("a%20b+c%2Fd%"), "a b c/d%");
         assert_eq!(dec("%C3%A4"), "ä");
@@ -651,10 +651,10 @@ mod tests {
 
     #[test]
     fn config_round_trip() {
-        let c = Config { mode: Mode::Graph, client_id: "11111111-2222-3333-4444-555555555555".into(), tenant: "firma.de".into(), account: "Ä & <B>".into(), remote_path: "RemoteManager/vault.rmv".into(), etag: "\"{X},1\"".into(), pending: true, ..Default::default() };
+        let c = Config { mode: Mode::Graph, client_id: "11111111-2222-3333-4444-555555555555".into(), tenant: "firma.de".into(), account: "Ä & <B>".into(), remote_path: "RemoteManagerRustDesk/vault-rustdesk.rmv".into(), etag: "\"{X},1\"".into(), pending: true, ..Default::default() };
         let back = Config::from_xml(&c.to_xml()).unwrap();
         assert_eq!((back.mode, back.account.as_str(), back.etag.as_str(), back.pending), (Mode::Graph, "Ä & <B>", "\"{X},1\"", true));
-        let f = Config { mode: Mode::Folder, file: r"C:\Users\x\OneDrive - Firma\RemoteManager\vault.rmv".into(), ..Default::default() };
+        let f = Config { mode: Mode::Folder, file: r"C:\Users\x\OneDrive - Firma\RemoteManagerRustDesk\vault-rustdesk.rmv".into(), ..Default::default() };
         let back = Config::from_xml(&f.to_xml()).unwrap();
         assert_eq!((back.mode, back.file), (Mode::Folder, f.file));
         assert!(Config::from_xml(&Config::default().to_xml()).is_none(), "ohne Datei bzw. Anwendungs-ID nicht nutzbar");
@@ -665,7 +665,7 @@ mod tests {
     fn folder_target() {
         let dir = std::env::temp_dir().join(format!("rm-od-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let t = FolderTarget { file: dir.join("RemoteManager").join("vault.rmv"), synced: false };
+        let t = FolderTarget { file: dir.join("RemoteManagerRustDesk").join("vault-rustdesk.rmv"), synced: false };
         assert!(t.get().unwrap().is_none());
         t.ensure_folders().unwrap();
         let PutResult::Ok(tag1) = t.put(b"eins", None).unwrap() else { panic!("neu anlegen") };
@@ -675,17 +675,17 @@ mod tests {
         let PutResult::Ok(tag2) = t.put(b"zwei", Some(&tag1)).unwrap() else { panic!("ersetzen") };
         assert_ne!(tag1, tag2);
         assert_eq!(t.get().unwrap().unwrap().0, b"zwei");
-        assert!(!dir.join("RemoteManager").join("vault.rmv.tmp").exists());
+        assert!(!dir.join("RemoteManagerRustDesk").join("vault-rustdesk.rmv.tmp").exists());
 
         // Ordner verschoben oder nicht eingehängt: melden statt einen neuen anzulegen, den niemand überträgt
-        let gone = dir.join("OneDrive").join("RemoteManager").join("vault.rmv");
+        let gone = dir.join("OneDrive").join("RemoteManagerRustDesk").join("vault-rustdesk.rmv");
         assert!(FolderTarget { file: gone.clone(), synced: false }.ensure_folders().unwrap_err().contains("nicht vorhanden"));
         assert!(!dir.join("OneDrive").exists());
         std::fs::create_dir(dir.join("OneDrive")).unwrap(); // leerer Einhängepunkt
         assert!(FolderTarget { file: gone.clone(), synced: true }.ensure_folders().is_err(), "schon einmal abgeglichen");
-        assert!(!dir.join("OneDrive").join("RemoteManager").exists());
+        assert!(!dir.join("OneDrive").join("RemoteManagerRustDesk").exists());
         FolderTarget { file: gone, synced: false }.ensure_folders().unwrap();
-        assert!(dir.join("OneDrive").join("RemoteManager").is_dir(), "beim ersten Mal wird er angelegt");
+        assert!(dir.join("OneDrive").join("RemoteManagerRustDesk").is_dir(), "beim ersten Mal wird er angelegt");
 
         // Eingabeprüfung: Ordner wird ergänzt, der lokale Tresor selbst und fehlende Ordner werden abgelehnt
         let vault = dir.join("lokal.rmv");

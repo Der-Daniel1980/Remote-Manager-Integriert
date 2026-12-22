@@ -53,7 +53,7 @@ fn ask_user(prompt: &str) -> Option<String> {
         ..Default::default()
     };
     let _ = eframe::run_native(
-        "remote-manager-askpass",
+        "remote-manager-rustdesk-askpass",
         options,
         Box::new(move |_| Ok(Box::new(Prompt { prompt, secret, value: String::new(), result: r2, focused: false }))),
     );

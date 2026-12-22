@@ -1,8 +1,8 @@
-# Automatisierung – gemeinsame Festlegung (C# und Rust)
+# Automatisierung
 
-Der Remote Manager soll von KI-Agenten und Skripten bedienbar sein, ohne dass ein Mensch Dialoge bestätigen muss:
-über eine **Kommandozeile** (JSON) und über **UI Automation** (UIA). Beide Versionen halten sich an dieses Dokument;
-Tresorformat und Zusammenführen bleiben wie in [SYNC.md](SYNC.md).
+Der Remote Manager RustDesk soll von KI-Agenten und Skripten bedienbar sein, ohne dass ein Mensch Dialoge bestätigen muss:
+über eine **Kommandozeile** (JSON) und über **UI Automation** (UIA). Tresorformat und Zusammenführen stehen in
+[SYNC.md](SYNC.md), alles zu RustDesk in [RUSTDESK.md](RUSTDESK.md).
 
 ## 1. Gemeinsames Schreiben am Tresor (GUI und CLI zugleich)
 
@@ -10,7 +10,7 @@ Die Einzelinstanz-Sperre gilt nur zwischen Fenstern. Die CLI darf neben einem of
 Änderungen verloren gehen. Dafür gelten für **jeden** Schreiber (Fenster wie CLI):
 
 1. **Schreibsperre** für die Dauer von „lesen → zusammenführen → schreiben“:
-   Windows: benannter Mutex `Local\RemoteManager-write-<InstanzId>` (InstanzId wie beim Einzelinstanz-Mutex: SHA-256 des
+   Windows: benannter Mutex `Local\RemoteManagerRustDesk-write-<InstanzId>` (InstanzId wie beim Einzelinstanz-Mutex: SHA-256 des
    Tresorpfads in Kleinbuchstaben, erste 6 Bytes als Hex in Großbuchstaben). Linux: Dateisperre auf
    `<lokaler Ordner>/write-<TresorId>.lock`. Höchstens 10 s warten, sonst Fehler `busy`.
 2. Unter der Sperre die Datei lesen. Weicht ihr Inhalt von dem ab, was dieser Schreiber zuletzt geladen oder geschrieben
@@ -26,9 +26,10 @@ schreiben, wenn das Ergebnis dem Dateiinhalt entspricht), zeigt den neuen Stand 
 
 ## 2. Kommandozeile
 
-Programm: `RemoteManager.Cli.exe` (C#) bzw. `remote-manager-cli` (Rust) – gleiche Befehle, gleiche Ausgabe.
+Programm: `remote-manager-rustdesk-cli`. Die Befehle und Ausgaben des Remote Managers ohne RustDesk (`remote-manager-cli`) gelten
+unverändert; dazu kommen der Typ `rustdesk` und die Befehle `list|import|sync rustdesk`.
 
-- **Tresor:** Standard wie das Fenster (`%APPDATA%\RemoteManager\vault.rmv` bzw. `~/.config/remote-manager/vault.rmv`);
+- **Tresor:** Standard wie das Fenster (`%APPDATA%\RemoteManagerRustDesk\vault.rmv` bzw. `~/.config/remote-manager-rustdesk/vault.rmv`);
   mit `--vault <pfad>` (vor dem Befehl) ein anderer.
 - **Entsperren:** zuerst die Auto-Entsperrung dieses Tresors (wie das Fenster); sonst das Master-Passwort aus der
   Umgebungsvariablen `RM_MASTER_PASSWORD`. Sonst Fehler `locked`. Passwörter stehen nie auf der Kommandozeile.
@@ -37,7 +38,7 @@ Programm: `RemoteManager.Cli.exe` (C#) bzw. `remote-manager-cli` (Rust) – glei
 - **Exit-Codes:** 0 Erfolg · 1 allgemeiner Fehler (`error`, auch Ein-/Ausgabe) · 2 falscher Aufruf (`usage`) ·
   3 Tresor nicht zu entsperren (`locked`, auch „Tresor fehlt“ → `no_vault`) · 4 nicht gefunden (`not_found`) ·
   5 mehrdeutig (`ambiguous`) · 6 noch in Benutzung (`in_use`) · 7 Schreibsperre nicht bekommen (`busy`).
-- **Nie in der Ausgabe:** Kennwörter, Passphrasen, private Schlüssel. Von Schlüsseln nur der Fingerabdruck.
+- **Nie in der Ausgabe:** Kennwörter, Passphrasen, private Schlüssel, das API-Token des RustDesk-Servers. Von Schlüsseln nur der Fingerabdruck.
 - **Vor jeder Änderung** legt die CLI unter der Schreibsperre eine Sicherung an:
   `Sicherungen\<tresorname>-cli-<JJJJMMTT-HHMMSS>.rmv` (die 20 neuesten bleiben). Ihr Pfad steht als `"backup"` in der
   Antwort. Beim Wechsel des Master-Passworts werden diese automatischen Sicherungen wie die Tagessicherungen entfernt;
@@ -51,11 +52,20 @@ ganzer Text. Kein Treffer → `not_found`. Mehrere → `ambiguous`, die Meldung 
 ### 2.2 Objekte in der Ausgabe
 Verbindung:
 ```json
-{"id":"…","name":"…","type":"rdp|ssh","host":"…","port":3389,"folder":"A / B","notes":"…","lastUsed":"…|null",
+{"id":"…","name":"…","type":"rdp|ssh|rustdesk","host":"…","port":3389,"folder":"A / B","notes":"…","lastUsed":"…|null",
  "credential":{"mode":"default|none|fixed","id":"…|null","label":"…|null"}}
 ```
 `port` ist der wirksame Port (Standard 3389/22, wenn keiner gesetzt ist). `credential.label` ist bei `default` die
 Bezeichnung der aktuell als Standard hinterlegten Anmeldung (oder `null`).
+Bei `rustdesk` ist `host` die RustDesk-ID ohne Leerzeichen, `port` ist `null`, `credential.mode` ist `none`, und am Ende steht
+zusätzlich `"fromServer":true|false` (mit einem Gerät des RustDesk-Servers verknüpft).
+
+Gerät vom RustDesk-Server:
+```json
+{"id":"100200301","name":"…","hostName":"…","user":"…","os":"…","group":"…","addressBooks":["…"],"tags":["…"],"notes":"…",
+ "lastOnline":"…|null","connection":"…|null"}
+```
+`connection` ist die Id der Verbindung, die es für dieses Gerät schon gibt.
 
 Zugangsdaten:
 ```json
@@ -73,18 +83,21 @@ Auffüllung, mit Vorsatz `SHA256:`), leer wenn keiner im Tresor liegt.
 | `list connections [--folder <pfad>]` | Ordner samt Unterordnern | `connections: […]` |
 | `list credentials` | | `credentials: […]` |
 | `list folders` | | `folders: ["A","A / B",…]` |
-| `add connection --type ssh\|rdp --name <n> --host <h> [--port <p>] [--folder "<A / B>"] [--credential "<bezeichnung\|id>" \| --credential-none] [--notes <t>]` | ohne `--credential`: Standard-Anmeldung | `connection`, `backup` |
+| `add connection --type ssh\|rdp\|rustdesk --name <n> --host <h\|RustDesk-ID> [--port <p>] [--folder "<A / B>"] [--credential "<bezeichnung\|id>" \| --credential-none] [--notes <t>]` | ohne `--credential`: Standard-Anmeldung | `connection`, `backup` |
 | `set connection <name\|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential "<bezeichnung\|id>" \| --credential-default \| --credential-none] [--notes <t>]` | nur angegebene Felder; `--port 0` = Standardport | `connection`, `backup` |
+| `list rustdesk [--search <t>]` | Geräte und Adressbücher vom Server lesen; nichts ändern | `devices: […]`, `complete`, `warnings: […]` |
+| `import rustdesk --all \| --id <RustDesk-ID> [--folder <pfad>] [--subfolders]` | als Verbindungen anlegen, vorhandene auslassen; `--subfolders`: je Gerätegruppe bzw. Adressbuch | `connections: […]` (die neuen), `skipped`, `warnings`, `backup` |
+| `sync rustdesk` | übernommene Verbindungen auffrischen ([RUSTDESK.md](RUSTDESK.md) §3.3) | `updated`, `missing: ["<Name>",…]`, `complete`, `warnings`, `backup` |
 | `delete connection <name\|id>` | mit Löschmarke | `deleted: {"id","name"}`, `backup` |
 | `add credential --label <l> --user <u> [--domain <d>] [--key-file <pfad>] [--password-stdin \| --bitwarden <id> \| --passbolt <id>]` | Kennwort nur über stdin (eine Zeile); `--key-file` wird nur verknüpft; mit `--bitwarden`/`--passbolt` ist `--user` freiwillig | `credential`, `backup` |
 | `add credential … --bitwarden <id>` bzw. `--passbolt <id>`, `set credential <bezeichnung\|id> …`, `list bitwarden`, `list passbolt` | Passwortmanager, siehe [PASSWORTMANAGER.md](PASSWORTMANAGER.md) §6 | `credential`, `backup` bzw. `entries` |
 | `delete credential <bezeichnung\|id> [--force]` | ohne `--force` Fehler `in_use`, wenn `assigned > 0`; mit `--force` nutzen diese Verbindungen danach den Standard | `deleted: {"id","label","assigned"}`, `backup` |
 | `backup` (auch `export`) | Kopie `Sicherungen\<tresorname>-<JJJJMMTT-HHMMSS>.rmv` | `backup` |
 
-Prüfungen wie im Fenster: Host (nur Zeichen von Hostnamen/IPs), Port 0–65535, Ordner normalisiert, Bezeichnung und
+Prüfungen wie im Fenster: Host (nur Zeichen von Hostnamen/IPs) bzw. RustDesk-ID ([RUSTDESK.md](RUSTDESK.md) §1), Port 0–65535, Ordner normalisiert, Bezeichnung und
 Name nicht leer.
 
-### 2.4 Einzelheiten (für beide Versionen gleich)
+### 2.4 Einzelheiten
 - **Aufruf:** nur `--option wert` (kein `--option=wert`), `--vault` nur vor dem Befehl. Unbekannte Optionen, fehlende
   Pflichtangaben, mehr als eine der `--credential…`-Optionen und jeder Prüffehler (Host, Port, leerer Name) → `usage`.
   Fehlermeldungen wiederholen nie Optionswerte.
@@ -92,6 +105,11 @@ Name nicht leer.
   Wurde der Tresor zwischen Entsperren und Schreiben unter ein anderes Master-Passwort gestellt → `locked`, nichts wird
   geschrieben. Die CLI erhöht nie die PBKDF2-Runden eines alten Tresors (das sperrte ein offenes Fenster aus).
 - **`set connection`** ohne Feldangabe → `usage`; mit Feldangabe wird immer geschrieben und `Modified` gesetzt.
+- **RustDesk:** `--port` und die `--credential…`-Optionen gibt es dort nicht → `usage`. Leerzeichen in der ID sind erlaubt und
+  werden entfernt. Adresse und Token kommen immer aus dem Tresor, es gibt dafür keine Option. Nicht eingerichtet, nicht erreichbar
+  oder Token abgelehnt → `error`; `import … --id` mit unbekannter ID → `not_found`. `complete:false` heißt, dass ein Teil nicht
+  gelesen werden konnte (`warnings` nennt ihn); `missing` ist dann leer. Gibt es nichts zu ändern, wird nicht geschrieben und
+  `backup` fehlt. Der Server wird vor der Schreibsperre abgefragt. Sitzungen startet die Kommandozeile nicht.
 - **Port:** der Standardport des Typs wird als 0 gespeichert, die Ausgabe zeigt den wirksamen Port. `--type` ohne
   Rücksicht auf Groß-/Kleinschreibung.
 - **`lastUsed`:** UTC `JJJJ-MM-TTTHH:MM:SS.ffffffZ` oder `null` (nie verbunden).
@@ -118,37 +136,22 @@ Name nicht leer.
 ## 3. UI Automation
 
 1. **Kein Dialog blockiert den Aufrufer.** Ein Klick (auch per UIA `Invoke`) kehrt sofort zurück; Rückfragen,
-   Meldungen, Unterdialoge und Dateidialoge öffnen sich danach. (WinForms: aus dem Handler heraus per `BeginInvoke`
-   öffnen; keine `MessageBox.Show` mehr, sondern eigene Dialoge. egui: Dialoge sind ohnehin Teil des nächsten Bilds.)
+   Meldungen, Unterdialoge und Dateidialoge öffnen sich danach. (Dialoge sind Teil des nächsten Bilds.)
 2. **Rückfragen und Meldungen** sind eigene Fenster/Dialoge mit Titel, dem Text als lesbarem Element und Knöpfen mit den
    Namen „Ja“/„Nein“ bzw. „OK“/„Abbrechen“. Der Text nennt das betroffene Objekt, z. B.
    `Zugangsdaten „m.muster (Schlüssel)“ löschen? 0 Verbindungen zugeordnet.`
-3. **Feste AutomationId und Name** für jedes Bedienelement (WinForms: `Name` + `AccessibleName`; egui/AccessKit:
-   `author_id` + Beschriftung). Keine aus Fensterhandles abgeleiteten Ids. Listen und Gitter geben ihren Inhalt samt
-   Spalten her (Name, Ordner, Host, Typ, Anmeldung).
+3. **Feste AutomationId und Name** für jedes Bedienelement (egui/AccessKit: `author_id` + Beschriftung). Listen geben ihren
+   Inhalt samt Spalten her (Name, Ordner, Host, Typ, Anmeldung).
+4. Dialoge sind Teil des Fensters (kein eigenes Fenster-Element); ihr Titel trägt die Id `lblDialogTitle`. Listeneinträge heißen
+   `credItem:<Id>`, `connItem:<Id>`, `deviceItem:<RustDesk-ID>` und `treeFolder:<Pfad>`, Reiter `tab:<Name>`. `btnConnect`, `btnEdit`,
+   `btnDuplicate` und `btnDelete` stehen im Detailbereich und sind erst da, wenn eine Verbindung gewählt ist (vorher den Eintrag
+   `connItem:<Id>` auswählen); `btnFiles` und `btnTerminal` nur bei RustDesk.
 
-### 3.1 AutomationIds (Mindestumfang, in beiden Versionen gleich, soweit es das Element gibt)
-| Bereich | Ids |
-|---|---|
-| Hauptfenster | `btnConnect`, `btnNew` (Rust: Menü) bzw. `btnNewRdp`/`btnNewSsh`/`btnNewFolder` (C#), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnCredentials`, `btnDefaults`, `btnMore`, `btnLock`, `txtSearch`, `treeFolders`, `lstConnections`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive` |
-| Zugangsdaten | `dlgCredentials`, `lstCredentials`, `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
-| Verbindung | `dlgConnection`, `cmbConnType` (Rust: `optConnRdp`/`optConnSsh`), `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
-| Rückfrage | `dlgConfirm`, `lblConfirmText`, `btnYes`, `btnNo` |
-| Meldung | `dlgMessage`, `lblMessageText`, `btnOk` |
-| Eingabe | `dlgInput`, `lblInputText`, `txtInput`, `btnOk`, `btnCancel` |
-
-`lblCredAssigned` trägt den Text „Fest zugeordnet: N Verbindung(en)“ (mit Zusatz „· Standard für RDP/SSH“).
-In der Rust-Version sind Dialoge Teil des Fensters (kein eigenes Fenster-Element): dort trägt der Titel die Id
-`lblDialogTitle`, Listeneinträge heißen `credItem:<Id>`, `connItem:<Id>` und `treeFolder:<Pfad>`, Reiter `tab:<Name>`.
-`btnConnect`, `btnEdit`, `btnDuplicate` und `btnDelete` stehen dort im Detailbereich und sind erst da, wenn eine Verbindung
-gewählt ist (vorher den Eintrag `connItem:<Id>` auswählen).
-Weitere Dialoge (Standard-Einstellungen, Import, Nextcloud, OneDrive, Passwort ändern, Sperrbildschirm) bekommen Ids
-nach demselben Muster (`btn…`, `txt…`, `cmb…`, `chk…`, `lst…`, `lbl…`, `dlg…`); die vollständige Liste steht im README
-der jeweiligen Version.
+Die vollständige Liste der AutomationIds steht im [README](../README.md).
 
 ## 4. Tests
 - CLI: jeder Befehl gegen eine **Kopie** eines Tresors (nie den echten), dazu: gleichzeitiges Schreiben von Fenster/zweitem
   Schreiber (Zusammenführen statt Überschreiben), Sperre `busy`, `in_use`/`--force`, keine Geheimnisse in der Ausgabe.
-- Kreuztest: Befehle der einen Version, `list …` der anderen auf derselben Datei → gleiche Objekte.
+- RustDesk: `list`, `import` und `sync` gegen `tools/mock_rustdesk.py`, das Token in keiner Ausgabe.
 - UIA: Zugangsdaten öffnen, Eintrag wählen, „Löschen“ per `Invoke`, Rückfrage per Snapshot lesen, „Ja“ per `Invoke` –
   ohne Zeitüberschreitung (z. B. mit agent-desktop), mit einem Test-Tresor über `--vault`.

@@ -34,7 +34,7 @@ mod win {
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 
     pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    pub const MARKER: &str = "RemoteManager";
+    pub const MARKER: &str = "RemoteManagerRustDesk";
     pub const PERSIST_SESSION: u32 = CRED_PERSIST_SESSION;
     pub const PERSIST_LOCAL_MACHINE: u32 = CRED_PERSIST_LOCAL_MACHINE;
     pub const TYPE_GENERIC: u32 = CRED_TYPE_GENERIC;
@@ -88,13 +88,29 @@ mod win {
         Ok(v)
     }
 
-    /// Wie C# ProtectedData mit Entropie "RemoteManager|<Zweck>"
+    /// Text aus HKEY_LOCAL_MACHINE lesen (64-Bit-Sicht); None = nicht vorhanden
+    pub fn registry_text(key: &str, value: &str) -> Option<String> {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        let (k, v) = (wide(key), wide(value));
+        let mut buf = vec![0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: Puffer und Länge gehören zusammen; RegGetValueW schließt den Text immer mit 0 ab
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) };
+        if r != 0 {
+            return None;
+        }
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..n]).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// DPAPI mit Entropie "RemoteManagerRustDesk|<Zweck>"
     pub fn protect(data: &[u8], purpose: &str) -> Result<Vec<u8>, String> {
-        dpapi(data, &format!("RemoteManager|{purpose}"), true)
+        dpapi(data, &format!("RemoteManagerRustDesk|{purpose}"), true)
     }
 
     pub fn unprotect(data: &[u8], purpose: &str) -> Result<Vec<u8>, String> {
-        dpapi(data, &format!("RemoteManager|{purpose}"), false)
+        dpapi(data, &format!("RemoteManagerRustDesk|{purpose}"), false)
     }
 
     // ---------- Proxy wie in den Windows-Internetoptionen ----------
@@ -128,7 +144,7 @@ mod win {
         }
         let (auto_detect, pac, manual, bypass) = (ie.fAutoDetect != 0, take(ie.lpszAutoConfigUrl), take(ie.lpszProxy), take(ie.lpszProxyBypass));
         if auto_detect || !pac.is_empty() {
-            let agent = wide("RemoteManager");
+            let agent = wide("RemoteManagerRustDesk");
             // SAFETY: einfache WinHTTP-Sitzung nur zum Auswerten der PAC-Datei, unten wieder geschlossen
             let session = unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, null(), null(), 0) };
             if !session.is_null() {
@@ -276,20 +292,20 @@ mod win {
         }
     }
 
-    /// Kennung der laufenden Instanz wie in der C#-Version (Program.cs): 6 Byte SHA-256 des Tresorpfads in Kleinbuchstaben
+    /// Kennung der laufenden Instanz (für den Mutex): 6 Byte SHA-256 des Tresorpfads in Kleinbuchstaben
     pub fn instance_id(vault: &Path) -> String {
         crate::vault::path_id(vault).0[..12].to_string()
     }
 
-    /// Schreibsperre am Tresor für „lesen → zusammenführen → schreiben“, gemeinsam mit der C#-Version
-    /// (docs/AUTOMATION.md §1): benannter Mutex „Local\RemoteManager-write-<InstanzId>“. Sie gilt, solange der Wert lebt.
+    /// Schreibsperre am Tresor für „lesen → zusammenführen → schreiben“, gemeinsam für Fenster und Kommandozeile
+    /// (docs/AUTOMATION.md §1): benannter Mutex „Local\RemoteManagerRustDesk-write-<InstanzId>“. Sie gilt, solange der Wert lebt.
     /// Ein Windows-Mutex gehört dem Thread, der ihn belegt hat: derselbe Thread bekäme ihn ein zweites Mal sofort, und
     /// freigeben darf nur er – das Handle (ein Zeiger) verhindert, dass die Sperre in einen anderen Thread wandert.
     pub struct WriteLock(windows_sys::Win32::Foundation::HANDLE);
 
-    /// Name des Mutex der Schreibsperre – in beiden Versionen gleich, sonst sperren sie sich nicht gegenseitig
+    /// Name des Mutex der Schreibsperre – Fenster und Kommandozeile müssen denselben benutzen
     pub fn write_lock_name(vault: &Path) -> String {
-        format!("Local\\RemoteManager-write-{}", instance_id(vault))
+        format!("Local\\RemoteManagerRustDesk-write-{}", instance_id(vault))
     }
 
     impl WriteLock {
@@ -346,7 +362,7 @@ mod win {
         }
     }
 
-    /// Signal „Fenster nach vorn holen“, das ein zweiter Start (C# oder Rust) an die laufende Instanz schickt
+    /// Signal „Fenster nach vorn holen“, das ein zweiter Start an die laufende Instanz schickt
     pub struct Activation(windows_sys::Win32::Foundation::HANDLE);
 
     // SAFETY: ein Ereignis-Handle darf von jedem Thread aus benutzt werden
@@ -361,15 +377,15 @@ mod win {
         }
     }
 
-    /// Einzelinstanz gemeinsam mit der C#-Version: benannter Mutex „Local\RemoteManager-<id>“ und Ereignis
-    /// „Local\RemoteManager-activate-<id>“. Ok = wir laufen als Erste (der Mutex bleibt bis Programmende belegt),
+    /// Einzelinstanz gemeinsam mit der C#-Version: benannter Mutex „Local\RemoteManagerRustDesk-<id>“ und Ereignis
+    /// „Local\RemoteManagerRustDesk-activate-<id>“. Ok = wir laufen als Erste (der Mutex bleibt bis Programmende belegt),
     /// Err = eine Instanz läuft schon und wurde gebeten, ihr Fenster nach vorn zu holen.
     pub fn claim_instance(vault: &Path) -> Result<Option<Activation>, ()> {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
         use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
         let id = instance_id(vault);
-        let (mutex_name, event_name) = (wide(&format!("Local\\RemoteManager-{id}")), wide(&format!("Local\\RemoteManager-activate-{id}")));
+        let (mutex_name, event_name) = (wide(&format!("Local\\RemoteManagerRustDesk-{id}")), wide(&format!("Local\\RemoteManagerRustDesk-activate-{id}")));
         unsafe {
             let mutex = CreateMutexW(null(), 1, mutex_name.as_ptr());
             // den Fehlercode sofort lesen – jede weitere Systemfunktion (auch das Freigeben von Speicher) kann ihn ändern
@@ -477,7 +493,7 @@ mod unix {
     pub fn store_auto_unlock(vault: &Path, key: &[u8; 32]) -> Result<(), String> {
         let (id, full) = crate::vault::path_id(vault);
         let mut child = Command::new("secret-tool")
-            .args(["store", &format!("--label=Remote Manager ({full})"), "application", "remote-manager", "vault", &id])
+            .args(["store", &format!("--label=Remote Manager RustDesk ({full})"), "application", "remote-manager-rustdesk", "vault", &id])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -493,7 +509,7 @@ mod unix {
 
     pub fn load_auto_unlock(vault: &Path) -> Option<[u8; 32]> {
         let (id, _) = crate::vault::path_id(vault);
-        let out = Command::new("secret-tool").args(["lookup", "application", "remote-manager", "vault", &id]).output().ok()?;
+        let out = Command::new("secret-tool").args(["lookup", "application", "remote-manager-rustdesk", "vault", &id]).output().ok()?;
         if !out.status.success() {
             return None;
         }
@@ -503,7 +519,7 @@ mod unix {
 
     pub fn clear_auto_unlock(vault: &Path) {
         let (id, _) = crate::vault::path_id(vault);
-        let _ = Command::new("secret-tool").args(["clear", "application", "remote-manager", "vault", &id]).output();
+        let _ = Command::new("secret-tool").args(["clear", "application", "remote-manager-rustdesk", "vault", &id]).output();
         let _ = std::fs::remove_file(super::auto_unlock_marker(vault));
     }
 }

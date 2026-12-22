@@ -1,5 +1,5 @@
 @echo off
-rem Baut den Remote Manager (Rust) unter Windows und legt die Programme in dist\windows ab.
+rem Baut Remote Manager RustDesk unter Windows und legt die Programme in dist\windows ab.
 rem Mit der GNU-Toolchain (rustup ohne Visual Studio) werden zwei kleine Hilfsprogramme aus tools\dlltool-shim
 rem genutzt: dlltool-shim (Importbibliotheken per lld-link) und gcc-lld (Linken mit lld statt GNU-ld).
 rem Mit der MSVC-Toolchain reicht ein normales „cargo build --release“.
@@ -19,11 +19,11 @@ set "RUSTFLAGS=-C dlltool=%SHIMS%\dlltool-shim.exe -C linker=%SHIMS%\gcc-lld.exe
 :build
 cargo build --release || goto :fail
 if not exist dist\windows mkdir dist\windows
-copy /y target\release\remote-manager.exe dist\windows\ >nul || goto :fail
-copy /y target\release\remote-manager-ssh.exe dist\windows\ >nul || goto :fail
-copy /y target\release\remote-manager-cli.exe dist\windows\ >nul || goto :fail
+copy /y target\release\remote-manager-rustdesk.exe dist\windows\ >nul || goto :fail
+copy /y target\release\remote-manager-rustdesk-ssh.exe dist\windows\ >nul || goto :fail
+copy /y target\release\remote-manager-rustdesk-cli.exe dist\windows\ >nul || goto :fail
 echo.
-echo Fertig: %CD%\dist\windows\remote-manager.exe
+echo Fertig: %CD%\dist\windows\remote-manager-rustdesk.exe
 exit /b 0
 
 :fail

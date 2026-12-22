@@ -107,7 +107,7 @@ fn two_machines() {
     std::fs::create_dir_all(dir.join("a")).unwrap();
     std::fs::create_dir_all(dir.join("b")).unwrap();
     let mut a = Vault::create(&dir.join("a").join("vault.rmv"), "Gemeinsam-12345").unwrap();
-    let base = Config { server: login.server.clone(), user: login.user.clone(), remote_path: "RemoteManager/Test Tresor.rmv".into(), ..Default::default() };
+    let base = Config { server: login.server.clone(), user: login.user.clone(), remote_path: "RemoteManagerRustDesk/Test Tresor.rmv".into(), ..Default::default() };
     let (mut ca, mut cb) = (base.clone(), base.clone());
 
     // A lädt zuerst hoch (Ordner wird angelegt)

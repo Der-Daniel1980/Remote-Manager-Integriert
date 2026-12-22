@@ -1,4 +1,4 @@
-//! Programmsymbol: Plausibilität und packaging/remote-manager.png aktuell halten
+//! Programmsymbol: Plausibilität und packaging/remote-manager-rustdesk.png aktuell halten
 //! (neu schreiben: RM_WRITE_ICON=1 cargo test --test icon)
 
 #[path = "../src/icon.rs"]
@@ -16,9 +16,9 @@ fn icon() {
     assert_eq!(icon::dib(48).len(), 40 + 48 * 48 * 4 + 8 * 48);
 
     let png = icon::png(256);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging").join("remote-manager.png");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging").join("remote-manager-rustdesk.png");
     if std::env::var_os("RM_WRITE_ICON").is_some() {
         std::fs::write(&path, &png).unwrap();
     }
-    assert!(std::fs::read(&path).unwrap() == png, "packaging/remote-manager.png ist veraltet – mit RM_WRITE_ICON=1 cargo test --test icon neu schreiben");
+    assert!(std::fs::read(&path).unwrap() == png, "packaging/remote-manager-rustdesk.png ist veraltet – mit RM_WRITE_ICON=1 cargo test --test icon neu schreiben");
 }

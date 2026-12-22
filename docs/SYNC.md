@@ -1,7 +1,7 @@
-# Ordner, Nextcloud- und OneDrive-Abgleich – gemeinsame Spezifikation (C# und Rust)
+# Ordner, Nextcloud- und OneDrive-Abgleich
 
-Beide Versionen (C# und Rust) MÜSSEN sich exakt daran halten,
-weil sie denselben Tresor lesen, schreiben und über Nextcloud bzw. OneDrive abgleichen.
+Format und Regeln stammen vom Remote Manager ohne RustDesk und gelten hier genauso; Tresor und Abgleichsdatei sind aber getrennt und
+haben eine eigene Kennung ([RUSTDESK.md](RUSTDESK.md) §1). Wo unten „C#“ steht, ist dessen frühere Windows-Version gemeint.
 
 ## 1. Datenmodell-Erweiterungen (im verschlüsselten Tresorinhalt)
 
@@ -11,11 +11,12 @@ Neue Felder werden jeweils **am Ende** der bestehenden Klasse/Elementliste angeh
 |---|---|---|---|
 | `Credential` | `<Modified>` | Zeitstempel UTC, siehe §1.1 | letzte inhaltliche Änderung dieser Anmeldung |
 | `Connection` | `<Modified>` | Zeitstempel UTC | letzte inhaltliche Änderung (NICHT bei „Zuletzt verbunden“) |
-| `RemoteManagerData` | `<Folders><Folder>Pfad</Folder>…</Folders>` | Liste von Ordnerpfaden | ausdrücklich angelegte Ordner (auch leere) |
-| `RemoteManagerData` | `<Deleted><Tombstone Id="…" When="…" />…</Deleted>` | Liste | Löschmarken |
-| `RemoteManagerData` | `<SettingsModified>` | Zeitstempel UTC | letzte Änderung an Standard-Einstellungen, Standard-Zugangsdaten, CredentialCleanup, RdpLaunchMode |
+| `RemoteManagerRustDeskData` | `<Folders><Folder>Pfad</Folder>…</Folders>` | Liste von Ordnerpfaden | ausdrücklich angelegte Ordner (auch leere) |
+| `RemoteManagerRustDeskData` | `<Deleted><Tombstone Id="…" When="…" />…</Deleted>` | Liste | Löschmarken |
+| `RemoteManagerRustDeskData` | `<SettingsModified>` | Zeitstempel UTC | letzte Änderung an Standard-Einstellungen, Standard-Zugangsdaten, CredentialCleanup, RdpLaunchMode |
 
-Reihenfolge der Elemente in `RemoteManagerData` danach: … `RdpLaunchMode`, `Folders`, `Deleted`, `SettingsModified`.
+Reihenfolge der Elemente in `RemoteManagerRustDeskData` danach: … `RdpLaunchMode`, `Folders`, `Deleted`, `SettingsModified`, `RustDeskServer`, `RustDeskToken`,
+`RustDeskAllowHttp`.
 Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `Notes`, `Modified`.
 
 ### 1.1 Zeitstempel
@@ -67,7 +68,7 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
      der anderen (dort wurde der Verweis nur nach Regel 6 zurückgesetzt, ohne `Modified` zu ändern). Danach dieselbe Löschmarken-Prüfung wie oben.
    - Reihenfolge der Liste: lokale Reihenfolge, neue entfernte Einträge hinten anhängen.
 3. Einstellungen (RdpDefaults, SshDefaults, DefaultRdpCredentialId, DefaultSshCredentialId, CredentialCleanup,
-   RdpLaunchMode, SettingsModified): komplett von der Seite mit neuerem `SettingsModified` (Gleichstand: lokal,
+   RdpLaunchMode, RustDeskServer, RustDeskToken, RustDeskAllowHttp, SettingsModified): komplett von der Seite mit neuerem `SettingsModified` (Gleichstand: lokal,
    für die beiden `Default*CredentialId` aber wie bei `CredentialId` in Regel 2).
 4. `Folders`: Vereinigung beider Listen, ohne Pfade mit Löschmarke `folder:<Pfad>` – außer es gibt `folder+:<Pfad>` mit
    echt neuerem `When` (Ordner nach dem Löschen neu angelegt).
@@ -77,7 +78,7 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
 ## 4. Nextcloud-Verbindung
 
 ### 4.1 Lokale Konfiguration (außerhalb des Tresors, wird vor dem Entsperren gebraucht)
-Datei `nextcloud.xml` im lokalen Ordner (Windows `%LOCALAPPDATA%\RemoteManager`, Linux `~/.local/share/remote-manager`),
+Datei `nextcloud.xml` im lokalen Ordner (Windows `%LOCALAPPDATA%\RemoteManagerRustDesk`, Linux `~/.local/share/remote-manager-rustdesk`),
 **je Tresor** (Dateiname `nextcloud-<TresorId>.xml`, TresorId wie beim Auto-Entsperren: SHA-256 des Tresorpfads in
 Kleinbuchstaben, erste 8 Bytes als Hex in Großbuchstaben):
 
@@ -85,17 +86,17 @@ Kleinbuchstaben, erste 8 Bytes als Hex in Großbuchstaben):
 <NextcloudConfig>
   <Server>https://cloud.example.de</Server>      <!-- ohne Schrägstrich am Ende -->
   <User>loginName aus der Anmeldung</User>
-  <RemotePath>RemoteManager/vault.rmv</RemotePath>
+  <RemotePath>RemoteManagerRustDesk/vault-rustdesk.rmv</RemotePath>
   <ETag>"…"</ETag>                                <!-- ETag des zuletzt abgeglichenen Stands, leer = nie -->
   <Pending>true|false</Pending>                    <!-- lokale Änderungen noch nicht hochgeladen -->
 </NextcloudConfig>
 ```
 Das App-Passwort liegt NICHT in dieser Datei: Windows DPAPI (CurrentUser) in `nextcloud-<TresorId>.bin`, Entropie
-`RemoteManager|Nextcloud|<voller Tresorpfad klein>`; Linux `secret-tool store … application remote-manager nextcloud <TresorId>`.
+`RemoteManagerRustDesk|Nextcloud|<voller Tresorpfad klein>`; Linux `secret-tool store … application remote-manager-rustdesk nextcloud <TresorId>`.
 Nur `https://` zulassen (Ausnahme `http://localhost`/`http://127.0.0.1` für Tests).
 
 ### 4.2 Anmeldung (Nextcloud Login Flow v2)
-1. `POST {Server}/index.php/login/v2` (Header `User-Agent: RemoteManager`) → JSON `{"poll":{"token":"…","endpoint":"…"},"login":"…"}`.
+1. `POST {Server}/index.php/login/v2` (Header `User-Agent: RemoteManagerRustDesk`) → JSON `{"poll":{"token":"…","endpoint":"…"},"login":"…"}`.
 2. `login`-URL im Browser öffnen.
 3. Alle 2 s `POST {endpoint}` mit Formular `token=<token>` (Content-Type `application/x-www-form-urlencoded`), bis HTTP 200 →
    JSON `{"server":"…","loginName":"…","appPassword":"…"}`; HTTP 404 = noch nicht angemeldet. Abbruch nach 10 Minuten
@@ -139,7 +140,7 @@ für bis zu 3 Versuche:
                geschrieben → nächster Versuch (unsere Änderungen sind lokal vorhanden und werden erneut zusammengeführt)
 nach 3 Versuchen: Fehler „mehrfach gleichzeitig geändert“, nächster Anlass gleicht erneut ab
 ```
-Ergänzungen (beide Versionen):
+Ergänzungen:
 - „Inhaltlich gleich“ = Listen nach Id/Schlüssel sortiert verglichen, Zeitstempel als Zeitpunkt (nicht als Text: beide
   Versionen schreiben denselben Zeitpunkt verschieden) und Zeilenenden vereinheitlicht. Entspricht das Merge-Ergebnis dem entfernten Stand,
   wird es nur lokal übernommen und NICHT hochgeladen – sonst laden zwei Rechner endlos gegenseitig hoch.
@@ -166,7 +167,7 @@ Ergänzungen (beide Versionen):
   nächster Versuch beim nächsten Anlass. 401 → Hinweis „Nextcloud-Anmeldung erneuern“.
 
 ### 4.5 Einrichten / Neuer Rechner
-- „Nextcloud verbinden“ (Menü Mehr): Server eingeben → Login Flow → Pfad (Vorschlag `RemoteManager/vault.rmv`) →
+- „Nextcloud verbinden“ (Menü Mehr): Server eingeben → Login Flow → Pfad (Vorschlag `RemoteManagerRustDesk/vault-rustdesk.rmv`) →
   sofort abgleichen (entfernt vorhanden: zusammenführen; nicht vorhanden: hochladen).
   Vorher Master-Passwort bestätigen lassen; ist es kürzer als 12 Zeichen, deutlich empfehlen, es zu ändern
   (die Datei liegt dann auf einem fremden Server).
@@ -187,7 +188,7 @@ ist §4.4 (der **Inhalt** entscheidet, zusammenführen nach §3, nach dem Schrei
 können gleichzeitig verbunden sein; abgeglichen wird nacheinander, jedes Ziel hat eigenen Status, ETag und `Pending`.
 Wo in §4.4 „Nextcloud“ steht, gilt für OneDrive dasselbe mit den Lese-/Schreibregeln aus §6.2 bzw. §6.3.
 
-Es gibt zwei Wege. Beide zeigen bei gleichen Vorgaben auf **dieselbe Datei** (`RemoteManager/vault.rmv` unter der
+Es gibt zwei Wege. Beide zeigen bei gleichen Vorgaben auf **dieselbe Datei** (`RemoteManagerRustDesk/vault-rustdesk.rmv` unter der
 OneDrive-Wurzel) – ein Rechner mit OneDrive-Client kann den Ordner-Weg nutzen, ein anderer (z. B. Linux) die
 Direkt-Anmeldung.
 
@@ -197,23 +198,23 @@ Datei `onedrive-<TresorId>.xml` im lokalen Ordner (wie §4.1):
 ```xml
 <OneDriveConfig>
   <Mode>folder|graph</Mode>
-  <File>C:\Users\…\OneDrive - Firma\RemoteManager\vault.rmv</File>  <!-- nur folder: voller Pfad der Abgleichsdatei -->
+  <File>C:\Users\…\OneDrive - Firma\RemoteManagerRustDesk\vault-rustdesk.rmv</File>  <!-- nur folder: voller Pfad der Abgleichsdatei -->
   <ClientId>00000000-0000-0000-0000-000000000000</ClientId>          <!-- nur graph: Anwendungs-ID der App-Registrierung -->
   <Tenant>common</Tenant>            <!-- nur graph: common | organizations | consumers | Domäne | Verzeichnis-ID -->
   <Account>Anzeigename</Account>     <!-- nur graph, nur zur Anzeige -->
-  <RemotePath>RemoteManager/vault.rmv</RemotePath>                   <!-- nur graph: Pfad ab der OneDrive-Wurzel -->
+  <RemotePath>RemoteManagerRustDesk/vault-rustdesk.rmv</RemotePath>                   <!-- nur graph: Pfad ab der OneDrive-Wurzel -->
   <ETag>…</ETag>
   <Pending>true|false</Pending>
 </OneDriveConfig>
 ```
 Nicht benutzte Elemente bleiben leer. Das Refresh-Token (nur graph) liegt NICHT in dieser Datei: Windows DPAPI
-(CurrentUser) in `onedrive-<TresorId>.bin`, Entropie `RemoteManager|OneDrive|<voller Tresorpfad klein>`; Linux
-`secret-tool store … application remote-manager onedrive <TresorId>`.
+(CurrentUser) in `onedrive-<TresorId>.bin`, Entropie `RemoteManagerRustDesk|OneDrive|<voller Tresorpfad klein>`; Linux
+`secret-tool store … application remote-manager-rustdesk onedrive <TresorId>`.
 
 ### 6.2 Ordner-Weg (`Mode=folder`)
 Die Abgleichsdatei liegt in einem Ordner, den ein OneDrive-Client synchronisiert (Windows: der eingebaute; Linux: z. B.
 `onedrive` von abraunegg oder ein rclone-Mount). Das Programm selbst spricht nicht mit Microsoft.
-- Vorschlag für `File`: `<OneDrive-Ordner>\RemoteManager\vault.rmv`; OneDrive-Ordner aus den Umgebungsvariablen
+- Vorschlag für `File`: `<OneDrive-Ordner>\RemoteManagerRustDesk\vault-rustdesk.rmv`; OneDrive-Ordner aus den Umgebungsvariablen
   `OneDriveCommercial`, sonst `OneDrive`, sonst `OneDriveConsumer` (Windows) bzw. `~/OneDrive` (Linux).
 - `File` darf nicht der lokale Tresor selbst sein (gleicher Pfad) – der Abgleich braucht zwei getrennte Dateien.
 - ETag = SHA-256 des Dateiinhalts als Hex in Kleinbuchstaben.
@@ -226,7 +227,7 @@ Die Abgleichsdatei liegt in einem Ordner, den ein OneDrive-Client synchronisiert
   leer). Fehlt mehr oder fehlt er später, ist OneDrive verschoben oder nicht eingehängt → Fehler statt eines neuen
   Ordners, den niemand überträgt.
 - Nachsehen: ohne Wartezeit erneut lesen und byte-genau vergleichen.
-- Konfliktkopien des OneDrive-Clients (`vault-RECHNERNAME.rmv`) werden nicht ausgewertet: der betroffene Rechner hat
+- Konfliktkopien des OneDrive-Clients (`vault-rustdesk-RECHNERNAME.rmv`) werden nicht ausgewertet: der betroffene Rechner hat
   seine Änderungen lokal und führt sie beim nächsten Abgleich wieder zusammen (wie §4.4 „heilt sich“).
 
 ### 6.3 Direkt-Anmeldung (`Mode=graph`, Microsoft Graph)
@@ -276,7 +277,7 @@ Graph-Dateizugriff, `POST /_sticky` und `POST /_inject?path=…` wie beim Nextcl
 
 ### 6.4 Einrichten
 - Menü „Mehr“: „OneDrive verbinden …“ → Weg wählen. Ordner-Weg: Datei wählen/bestätigen. Direkt: Anwendungs-ID und
-  Mandant eingeben → Anmeldung im Browser → Pfad (Vorschlag `RemoteManager/vault.rmv`). Danach wie §4.5: Master-Passwort
+  Mandant eingeben → Anmeldung im Browser → Pfad (Vorschlag `RemoteManagerRustDesk/vault-rustdesk.rmv`). Danach wie §4.5: Master-Passwort
   bestätigen (Hinweis bei weniger als 12 Zeichen), verknüpfte Schlüsseldateien anbieten, sofort abgleichen.
 - Sperrbildschirm ohne lokalen Tresor: „Aus OneDrive laden“ (Ordner-Weg: Datei wählen; Direkt: Anmeldung + Pfad).
 - „OneDrive trennen“: Konfiguration und Refresh-Token lokal löschen (die Datei in OneDrive bleibt).

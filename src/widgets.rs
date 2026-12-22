@@ -5,6 +5,10 @@ use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use rmcore::model::*;
 use rmcore::options::{self, Kind, OptDef};
 
+/// Name des Programms in Titeln und Meldungen
+pub const APP_NAME: &str = "Remote Manager RustDesk";
+pub const WINDOW_TITLE: &str = "Remote Manager RustDesk – RDP, SSH & RustDesk";
+
 // ---------------- Farbschema ----------------
 
 /// Farben eines Modus. Textfarben haben auf ihren Flächen mindestens 4,5:1 Kontrast (Test `contrast`).
@@ -38,9 +42,10 @@ pub struct Palette {
     pub select: Color32,
     pub ok: Color32,
     pub err: Color32,
-    /// Marken RDP / SSH: Schrift und Fläche
+    /// Marken RDP / SSH / RustDesk: Schrift und Fläche
     pub rdp: (Color32, Color32),
     pub ssh: (Color32, Color32),
+    pub rustdesk: (Color32, Color32),
     /// Ordnersymbol: Rücken und Vorderseite
     pub folder: (Color32, Color32),
 }
@@ -72,6 +77,7 @@ pub const LIGHT: Palette = Palette {
     err: rgb(185, 28, 28),
     rdp: (rgb(29, 78, 216), rgb(222, 234, 255)),
     ssh: (rgb(4, 102, 74), rgb(211, 245, 230)),
+    rustdesk: (rgb(154, 52, 18), rgb(255, 232, 214)),
     folder: (rgb(217, 141, 14), rgb(250, 190, 60)),
 };
 
@@ -98,6 +104,7 @@ pub const DARK: Palette = Palette {
     err: rgb(252, 129, 129),
     rdp: (rgb(154, 193, 255), rgb(29, 49, 90)),
     ssh: (rgb(110, 231, 183), rgb(17, 63, 51)),
+    rustdesk: (rgb(253, 186, 116), rgb(80, 42, 20)),
     folder: (rgb(201, 138, 22), rgb(240, 184, 64)),
 };
 
@@ -171,7 +178,7 @@ pub struct Look {
 pub const ZOOM_STEPS: [(f32, &str); 3] = [(1.0, "Normal"), (1.15, "Groß"), (1.3, "Sehr groß")];
 
 /// Fenstergröße beim Start und kleinste Fenstergröße, in Punkten – also in Schriftgrößen gerechnet: mit größerer Schrift
-/// wächst auch das kleinste Fenster, damit jeder Dialog hineinpasst (Test `dialogs_keep_their_size_and_fit_on_screen`).
+/// wächst auch das kleinste Fenster, damit jeder Dialog hineinpasst (Tests `dialogs_fit_…`).
 pub const START_SIZE: [f32; 2] = [1200.0, 720.0];
 pub const MIN_SIZE: [f32; 2] = [900.0, 560.0];
 
@@ -510,6 +517,8 @@ pub enum Icon {
     Tray,
     Monitor,
     Terminal,
+    /// zwei Bildschirme: Fernwartung über RustDesk
+    Remote,
     Eye,
     Folder,
     Sort,
@@ -604,6 +613,11 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: Icon, color: Col
             path(&[(-6.0, -4.5), (-1.5, 0.0), (-6.0, 4.5)], false);
             path(&[(0.8, 4.8), (6.5, 4.8)], false);
         }
+        Icon::Remote => {
+            painter.rect_stroke(rect(-7.5, -6.0, 3.0, 1.0), 2, line, egui::StrokeKind::Middle);
+            painter.rect_filled(rect(-1.0, -1.8, 7.8, 5.2), 2, color);
+            path(&[(1.4, 7.0), (5.4, 7.0)], false);
+        }
         Icon::Eye => {
             let arc = |sign: f32| -> Vec<egui::Pos2> { (0..=16).map(|i| i as f32 / 16.0).map(|t| c + egui::vec2(-7.0 + 14.0 * t, sign * 4.6 * (t * std::f32::consts::PI).sin())).collect() };
             painter.line(arc(-1.0), line);
@@ -665,14 +679,19 @@ pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::PLACEHOLDER).size().x + 2.0 * ui.spacing().button_padding.x
 }
 
-/// Kachel mit Symbol für die Art einer Verbindung (RDP: Bildschirm, SSH: Konsole); `strong`: kräftig, auf der Auswahlfarbe
-pub fn paint_kind_tile(painter: &egui::Painter, rect: egui::Rect, rdp: bool, strong: bool, p: &Palette) {
-    let (mut fg, mut bg) = if rdp { p.rdp } else { p.ssh };
+/// Kachel mit Symbol für die Art einer Verbindung (RDP: Bildschirm, SSH: Konsole, RustDesk: zwei Bildschirme); `strong`:
+/// kräftig, auf der Auswahlfarbe
+pub fn paint_kind_tile(painter: &egui::Painter, rect: egui::Rect, kind: &str, strong: bool, p: &Palette) {
+    let ((mut fg, mut bg), icon) = match kind {
+        RDP => (p.rdp, Icon::Monitor),
+        RUSTDESK => (p.rustdesk, Icon::Remote),
+        _ => (p.ssh, Icon::Terminal),
+    };
     if strong {
         std::mem::swap(&mut fg, &mut bg);
     }
     painter.rect_filled(rect, (rect.width() * 0.26) as u8, bg);
-    paint_icon(painter, rect.center(), if rdp { Icon::Monitor } else { Icon::Terminal }, fg);
+    paint_icon(painter, rect.center(), icon, fg);
 }
 
 /// Einzeilig gesetzter Text, bei Platzmangel mit „…“ gekürzt
@@ -917,6 +936,7 @@ mod tests {
                 ("Fehler auf Band", p.err, p.band),
                 ("Marke RDP", p.rdp.0, p.rdp.1),
                 ("Marke SSH", p.ssh.0, p.ssh.1),
+                ("Marke RustDesk", p.rustdesk.0, p.rustdesk.1),
             ];
             for (what, fg, bg) in pairs {
                 let c = contrast(fg, bg);

@@ -71,7 +71,7 @@ def main():
         texts.setdefault(read(os.path.join(zig, rel)), []).append(title)
 
     line = '=' * 80
-    parts = ['Im Remote Manager einkompilierte Bibliotheken und ihre Lizenztexte.\n'
+    parts = ['In Remote Manager RustDesk einkompilierte Bibliotheken und ihre Lizenztexte.\n'
              'Erzeugt mit tools/licenses.py – nicht von Hand ändern.\n'
              'Rust-Standardbibliothek: siehe rust-standardbibliothek.html']
     if missing:

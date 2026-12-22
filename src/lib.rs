@@ -1,5 +1,6 @@
-//! Kern des Remote Managers: Tresor, Datenmodell, Optionen und Start von RDP-/SSH-Sitzungen.
-//! Das Tresorformat ist kompatibel zur C#-Version, beide können dieselbe Datei öffnen.
+//! Kern des Remote Managers mit RustDesk: Tresor, Datenmodell, Optionen, Start von RDP-, SSH- und RustDesk-Sitzungen,
+//! Geräteliste des RustDesk-Servers. Der Tresor hat ein eigenes Format; der des Remote Managers ohne RustDesk wird nur
+//! gelesen (`takeover`).
 
 pub mod cli;
 pub mod cmdline;
@@ -16,8 +17,11 @@ pub mod platform;
 pub mod pm;
 pub mod rdp;
 pub mod remote;
+pub mod rdserver;
+pub mod rustdesk;
 pub mod secrets;
 pub mod sshpkg;
 pub mod sync;
+pub mod takeover;
 pub mod vault;
 pub mod xml;

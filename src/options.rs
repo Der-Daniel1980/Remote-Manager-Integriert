@@ -1,4 +1,4 @@
-//! Optionskatalog – Schlüssel und Werkseinstellungen identisch zur C#-Version.
+//! Optionskatalog für RDP und SSH. RustDesk hat hier keine Optionen – Anzeige, Ton usw. regelt der RustDesk-Client selbst.
 //! Jede Verbindung speichert nur Abweichungen; alles andere kommt aus den Standard-Einstellungen.
 
 use crate::model::*;
@@ -140,7 +140,11 @@ pub static SSH_OPTIONS: &[OptDef] = &[
 ];
 
 pub fn for_kind(kind: &str) -> &'static [OptDef] {
-    if kind == RDP { RDP_OPTIONS } else { SSH_OPTIONS }
+    match kind {
+        RDP => RDP_OPTIONS,
+        RUSTDESK => &[],
+        _ => SSH_OPTIONS,
+    }
 }
 
 pub fn find(kind: &str, key: &str) -> Option<&'static OptDef> {

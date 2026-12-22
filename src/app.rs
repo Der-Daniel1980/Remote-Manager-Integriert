@@ -3,6 +3,7 @@
 
 use crate::dialogs::*;
 use crate::pmui::*;
+use crate::rdui::{DeviceDlg, TakeoverDlg};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::launch::{Job, Launcher, Msg};
@@ -12,7 +13,7 @@ use rmcore::remote::Remote;
 use rmcore::sync::Outcome as SyncOutcome;
 use rmcore::vault::{Vault, VaultError};
 use rmcore::pm::{self, Mfa, PmError, Provider};
-use rmcore::{nextcloud, onedrive};
+use rmcore::{nextcloud, onedrive, rdserver, rustdesk, takeover};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -74,7 +75,7 @@ pub struct App {
     clipboard: Option<arboard::Clipboard>,
     clear_clipboard_at: Option<(Instant, String)>,
     /// Verbindungen, die nach einer Rückfrage (Windows-Anmeldung) noch gestartet werden sollen
-    pending_connect: Vec<(String, Option<Credential>)>,
+    pending_connect: Vec<(String, Option<Credential>, rustdesk::Action)>,
     view: View,
     /// gewählter Ordner im Baum ("" = alle)
     selected_folder: String,
@@ -698,6 +699,10 @@ impl App {
             ui.close();
         }
         ui.separator();
+        if ui.button("Aus Remote Manager übernehmen …").aid("btnTakeoverOpen").on_hover_text("Tresor des Remote Managers ohne RustDesk lesen").clicked() {
+            self.open_takeover();
+            ui.close();
+        }
         if ui.button("Aus mRemoteNG importieren …").clicked() {
             self.dialogs.push(Dialog::Import(Box::new(ImportDlg::new())));
             ui.close();
@@ -727,7 +732,7 @@ impl App {
         ui.menu_button("Darstellung", |ui| self.look_controls(ui));
         if ui.button("Info").clicked() {
             let text = format!(
-                "Remote Manager {} (Rust)\n\nVerwaltet RDP- und SSH-Verbindungen und startet echte Sitzungen ({}).\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden) – kompatibel zur Windows-Version (C#).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
+                "{APP_NAME} {}\n\nVerwaltet RDP-, SSH- und RustDesk-Verbindungen und startet echte Sitzungen ({}, RustDesk-Client).\nEigenständiges Programm, kein Produkt von RustDesk.\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
                 env!("CARGO_PKG_VERSION"),
                 if cfg!(windows) { "mstsc, OpenSSH im Windows Terminal" } else { "FreeRDP, OpenSSH in Konsole" },
                 self.vault_path.display()
@@ -741,8 +746,8 @@ impl App {
         let p = palette(ui);
         let d = self.data();
         let left = if self.status.is_empty() {
-            let rdp = d.connections.iter().filter(|c| c.is_rdp()).count();
-            format!("{rdp} RDP  ·  {} SSH  ·  {} Zugangsdaten", d.connections.len() - rdp, d.credentials.len())
+            let n = |kind: &str| d.connections.iter().filter(|c| c.kind == kind).count();
+            format!("{} RDP  ·  {} SSH  ·  {} RustDesk  ·  {} Zugangsdaten", n(RDP), n(SSH), n(RUSTDESK), d.credentials.len())
         } else {
             self.status.clone()
         };
@@ -809,6 +814,8 @@ impl App {
         match act {
             "connect" => self.connect_selected(None),
             "connect-as" => self.connect_selected(Some(cred.unwrap_or_default())),
+            "files" => self.start_selected(None, rustdesk::Action::Files),
+            "terminal" => self.start_selected(None, rustdesk::Action::Terminal),
             "edit" => self.edit_selected(),
             "dup" => self.duplicate_selected(),
             "delete" => self.delete_selected(),
@@ -915,6 +922,27 @@ impl App {
         self.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(c, true))));
     }
 
+    /// Geräteliste vom RustDesk-Server; ist er eingerichtet, wird sie gleich geholt
+    fn open_devices(&mut self, ctx: &egui::Context) {
+        let mut d = DeviceDlg::new();
+        d.load(ctx, self.data());
+        self.dialogs.push(Dialog::Devices(Box::new(d)));
+    }
+
+    fn open_takeover(&mut self) {
+        let d = self.data();
+        let empty = d.connections.is_empty() && d.credentials.is_empty();
+        self.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::new(empty, takeover::default_file()))));
+    }
+
+    /// Meldung im offenen Dialog der Geräteliste
+    fn device_note(&mut self, text: String) {
+        match self.dialogs.last_mut() {
+            Some(Dialog::Devices(d)) => d.note = text,
+            _ => self.status = text,
+        }
+    }
+
     fn single_selected(&self) -> Option<Connection> {
         if self.selected.len() != 1 {
             return None;
@@ -935,6 +963,8 @@ impl App {
             c.name = format!("{} (Kopie)", c.name);
             c.last_used = NEVER.into();
             c.modified = now_utc();
+            // die Kopie gehört dem Benutzer; dem Server folgt nur das Original
+            c.server = None;
             self.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(c, true))));
         }
     }
@@ -955,9 +985,14 @@ impl App {
 
     /// override: Some(Credential::default()) = ohne Zugangsdaten
     fn connect_selected(&mut self, override_cred: Option<Credential>) {
-        let ids: Vec<String> = self.selected.iter().cloned().collect();
+        self.start_selected(override_cred, rustdesk::Action::Control);
+    }
+
+    /// `action`: was RustDesk öffnen soll; Dateiübertragung und Terminal gibt es nur dort, andere Verbindungen bleiben aus
+    fn start_selected(&mut self, override_cred: Option<Credential>, action: rustdesk::Action) {
+        let ids: Vec<String> = self.data().connections.iter().filter(|c| self.selected.contains(&c.id) && (action == rustdesk::Action::Control || c.is_rustdesk())).map(|c| c.id.clone()).collect();
         for id in ids {
-            self.pending_connect.push((id, override_cred.clone()));
+            self.pending_connect.push((id, override_cred.clone(), action));
         }
         self.process_pending(None);
     }
@@ -966,13 +1001,14 @@ impl App {
     fn process_pending(&mut self, decision: Option<bool>) {
         let mut decision = decision;
         let mut started = false;
-        while let Some((id, over)) = self.pending_connect.first().cloned() {
+        while let Some((id, over, action)) = self.pending_connect.first().cloned() {
             let Some(v) = self.vault.as_mut() else { return };
             let Some(c) = v.data.connections.iter().find(|c| c.id == id).cloned() else {
                 self.pending_connect.remove(0);
                 continue;
             };
             let cred = match &over {
+                _ if c.is_rustdesk() => None,
                 Some(o) if o.id.is_empty() => None,
                 Some(o) => Some(o.clone()),
                 None => v.data.resolve_credential(&c).cloned(),
@@ -1008,7 +1044,7 @@ impl App {
                 }
                 continue;
             }
-            self.start_now(c, cred);
+            self.start_now(c, cred, action);
             started = true;
         }
         let _ = decision;
@@ -1019,14 +1055,14 @@ impl App {
     }
 
     /// Verbindung jetzt starten und „Zuletzt verbunden“ setzen (speichern muss der Aufrufer)
-    fn start_now(&mut self, c: Connection, cred: Option<Credential>) {
+    fn start_now(&mut self, c: Connection, cred: Option<Credential>, action: rustdesk::Action) {
         let Some(v) = self.vault.as_mut() else { return };
         if let Some(stored) = v.data.connections.iter_mut().find(|x| x.id == c.id) {
             stored.touch();
         }
         let opts = Resolved::new(&v.data, &c);
         self.status = format!("Starte {} „{}“ …", c.kind, c.name);
-        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone() });
+        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action });
     }
 
     // ---------------- Passwortmanager (docs/PASSWORTMANAGER.md) ----------------
@@ -1318,7 +1354,7 @@ impl App {
         match (op, v) {
             (PmOp::Connect { conn, mut cred }, PmValue::Fetched(f)) => {
                 f.apply(&mut cred);
-                self.start_now(conn, Some(cred));
+                self.start_now(conn, Some(cred), rustdesk::Action::Control);
                 self.save();
             }
             (PmOp::Copy { .. }, PmValue::Fetched(f)) => {
@@ -1618,6 +1654,9 @@ impl App {
                             }};
                         }
                         changed = take!(name, kind, group, host, port, credential_id, notes, options);
+                        if conn.kind != original.kind || conn.host != original.host {
+                            existing.check_server_link();
+                        }
                         if changed {
                             existing.modified = now_after(&existing.modified);
                         }
@@ -1677,6 +1716,12 @@ impl App {
                 }
             }
             Outcome::ApplyDefaults(e) => {
+                if e.client_changed() {
+                    if let Err(err) = rustdesk::set_configured_path(&e.client) {
+                        self.dialog_error(format!("Der Pfad des RustDesk-Clients lässt sich nicht speichern: {err}"));
+                        return;
+                    }
+                }
                 self.dialogs.pop();
                 // wie bei den Zugangsdaten: nur übernehmen, wenn der Benutzer etwas geändert hat
                 if e.changed() {
@@ -1688,9 +1733,41 @@ impl App {
                     v.data.default_ssh_credential_id = d.ssh_cred;
                     v.data.credential_cleanup = d.cleanup;
                     v.data.rdp_launch_mode = d.launch;
+                    v.data.rustdesk_server = d.rustdesk_server;
+                    v.data.rustdesk_token = d.rustdesk_token;
+                    v.data.rustdesk_allow_http = d.rustdesk_allow_http;
                     v.data.settings_modified = now_after(&v.data.settings_modified);
                     self.save();
                 }
+            }
+            Outcome::OpenRustDeskSettings => {
+                let e = DefaultsEditor::new(self.data()).on_tab(TAB_RUSTDESK);
+                self.dialogs.push(Dialog::Defaults(Box::new(e)));
+            }
+            Outcome::TakeDevices { devices, folder, subfolders } => {
+                let n = rdserver::take(&mut self.vault.as_mut().unwrap().data, &devices, &folder, subfolders);
+                if n > 0 {
+                    self.save();
+                }
+                self.device_note(format!("{n} Gerät(e) als Verbindung übernommen."));
+            }
+            Outcome::RefreshDevices(listing) => {
+                let r = rdserver::refresh(&mut self.vault.as_mut().unwrap().data, &listing);
+                if r.changed {
+                    self.save();
+                }
+                self.device_note(if r.updated == 0 { "Abgeglichen – alles aktuell.".into() } else { format!("Abgeglichen – {} Verbindung(en) aufgefrischt.", r.updated) });
+                if !r.missing.is_empty() {
+                    let names: Vec<String> = r.missing.iter().take(12).map(|n| format!("•  {n}")).collect();
+                    let more = if r.missing.len() > 12 { format!("\n… und {} weitere", r.missing.len() - 12) } else { String::new() };
+                    self.message("Nicht mehr auf dem Server", format!("Diese übernommenen Verbindungen nennt der RustDesk-Server nicht mehr. Sie bleiben erhalten:\n\n{}{more}", names.join("\n")));
+                }
+            }
+            Outcome::TakeOver { source, settings } => {
+                self.dialogs.pop();
+                let sum = takeover::take_over(&mut self.vault.as_mut().unwrap().data, *source, settings);
+                self.save();
+                self.message("Aus Remote Manager übernehmen", format!("{}.", sum.text()));
             }
             Outcome::Import { path, take_rdp } => {
                 self.dialogs.pop();
@@ -1961,13 +2038,13 @@ impl eframe::App for App {
 /// Schaufenster für Bildschirmfotos: startet das echte Fenster mit einem Test-Tresor, öffnet auf Wunsch einen Dialog und
 /// Zugangsdaten mit einer Quelle, die diese Version nicht kennt (neuere Version)
 fn unknown_source(c: &Credential) -> String {
-    format!("Die Zugangsdaten „{}“ verweisen auf eine unbekannte Quelle („{}“) – vermutlich von einer neueren Version des Remote Managers.", c.display_name(), c.source)
+    format!("Die Zugangsdaten „{}“ verweisen auf eine unbekannte Quelle („{}“) – vermutlich von einer neueren Version dieses Programms.", c.display_name(), c.source)
 }
 
 /// spielt Mausklicks ein – ohne die Maus des Benutzers zu bewegen und ohne seine Darstellungseinstellung zu ändern.
 /// `RM_GALLERY=<tresor> [RM_GALLERY_THEME=hell|dunkel] [RM_GALLERY_ZOOM=1.3] [RM_GALLERY_DIALOG=…] [RM_GALLERY_CLICKS="x,y;rx,y;t:Text;D:x,y>x,y"]
 /// [RM_GALLERY_SIZE=900x560] [RM_GALLERY_OUT=<bild.png>: Foto schreiben und beenden]
-///  cargo test --bin remote-manager gallery -- --ignored`
+///  cargo test --bin remote-manager-rustdesk gallery -- --ignored`
 #[cfg(test)]
 mod gallery {
     use super::*;
@@ -2066,7 +2143,7 @@ mod gallery {
         let size: Vec<f32> = var("RM_GALLERY_SIZE").split('x').filter_map(|v| v.parse().ok()).collect();
         let size = if size.len() == 2 { [size[0], size[1]] } else { START_SIZE };
         let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_title("Remote Manager – RDP & SSH").with_inner_size(size).with_icon(app_icon()),
+            viewport: egui::ViewportBuilder::default().with_title(WINDOW_TITLE).with_inner_size(size).with_icon(app_icon()),
             event_loop_builder: Some(Box::new(|builder| {
                 #[cfg(windows)]
                 {
@@ -2079,7 +2156,7 @@ mod gallery {
             ..Default::default()
         };
         let _ = eframe::run_native(
-            "remote-manager-gallery",
+            "remote-manager-rustdesk-gallery",
             options,
             Box::new(move |cc| {
                 let mut app = App::new(cc, PathBuf::from(vault));
@@ -2098,6 +2175,14 @@ mod gallery {
                     match dialog.as_str() {
                         "conn" => app.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(first.clone().unwrap_or_else(|| Connection::new(RDP)), false)))),
                         "creds" => app.dialogs.push(Dialog::Credentials(Box::new(CredEditor::new(&data, None, false)))),
+                        "connrd" => {
+                            let c = data.connections.iter().find(|c| c.is_rustdesk()).cloned().unwrap_or_else(|| Connection::new(RUSTDESK));
+                            app.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(c, false))));
+                        }
+                        "rustdesk" => app.dialogs.push(Dialog::Defaults(Box::new(DefaultsEditor::new(&data).on_tab(TAB_RUSTDESK)))),
+                        // fragt den im Test-Tresor eingetragenen Server (Simulator auf diesem Rechner)
+                        "devices" => app.open_devices(&cc.egui_ctx),
+                        "takeover" => app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::new(true, Some("C:/Demo/RemoteManager/vault.rmv".into()))))),
                         "defaults" => app.dialogs.push(Dialog::Defaults(Box::new(DefaultsEditor::new(&data)))),
                         "onedrive" => app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(false, None)))),
                         "nextcloud" => app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(false)))),
@@ -2157,7 +2242,7 @@ mod gallery {
                     // nur Anzeige: so sieht die Statuszeile mit verbundenen Zielen aus (nichts wird abgeglichen)
                     for (cloud, text) in states {
                         match cloud {
-                            Cloud::Nextcloud => app.nc = Some(nextcloud::Config { server: "https://cloud.example".into(), user: "demo".into(), remote_path: "RemoteManager/vault.rmv".into(), ..Default::default() }),
+                            Cloud::Nextcloud => app.nc = Some(nextcloud::Config { server: "https://cloud.example".into(), user: "demo".into(), remote_path: "RemoteManagerRustDesk/vault-rustdesk.rmv".into(), ..Default::default() }),
                             Cloud::OneDrive => {
                                 let file = app.vault_path.with_file_name("onedrive-demo.rmv").display().to_string();
                                 app.od = Some(onedrive::Config { file, ..Default::default() });

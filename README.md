@@ -1,25 +1,35 @@
-# Remote Manager – Rust-Version (Windows + Linux/KDE)
+# Remote Manager RustDesk (Windows + Linux/KDE)
 
-Gleicher Funktionsumfang wie die Windows-Version (C#), aber plattformübergreifend:
-RDP- und SSH-Verbindungen samt Zugangsdaten in einem verschlüsselten Tresor verwalten und **echte** Sitzungen starten.
+RDP-, SSH- und **RustDesk**-Verbindungen samt Zugangsdaten in einem verschlüsselten Tresor verwalten und **echte** Sitzungen
+starten. Eigene Version des [Remote Managers](https://github.com/Der-Daniel1980/Remote-Manager-Rust), Stand 0.9.0.
 
 | | Windows | Linux (KDE) |
 |---|---|---|
-| RDP | `mstsc` (wie die C#-Version, ohne Sicherheitswarnung über Default.rdp) | FreeRDP (`xfreerdp3`/`xfreerdp`), Kennwort per `/from-stdin` (nicht in der Prozessliste) |
+| RDP | `mstsc` (ohne Sicherheitswarnung über Default.rdp) | FreeRDP (`xfreerdp3`/`xfreerdp`), Kennwort per `/from-stdin` (nicht in der Prozessliste) |
 | SSH | OpenSSH im Windows Terminal | OpenSSH in Konsole (neuer Tab), sonst x-terminal-emulator/gnome-terminal/xterm |
-| Kennwort/Passphrase | SSH_ASKPASS, je höchstens einmal | SSH_ASKPASS, je höchstens einmal |
+| RustDesk | der installierte RustDesk-Client | der installierte RustDesk-Client (auch Flatpak) |
+| Kennwort/Passphrase | SSH_ASKPASS, je höchstens einmal; bei RustDesk fragt RustDesk selbst | ebenso |
 | Automatisch entsperren | DPAPI (Windows-Konto) | Secret Service – KWallet / GNOME Keyring (`secret-tool`) |
-| Ablage | `%APPDATA%\RemoteManager\vault.rmv` | `~/.config/remote-manager/vault.rmv` |
+| Ablage | `%APPDATA%\RemoteManagerRustDesk\vault.rmv` | `~/.config/remote-manager-rustdesk/vault.rmv` |
 
-**Der Tresor ist mit der C#-Version kompatibel** (geprüft in beide Richtungen: C# → Rust → C# → Rust).
-Unter Windows teilen sich beide auch die Einzelinstanz (Mutex `Local\RemoteManager-<id>` wie in der C#-Version): Läuft die
-C#-Version schon, meldet die Rust-Version das; ein zweiter Start – egal welcher Version – holt das laufende Fenster nach vorn.
-Sonst würden sich zwei gleichzeitig geöffnete Programme gegenseitig Änderungen überschreiben.
+## Neben dem Remote Manager ohne RustDesk
+
+Beide Programme lassen sich nebeneinander installieren und gleichzeitig benutzen. Getrennt sind Programmname,
+Installationsordner, Verknüpfungen, Deinstallation, Tresor, lokale Daten und der Vorschlag für die Abgleichsdatei
+(`RemoteManagerRustDesk/vault-rustdesk.rmv`).
+
+**Warum getrennt?** Der Remote Manager ohne RustDesk kennt die neuen Felder nicht und würde sie beim Speichern verlieren. Die
+Tresordateien tragen deshalb verschiedene Kennungen: Keines der Programme öffnet oder überschreibt den Tresor des anderen,
+auch nicht beim Abgleich über Nextcloud oder OneDrive.
+
+**Vorhandene Verbindungen übernehmen:** „Mehr → Aus Remote Manager übernehmen …“ (oder im leeren Fenster) liest dessen Tresor
+nach Eingabe seines Master-Passworts und kopiert Verbindungen, Zugangsdaten und Ordner, auf Wunsch auch die
+Standard-Einstellungen. Die Datei wird dabei nur gelesen. Ein zweiter Lauf holt nur, was noch fehlt.
 
 ## Installieren (Windows)
 
-`RemoteManager-Setup-<Version>.exe` von der [Release-Seite](https://github.com/Der-Daniel1980/Remote-Manager-Rust/releases/latest)
-herunterladen und starten. Installiert wird nur für das eigene Benutzerkonto (`%LOCALAPPDATA%\Programs\RemoteManager`, keine
+`RemoteManagerRustDesk-Setup-<Version>.exe` starten (selbst bauen: siehe „Windows bauen“). Installiert wird nur für das eigene
+Benutzerkonto (`%LOCALAPPDATA%\Programs\RemoteManagerRustDesk`, keine
 Administratorrechte); ein Update geht genauso. Ein vorhandener Tresor bleibt bei Installation, Update und Deinstallation
 unverändert. Das Setup ist nicht signiert – Windows SmartScreen warnt deshalb eventuell („Weitere Informationen → Trotzdem
 ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/S`, dazu `/D=<Ordner>`, `/NODESKTOP`, `/NOSTART`.
@@ -31,6 +41,7 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
 - **Verbinden:** Doppelklick, Enter oder der Knopf „Verbinden“ (in der Zeile unter der Maus und im Detailbereich rechts).
 - **Suchen:** einfach lostippen. Gesucht wird in allen Ordnern; der erste Treffer ist gleich gewählt, Enter verbindet.
 - **Zuletzt verwendet** (links oben) zeigt die 20 zuletzt geöffneten Verbindungen.
+- **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick.
 - **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
 - **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
 
@@ -50,6 +61,30 @@ gewählten Ordners samt Unterordnern. Ordner anlegen über „Neue Verbindung �
 (Unterordner, umbenennen/verschieben, löschen – nur leere). Verbindungen auf einen Ordner ziehen oder per Rechtsklick →
 „Verschieben nach“.
 Intern ist der Ordner ein Pfad wie `Firma Muster / Domaincontroller`.
+
+## RustDesk
+
+**Verbindung anlegen:** „Neue Verbindung → RustDesk-Gerät (ID)“, statt des Hosts die RustDesk-ID eintragen (mit oder ohne
+Leerzeichen). „Verbinden“, „Dateien“ und „Terminal“ (ab Client 1.4.3) starten den installierten RustDesk-Client. Er wird an den
+üblichen Orten gesucht; sonst unter „Einstellungen → RustDesk“ den Pfad angeben (gilt nur für diesen Rechner).
+
+**Kennwörter:** RustDesk nimmt ein Kennwort von außen nur über die Befehlszeile an, und die ist für andere Programme sichtbar.
+Der Remote Manager übergibt deshalb nie eins: RustDesk fragt selbst danach, oder die Verbindung wird am Gerät bestätigt.
+
+**Geräte vom RustDesk-Server (Server Pro):** Unter „Einstellungen → RustDesk“ die Adresse und ein API-Token eintragen (in der
+Web-Konsole unter „Tokens“ anlegen, Leserechte für Geräte und Adressbuch genügen). „RustDesk-Geräte“ zeigt dann Geräteliste und
+Adressbücher:
+
+- suchen, ankreuzen, übernehmen – auf Wunsch in Unterordner je Gerätegruppe bzw. Adressbuch,
+- schon vorhandene Geräte sind markiert und werden nicht doppelt angelegt,
+- „Vorhandene abgleichen“ holt neue IDs, Namen und Notizen. Was du selbst geändert hast (Ordner, Name, Notizen), bleibt; ein
+  auf dem Server gelöschtes Gerät wird nur genannt, nicht gelöscht.
+
+Der Server wird nur gelesen. Das Token liegt nur im verschlüsselten Tresor. Kennwörter aus den Adressbüchern werden nicht
+übernommen. Ohne https verlangt das Programm eine ausdrückliche Bestätigung.
+
+**Stand 22.12.2026:** gegen den mitgelieferten Simulator und ein Platzhalterprogramm getestet, noch nicht gegen einen echten
+RustDesk-Server und nicht mit einer echten RustDesk-Sitzung. Einzelheiten: [docs/RUSTDESK.md](docs/RUSTDESK.md).
 
 ## Nextcloud – überall dieselben Verbindungen
 
@@ -75,10 +110,10 @@ Sicherheit:
 ## OneDrive – zusätzlich oder stattdessen
 
 „Mehr → OneDrive verbinden“ bietet zwei Wege; beide meinen bei gleichen Vorgaben dieselbe Datei
-(`RemoteManager/vault.rmv` in OneDrive), Nextcloud und OneDrive dürfen gleichzeitig verbunden sein:
+(`RemoteManagerRustDesk/vault-rustdesk.rmv` in OneDrive), Nextcloud und OneDrive dürfen gleichzeitig verbunden sein:
 
 - **OneDrive-Ordner auf diesem Rechner:** Die verschlüsselte Datei liegt im OneDrive-Ordner (Vorschlag unter Windows:
-  `…\OneDrive - Firma\RemoteManager\vault.rmv`), den Transport übernimmt der OneDrive-Client. Keine Anmeldung im Programm.
+  `…\OneDrive - Firma\RemoteManagerRustDesk\vault-rustdesk.rmv`), den Transport übernimmt der OneDrive-Client. Keine Anmeldung im Programm.
   Unter Linux geht das mit jedem Ordner, den ein OneDrive-Client synchronisiert (z. B. `onedrive` von abraunegg, rclone).
 - **Direkt mit Microsoft-Anmeldung:** Das Programm lädt selbst über Microsoft Graph hoch und herunter – auch ohne
   OneDrive-Client. Dafür braucht es einmalig eine **App-Registrierung** in Microsoft Entra (durch dich oder den Entra-Admin):
@@ -92,7 +127,7 @@ Sicherheit:
 Neuer Rechner: im Startbildschirm „Aus OneDrive laden“. Der Abgleich läuft wie bei Nextcloud (Inhalt entscheidet,
 Zusammenführen je Eintrag); kommt über das eine Ziel etwas Neues, geht es anschließend auch an das andere.
 
-Gleiches Format und gleiche Regeln wie die C#-Version: [docs/SYNC.md](docs/SYNC.md).
+Format und Regeln: [docs/SYNC.md](docs/SYNC.md).
 
 ## Bitwarden und Passbolt – Kennwörter aus dem Passwortmanager
 
@@ -117,9 +152,7 @@ Einrichten unter „Mehr → Passwortmanager …“:
 Dann in „Zugangsdaten“ unter **Quelle** „Bitwarden“ bzw. „Passbolt“ wählen und „Eintrag wählen …“ – die Liste lässt sich
 nach Name, Benutzer und Adresse durchsuchen. Die Domäne (RDP) und lokale Schlüsselangaben bleiben in den Zugangsdaten.
 
-Wichtig: Die Verweise sind neue Felder im Tresor. Ältere Versionen ignorieren sie und verlieren sie beim Speichern –
-alle Rechner mit demselben Tresor (auch Linux) gemeinsam aktualisieren. Festlegung für beide Versionen:
-[docs/PASSWORTMANAGER.md](docs/PASSWORTMANAGER.md).
+Einzelheiten: [docs/PASSWORTMANAGER.md](docs/PASSWORTMANAGER.md).
 
 ## Darstellung
 
@@ -131,18 +164,19 @@ wird das je Rechner in `darstellung.txt` im lokalen Ordner. Farben und Abstände
 oder die Schrift groß, zeigt die Liste nur noch Name und Host – alles andere steht im Detailbereich; die Mindestgröße des Fensters
 ist so gewählt, dass jeder Dialog hineinpasst (ebenfalls getestet).
 
-Bildschirmfotos ohne Eingriff in Maus oder Einstellungen: `RM_GALLERY=<test-tresor> cargo test --bin remote-manager gallery -- --ignored`
+Bildschirmfotos ohne Eingriff in Maus oder Einstellungen: `RM_GALLERY=<test-tresor> cargo test --bin remote-manager-rustdesk gallery -- --ignored`
 (mit `RM_GALLERY_OUT=<bild.png>` schreibt es das Bild und beendet sich; Test-Tresor mit
-`RM_MAKE_VAULT=<pfad> cargo test --test make_vault` anlegen; weitere Schalter stehen am Test in `src/app.rs`).
+`RM_MAKE_VAULT=<pfad> cargo test --test make_vault` anlegen, mit `RM_MAKE_VAULT_RUSTDESK=http://127.0.0.1:<port>` samt Zugang
+zum Simulator `tools/mock_rustdesk.py`; weitere Schalter stehen am Test in `src/app.rs`).
 
 ## Automatisierung (CLI & UI Automation)
 
 Der Remote Manager lässt sich von KI-Agenten und Skripten bedienen, ohne dass ein Mensch Dialoge bestätigen muss.
-Die Regeln gelten für beide Versionen und stehen in [docs/AUTOMATION.md](docs/AUTOMATION.md).
+Die Regeln stehen in [docs/AUTOMATION.md](docs/AUTOMATION.md).
 
-### Kommandozeile `remote-manager-cli`
+### Kommandozeile `remote-manager-rustdesk-cli`
 
-Liegt neben `remote-manager` und arbeitet mit demselben Tresor – auch während das Fenster offen ist: Jeder Schreiber nimmt
+Liegt neben `remote-manager-rustdesk` und arbeitet mit demselben Tresor – auch während das Fenster offen ist: Jeder Schreiber nimmt
 eine kurze Schreibsperre, führt mit dem Stand auf der Platte zusammen und schreibt dann; das Fenster lädt Änderungen
 binnen etwa 2 Sekunden nach. Entsperrt wird über die Auto-Entsperrung des Tresors, sonst über die Umgebungsvariable
 `RM_MASTER_PASSWORD` (nie über die Kommandozeile). Die Ausgabe ist immer genau ein JSON-Objekt; Kennwörter, Passphrasen
@@ -150,22 +184,26 @@ und private Schlüssel stehen nie darin (von Schlüsseln nur der Fingerabdruck).
 unter `Sicherungen`.
 
 ```bash
-remote-manager-cli status
-remote-manager-cli list connections --folder "Zentrale / Server"
-remote-manager-cli list credentials
-remote-manager-cli list folders
-remote-manager-cli add connection --type ssh --name web02 --host web02.firma.example --folder "Zentrale / Linux" --credential "Linux root"
-remote-manager-cli set connection web02 --credential "Mein Konto" --port 2222
-remote-manager-cli add credential --label "Dienstkonto" --user svc.backup --domain FIRMA
-remote-manager-cli delete credential "Dienstkonto"          # verweigert, solange Verbindungen zugeordnet sind
-remote-manager-cli delete credential "Dienstkonto" --force  # die Verbindungen nutzen danach den Standard
-remote-manager-cli delete connection web02
-remote-manager-cli backup
-remote-manager-cli --vault /pfad/zur/kopie.rmv list connections   # anderer Tresor, z. B. eine Kopie zum Testen
-remote-manager-cli list bitwarden                       # Einträge (ohne Kennwörter); Master-Passwort: gemerkt oder RM_BITWARDEN_PASSWORD
-remote-manager-cli add credential --label "Privat NAS" --bitwarden <id>
-remote-manager-cli set credential "Domänen-Admin" --passbolt <id>   # löscht das gespeicherte Kennwort
-remote-manager-cli set credential "Domänen-Admin" --local           # zurück in den Tresor (Kennwort leer)
+remote-manager-rustdesk-cli status
+remote-manager-rustdesk-cli list connections --folder "Zentrale / Server"
+remote-manager-rustdesk-cli list credentials
+remote-manager-rustdesk-cli list folders
+remote-manager-rustdesk-cli add connection --type ssh --name web02 --host web02.firma.example --folder "Zentrale / Linux" --credential "Linux root"
+remote-manager-rustdesk-cli set connection web02 --credential "Mein Konto" --port 2222
+remote-manager-rustdesk-cli add credential --label "Dienstkonto" --user svc.backup --domain FIRMA
+remote-manager-rustdesk-cli delete credential "Dienstkonto"          # verweigert, solange Verbindungen zugeordnet sind
+remote-manager-rustdesk-cli delete credential "Dienstkonto" --force  # die Verbindungen nutzen danach den Standard
+remote-manager-rustdesk-cli delete connection web02
+remote-manager-rustdesk-cli add connection --type rustdesk --name Kasse --host "123 456 789" --folder "Kunden"
+remote-manager-rustdesk-cli list rustdesk --search lager          # Geräte vom RustDesk-Server (Adresse und Token aus dem Tresor)
+remote-manager-rustdesk-cli import rustdesk --id 123456789 --folder "Kunden"   # oder: --all --folder RustDesk --subfolders
+remote-manager-rustdesk-cli sync rustdesk                         # übernommene Verbindungen auffrischen
+remote-manager-rustdesk-cli backup
+remote-manager-rustdesk-cli --vault /pfad/zur/kopie.rmv list connections   # anderer Tresor, z. B. eine Kopie zum Testen
+remote-manager-rustdesk-cli list bitwarden                       # Einträge (ohne Kennwörter); Master-Passwort: gemerkt oder RM_BITWARDEN_PASSWORD
+remote-manager-rustdesk-cli add credential --label "Privat NAS" --bitwarden <id>
+remote-manager-rustdesk-cli set credential "Domänen-Admin" --passbolt <id>   # löscht das gespeicherte Kennwort
+remote-manager-rustdesk-cli set credential "Domänen-Admin" --local           # zurück in den Tresor (Kennwort leer)
 ```
 
 Hinweise: `--vault` steht vor dem Befehl. `set connection` braucht mindestens eine Feldangabe. Ein Kennwort nimmt
@@ -198,12 +236,15 @@ Knöpfe „Ja“ und „Nein“.
 
 | Bereich | AutomationIds |
 |---|---|
-| Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
-| Detailbereich (nur wenn etwas gewählt ist) | `btnConnect`, `btnEdit`, `btnDuplicate`, `btnDelete`, `btnConnMore` – bei mehreren gewählten nur `btnConnect` und `btnDelete` |
+| Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewRustDesk`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnRustDeskDevices`, `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
+| Detailbereich (nur wenn etwas gewählt ist) | `btnConnect`, `btnFiles` und `btnTerminal` (nur RustDesk), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnConnMore` – bei mehreren gewählten nur `btnConnect` und `btnDelete` |
 | Seitenleiste | `treeAll`, `treeRecent`, `treeLoose` (ohne Ordner), `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
 | Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …` |
 | Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
-| Verbindung | `optConnRdp`, `optConnSsh`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
+| Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
+| Einstellungen, Reiter RustDesk | `txtRustDeskServer`, `chkRustDeskHttp`, `txtRustDeskToken`, `txtRustDeskClient`, `btnApply` |
+| Geräte vom RustDesk-Server | `txtDeviceSearch`, `btnDeviceReload`, `chkDeviceAll`, `chkDeviceNew`, `lblDeviceCount`, `deviceItem:<RustDesk-ID>`, `txtDeviceFolder`, `chkDeviceSubfolders`, `lblDeviceNote`, `btnDeviceTake`, `btnDeviceSync`, `btnDeviceSettings`, `btnClose` |
+| Aus Remote Manager übernehmen | `txtTakeoverPath`, `btnTakeoverOpen`, `txtTakeoverPassword`, `chkTakeoverSettings`, `btnTakeover` |
 | Rückfrage | `lblConfirmText`, `btnYes`, `btnNo` |
 | Meldung / Eingabe | `lblMessageText`, `btnOk` / `lblInputText`, `txtInput`, `btnOk`, `btnCancel` |
 | Zugangsdaten: Quelle | `optCredLocal`, `optCredBitwarden`, `optCredPassbolt`, `lblCredSource`, `btnCredPick` |
@@ -224,7 +265,7 @@ Gewählte Einträge (Listenzeile, Ordner, Reiter) tragen die Beschreibung „aus
 Braucht Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) und einen C-Linker (`gcc`).
 Zur Laufzeit: FreeRDP, OpenSSH-Client, Konsole, optional `secret-tool` – das Skript sagt, was fehlt
 (Kubuntu: `sudo apt install freerdp3-x11 openssh-client konsole libsecret-tools`).
-Danach steht „Remote Manager“ im KDE-Startmenü.
+Danach steht „Remote Manager RustDesk“ im KDE-Startmenü.
 
 Für „automatisch entsperren“ unter Plasma 6: in den KWallet-Einstellungen die Secret-Service-Schnittstelle aktivieren
 (oder GNOME Keyring nutzen).
@@ -243,14 +284,14 @@ Nur unter Windows wirksame Optionen (WebAuthn, Kamera, .rdp-Zeilen …) werden u
 build-windows.cmd
 ```
 
-Ergebnis: `dist\windows\remote-manager.exe` + `remote-manager-ssh.exe` (beide im selben Ordner lassen).
+Ergebnis: `dist\windows\remote-manager-rustdesk.exe` + `remote-manager-rustdesk-ssh.exe` (beide im selben Ordner lassen).
 
 Hinweis zur Toolchain: Ohne Visual Studio nutzt rustup die GNU-Toolchain. Deren `dlltool` braucht einen MinGW-Assembler,
 der dort fehlt; außerdem verträgt GNU-ld keine LLVM-Importbibliotheken mehrerer Crates für dieselbe DLL (Absturz).
 Darum baut das Skript zuerst `tools\dlltool-shim` (Importbibliotheken per `lld-link /lib`, Linken per `rust-lld`)
 und setzt `RUSTFLAGS` entsprechend. Mit der MSVC-Toolchain genügt `cargo build --release`.
 Ohne Rust unter Windows: `./build-windows-wsl.sh` baut dieselben Programme in WSL oder Linux (zig und `cargo-zigbuild`).
-Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManager-Setup-<Version>.exe`. Nach Änderungen an
+Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManagerRustDesk-Setup-<Version>.exe`. Nach Änderungen an
 `Cargo.lock` vorher `python3 tools/licenses.py` ausführen (Lizenztexte der einkompilierten Bibliotheken).
 `build.rs` bettet das Programmsymbol als `.res` ein (liest lld bzw. link.exe; mit GNU-ld ohne Shim fehlt nur das Symbol).
 
@@ -261,28 +302,25 @@ cargo test                                   # Tresor, XML, Merge, Ordner, RDP/F
                                              # Abgleich zweier Rechner: Nextcloud gegen tools/mock_nextcloud.py, OneDrive als
                                              # Ordner und gegen tools/mock_onedrive.py (Simulatoren brauchen Python),
                                              # Oberfläche: Dialoggrößen, Kontraste, Maus und Tastatur, Sonderzeichen,
-                                             # Bitwarden/Passbolt gegen tools/mock_bw.py und tools/mock_passbolt.py
-RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # mit einem Tresor der C#-Version (ändert ihn!)
+                                             # Bitwarden/Passbolt gegen tools/mock_bw.py und tools/mock_passbolt.py,
+                                             # RustDesk: Server gegen tools/mock_rustdesk.py, Client als Platzhalterprogramm
+RM_REQUIRE_SIM=1 cargo test --test rustdesk  # wie oben, aber fehlendes Python ist ein Fehler statt „übersprungen“
+RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # Übernahme aus einem Test-Tresor des Remote Managers
+                                             # ohne RustDesk (liest ihn nur)
 RM_RDP_LIVE=1 cargo test --test rdp_live     # Windows: echter mstsc-Start gegen 192.0.2.10
-RM_CSHARP_TOOL=C:\Pfad\zu\SyncTool.exe cargo test --test interop
-                                             # Kreuztest mit der C#-Version: Tresordatei hin und zurück + Abgleich
-                                             # Rust-Rechner ↔ C#-Rechner über den Simulator (SyncTool baut tests\run-tests.cmd)
-RM_NC_REAL=https://nc.example.de RM_CSHARP_TOOL=… cargo test --release --test interop
-                                             # derselbe Abgleich gegen eine echte Nextcloud (Anmeldung im Browser,
-                                             # Testdatei unter RemoteManager-Test/…); RM_NC_LOGIN_FROM=<ordner>|<tresor>
-                                             # übernimmt die Anmeldung eines früheren Laufs
-RM_WRITE_ICON=1 cargo test --test icon      # packaging/remote-manager.png nach Änderungen an src/icon.rs neu schreiben
+RM_WRITE_ICON=1 cargo test --test icon      # packaging/remote-manager-rustdesk.png nach Änderungen an src/icon.rs neu schreiben
 ```
 
 (Unter Windows mit der GNU-Toolchain dieselben `RUSTFLAGS` wie in `build-windows.cmd` setzen.)
 
 ## Aufbau
 
-- `src/lib.rs` (`rmcore`): `vault` (Verschlüsselung), `xml` (.NET-kompatibles Format), `model`, `options` (Standard-Einstellungen),
+- `src/lib.rs` (`rmcore`): `vault` (Verschlüsselung), `xml` (Format des Tresorinhalts), `model`, `options` (Standard-Einstellungen),
   `rdp` (.rdp für mstsc / Parameter für FreeRDP), `launch` (Start, Aufräumen), `platform` (DPAPI, Anmeldeinformationen, Secret Service),
   `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter),
   `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
+  `rustdesk` (Start des Clients), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
-- `src/main.rs`, `app.rs`, `dialogs.rs`, `widgets.rs`: Oberfläche (egui); `askpass.rs`: SSH_ASKPASS-Modus
-- `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager.png`)
-- `src/bin/remote-manager-ssh.rs`: SSH-Helfer im Terminal
+- `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `askpass.rs`: SSH_ASKPASS-Modus
+- `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager-rustdesk.png`)
+- `src/bin/remote-manager-rustdesk-ssh.rs`: SSH-Helfer im Terminal

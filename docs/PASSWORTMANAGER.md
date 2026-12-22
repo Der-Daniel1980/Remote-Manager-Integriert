@@ -1,9 +1,8 @@
-# Passwortmanager (Bitwarden, Passbolt) – gemeinsame Festlegung (C# und Rust)
+# Passwortmanager (Bitwarden, Passbolt)
 
 Zugangsdaten können ihr Kennwort (bei Bitwarden auch einen SSH-Schlüssel) aus einem Passwortmanager beziehen. Im
 Tresor steht dann nur ein **Verweis** auf den Eintrag; geholt wird erst beim Verbinden. Zuordnung zu Verbindungen und
-„Standard für RDP/SSH“ funktionieren wie bei allen Zugangsdaten. Beide Versionen halten sich an dieses Dokument;
-Tresorformat und Zusammenführen bleiben wie in [SYNC.md](SYNC.md), Kommandozeile und UIA wie in [AUTOMATION.md](AUTOMATION.md).
+„Standard für RDP/SSH“ funktionieren wie bei allen Zugangsdaten. RustDesk-Verbindungen haben keine Zugangsdaten. Tresorformat und Zusammenführen bleiben wie in [SYNC.md](SYNC.md), Kommandozeile und UIA wie in [AUTOMATION.md](AUTOMATION.md).
 
 Angebunden wird über die **offiziellen Kommandozeilenprogramme** der Hersteller – kein Nachbau ihrer Verschlüsselung:
 - Bitwarden (auch Vaultwarden): Bitwarden CLI `bw` (`bw.exe`, npm `@bitwarden/cli` → `bw.cmd`).
@@ -11,7 +10,7 @@ Angebunden wird über die **offiziellen Kommandozeilenprogramme** der Hersteller
 
 ## 1. Tresorformat
 
-`Credential` bekommt zwei Elemente **am Ende** (nach `Modified`; in C# Eigenschaften am Ende der Klasse):
+`Credential` bekommt zwei Elemente **am Ende** (nach `Modified`):
 
 | Element | Inhalt |
 |---|---|
@@ -27,8 +26,6 @@ Angebunden wird über die **offiziellen Kommandozeilenprogramme** der Hersteller
   werden. `Domain`, `KeyFile`, `KeyPassphrase`, `PrivateKey`/`PublicKey` bleiben lokal und wirken wie bisher.
 - `Credential.same_content` bzw. der Vergleich beim Zusammenführen und in „nur eigene Änderungen übernehmen“ bezieht
   `Source` und `SourceId` ein. `Version` bleibt 1.
-- Ältere Versionen ignorieren die Elemente und **verlieren sie beim Speichern** (die Zugangsdaten werden dort zu
-  lokalen ohne Kennwort). Deshalb alle Rechner, die denselben Tresor nutzen, gemeinsam aktualisieren.
 
 ## 2. Beim Verbinden
 
@@ -64,8 +61,8 @@ Wie Nextcloud/OneDrive (SYNC.md §4.1) im lokalen Ordner, `<TresorId>` wie dort:
 </PassboltConfig>
 ```
 Fehlt eine Datei, gelten leere Werte bzw. `none`. Geheimnisse liegen nie in diesen Dateien, sondern im Systemspeicher
-(Windows DPAPI CurrentUser in `<art>-<TresorId>.bin`, Entropie `RemoteManager|<Zweck>|<voller Tresorpfad klein>`;
-Linux `secret-tool … application remote-manager <art> <TresorId>`):
+(Windows DPAPI CurrentUser in `<art>-<TresorId>.bin`, Entropie `RemoteManagerRustDesk|<Zweck>|<voller Tresorpfad klein>`;
+Linux `secret-tool … application remote-manager-rustdesk <art> <TresorId>`):
 
 | `<art>` | Zweck | Inhalt | wann |
 |---|---|---|---|
@@ -223,5 +220,4 @@ sofort verworfen, nie angezeigt.
   fehlen (bw) oder stdin bei Mfa≠ask nicht leer ist. Aufruf über eine `.cmd`- bzw. Shell-Hülle als `Program`.
 - Geprüft: Entsperren (richtig/falsch), Liste, Eintrag holen (Anmeldung, SSH-Schlüssel), gesperrt/abgelaufen, nicht
   gefunden, nicht angemeldet, Passbolt mit `none`/`ask`/`secret`, Zeitüberschreitung, Umgebung ohne fremde Geheimnisse.
-- Tresor: `Source`/`SourceId` bleiben in beiden Richtungen C#⇄Rust erhalten; Zusammenführen berücksichtigt sie.
-- CLI-Kreuztest: `add`/`set credential --bitwarden …` der einen Version, `list credentials` der anderen → gleich.
+- Tresor: `Source`/`SourceId` bleiben erhalten; Zusammenführen berücksichtigt sie.

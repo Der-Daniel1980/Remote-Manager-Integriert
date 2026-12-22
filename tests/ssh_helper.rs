@@ -1,5 +1,5 @@
-//! End-to-End: remote-manager-ssh startet ssh-keygen (statt ssh) mit einem passphrase-geschützten Schlüssel.
-//! ssh-keygen fragt die Passphrase über SSH_ASKPASS (= remote-manager im Askpass-Modus) ab; der Helfer liefert sie einmalig.
+//! End-to-End: remote-manager-rustdesk-ssh startet ssh-keygen (statt ssh) mit einem passphrase-geschützten Schlüssel.
+//! ssh-keygen fragt die Passphrase über SSH_ASKPASS (= remote-manager-rustdesk im Askpass-Modus) ab; der Helfer liefert sie einmalig.
 
 use rmcore::sshpkg::SshPackage;
 use std::process::{Command, Stdio};
@@ -25,7 +25,7 @@ fn askpass_roundtrip_with_ssh_keygen() {
     pkg.auto_fill = true;
     let path = pkg.write().unwrap();
 
-    let helper = env!("CARGO_BIN_EXE_remote-manager-ssh");
+    let helper = env!("CARGO_BIN_EXE_remote-manager-rustdesk-ssh");
     let out = Command::new(helper).arg("run").arg(&path).stdin(Stdio::null()).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     println!("{text}\n{}", String::from_utf8_lossy(&out.stderr));

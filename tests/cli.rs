@@ -33,7 +33,7 @@ fn setup() {
     SETUP.call_once(|| {
         // SAFETY: noch liest kein anderer Thread dieses Tests die Umgebung (siehe oben)
         unsafe { std::env::set_var(cli::PASSWORD_ENV, MASTER) };
-        // Linux: die Sperrdateien der Wegwerf-Tresore gehören nicht in den echten lokalen Ordner (~/.local/share/remote-manager)
+        // Linux: die Sperrdateien der Wegwerf-Tresore gehören nicht in den echten lokalen Ordner (~/.local/share/remote-manager-rustdesk)
         #[cfg(unix)]
         unsafe {
             std::env::set_var("XDG_DATA_HOME", std::env::temp_dir().join(format!("rm-cli-local-{}", new_id())));
@@ -237,7 +237,9 @@ fn connections() {
     assert!(shown.ends_with('Z') && ts(&shown) == ts(&used) && ts(&used) != i64::MIN, "{shown} / {used}");
     assert_eq!(by(&list["connections"], "id", &dc)["lastUsed"], Value::Null);
 
-    // delete connection: mit Löschmarke
+    // delete connection: mit Löschmarke. Vorher eine Sekunde weiter: es entsteht höchstens eine Sicherung je Sekunde
+    // (AUTOMATION.md §2.4), sonst bliebe hier die ältere ohne „jump“ stehen
+    std::thread::sleep(Duration::from_millis(1100));
     let deleted = ok(&vault, &["delete", "connection", "JUMP"]);
     assert_eq!(json(&deleted["deleted"]), format!(r#"{{"id":"{jump}","name":"jump"}}"#));
     assert!(is_backup(&deleted["backup"], &dir, "tresor-cli-"));
@@ -493,14 +495,14 @@ fn binary_output_and_lock_across_processes() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let (dir, vault, mut window, _) = new_vault("exe");
-    let exe = env!("CARGO_BIN_EXE_remote-manager-cli");
+    let exe = env!("CARGO_BIN_EXE_remote-manager-rustdesk-cli");
     let call = |args: &[&str], stdin: &str, password: Option<&str>| -> (i32, Value) {
         let mut cmd = Command::new(exe);
         cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_remove(cli::PASSWORD_ENV);
         if let Some(p) = password {
             cmd.env(cli::PASSWORD_ENV, p);
         }
-        let mut child = cmd.spawn().expect("remote-manager-cli starten");
+        let mut child = cmd.spawn().expect("remote-manager-rustdesk-cli starten");
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         let code = out.status.code().expect("Exit-Code");

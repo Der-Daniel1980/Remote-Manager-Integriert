@@ -32,7 +32,7 @@ fn rdp_live() {
     let (tx, rx) = std::sync::mpsc::channel();
     let l = Launcher::new(tx, std::sync::Arc::new(|| {}));
     let opts = Resolved::new(&d, &c);
-    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into() });
+    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default() });
     match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
         rmcore::launch::Msg::Status(s) => println!("{s}"),
         rmcore::launch::Msg::Error(e) => panic!("{e}"),

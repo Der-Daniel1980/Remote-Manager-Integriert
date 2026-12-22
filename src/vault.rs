@@ -1,4 +1,6 @@
-//! Verschlüsselter Tresor – Dateiformat identisch zur C#-Version:
+//! Verschlüsselter Tresor. Verfahren wie beim Remote Manager, aber mit eigener Kennung der Datei: Ältere Versionen des
+//! Remote Managers kennen die RustDesk-Felder nicht und würden sie beim Speichern verlieren. Deshalb lehnt jedes der beiden
+//! Programme die Dateien des anderen ab; deren Tresor lässt sich hier nur lesend übernehmen (`read_remote_manager`).
 //! PBKDF2-HMAC-SHA256 (600.000 Runden) → Hauptschlüssel → HMAC-abgeleitete Schlüssel für AES-256-CBC und HMAC-SHA256.
 //!
 //! Mehrere Schreiber an einer Datei (Fenster und Kommandozeile zugleich, docs/AUTOMATION.md §1): Jedes Speichern nimmt die
@@ -144,7 +146,40 @@ fn write_wait_ms() -> u64 {
 
 const EXISTS: &str = "liegt bereits ein Tresor – er wird nicht überschrieben.";
 
+/// Kennung der Tresordatei: Name des Wurzelelements und Vorsatz der Prüfsumme
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Format {
+    /// dieses Programm
+    Own,
+    /// Remote Manager ohne RustDesk (auch die C#-Version) – wird nur gelesen
+    RemoteManager,
+}
+
+impl Format {
+    fn root(self) -> &'static str {
+        match self {
+            Format::Own => "RemoteManagerRustDeskVault",
+            Format::RemoteManager => "RemoteManagerVault",
+        }
+    }
+
+    fn mac_prefix(self) -> &'static str {
+        match self {
+            Format::Own => "RMRD1",
+            Format::RemoteManager => "RMV1",
+        }
+    }
+
+    fn data_root(self) -> &'static str {
+        match self {
+            Format::Own => xml::DATA_ROOT,
+            Format::RemoteManager => xml::REMOTE_MANAGER_DATA_ROOT,
+        }
+    }
+}
+
 struct VaultFile {
+    format: Format,
     iterations: u32,
     salt: Vec<u8>,
     iv: Vec<u8>,
@@ -173,7 +208,7 @@ fn split_keys(master: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
 }
 
 fn compute_mac(mac_key: &[u8], f: &VaultFile) -> [u8; 32] {
-    let header = format!("RMV1|{}|{}|{}|", f.iterations, B64.encode(&f.salt), B64.encode(&f.iv));
+    let header = format!("{}|{}|{}|{}|", f.format.mac_prefix(), f.iterations, B64.encode(&f.salt), B64.encode(&f.iv));
     hmac(mac_key, &[header.as_bytes(), &f.data])
 }
 
@@ -188,11 +223,23 @@ fn random(n: usize) -> Vec<u8> {
 }
 
 impl VaultFile {
+    /// Datei dieses Programms. Ein Tresor des Remote Managers wird erkannt und abgelehnt – nie überschrieben.
     fn parse(text: &str) -> Result<VaultFile, VaultError> {
-        let root = xml::parse(text.trim_start_matches('\u{feff}'))?;
-        if root.name != "RemoteManagerVault" || root.attr("format") != "1" {
-            return Err(VaultError::Other("Keine gültige RemoteManager-Tresordatei.".into()));
+        let f = Self::parse_any(text)?;
+        if f.format == Format::RemoteManager {
+            return Err(VaultError::Other(
+                "Das ist ein Tresor des Remote Managers ohne RustDesk. Er wird hier nicht direkt geöffnet, sondern über „Mehr → Aus Remote Manager übernehmen …“ gelesen und übernommen; die Datei selbst bleibt unverändert.".into(),
+            ));
         }
+        Ok(f)
+    }
+
+    fn parse_any(text: &str) -> Result<VaultFile, VaultError> {
+        let root = xml::parse(text.trim_start_matches('\u{feff}'))?;
+        let format = [Format::Own, Format::RemoteManager].into_iter().find(|f| f.root() == root.name).filter(|_| root.attr("format") == "1");
+        let Some(format) = format else {
+            return Err(VaultError::Other("Keine gültige Tresordatei.".into()));
+        };
         let get = |n: &str| -> Result<Vec<u8>, VaultError> {
             let t = root.child_text(n);
             B64.decode(t.trim()).map_err(|_| VaultError::Other(format!("Tresordatei unvollständig ({n})")))
@@ -203,6 +250,7 @@ impl VaultFile {
             return Err(VaultError::Other("Tresordatei: ungültige Rundenzahl.".into()));
         }
         Ok(VaultFile {
+            format,
             iterations,
             salt: get("Salt")?,
             iv: get("IV")?,
@@ -213,7 +261,8 @@ impl VaultFile {
 
     fn to_xml(&self) -> String {
         format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<RemoteManagerVault format=\"1\" kdf=\"PBKDF2-HMAC-SHA256\" iterations=\"{}\" cipher=\"AES-256-CBC + HMAC-SHA256\">\r\n  <Salt>{}</Salt>\r\n  <IV>{}</IV>\r\n  <Data>{}</Data>\r\n  <MAC>{}</MAC>\r\n</RemoteManagerVault>",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<{0} format=\"1\" kdf=\"PBKDF2-HMAC-SHA256\" iterations=\"{1}\" cipher=\"AES-256-CBC + HMAC-SHA256\">\r\n  <Salt>{2}</Salt>\r\n  <IV>{3}</IV>\r\n  <Data>{4}</Data>\r\n  <MAC>{5}</MAC>\r\n</{0}>",
+            self.format.root(),
             self.iterations,
             B64.encode(&self.salt),
             B64.encode(&self.iv),
@@ -279,6 +328,18 @@ impl Vault {
         Ok(v)
     }
 
+    /// Inhalt eines Tresors des Remote Managers (ohne RustDesk) lesen – für die Übernahme. Die Datei wird nur gelesen: keine
+    /// Sperre, keine Sicherung, kein Anheben der Rundenzahl.
+    pub fn read_remote_manager(path: &Path, password: &str) -> Result<VaultData, VaultError> {
+        let text = std::fs::read_to_string(path).map_err(|e| VaultError::Other(format!("Die Datei lässt sich nicht lesen ({e}).")))?;
+        let f = VaultFile::parse_any(&text)?;
+        if f.format != Format::RemoteManager {
+            return Err(VaultError::Other("Das ist kein Tresor des Remote Managers, sondern schon einer dieses Programms.".into()));
+        }
+        let key = derive(password, &f.salt, f.iterations);
+        Ok(Self::open_with_key(path, f, key)?.data.clone())
+    }
+
     /// Dateitext zum Entsperren lesen. Änderungszeit und Größe werden VOR dem Lesen genommen: schreibt dazwischen ein
     /// anderer, passt der gemerkte Stand nicht zur Datei und das nächste Nachladen sieht genauer hin (umgekehrt bliebe
     /// dessen Änderung unbemerkt).
@@ -318,7 +379,7 @@ impl Vault {
         enc.zeroize();
         let mut text = String::from_utf8_lossy(&plain).to_string();
         plain.zeroize();
-        let parsed = xml::read_vault_data(text.trim_start_matches('\u{feff}'));
+        let parsed = xml::read_vault_data_as(text.trim_start_matches('\u{feff}'), f.format.data_root());
         text.zeroize(); // der Klartext des Tresors soll nicht im freigegebenen Speicher stehen bleiben
         let mut data = parsed?;
         options::upgrade(&mut data);
@@ -395,7 +456,7 @@ impl Vault {
         let data = cbc::Encryptor::<aes::Aes256>::new(&enc.into(), iv.as_slice().try_into().unwrap()).encrypt_padded_vec::<Pkcs7>(&plain);
         plain.zeroize();
         enc.zeroize();
-        let mut f = VaultFile { iterations: self.iterations, salt: self.salt.clone(), iv, data, mac: Vec::new() };
+        let mut f = VaultFile { format: Format::Own, iterations: self.iterations, salt: self.salt.clone(), iv, data, mac: Vec::new() };
         f.mac = compute_mac(&mac_key, &f).to_vec();
         mac_key.zeroize();
         f.to_xml()
@@ -737,7 +798,7 @@ impl Vault {
     }
 
     // ---------- Automatisch entsperren ----------
-    // Windows: DPAPI wie die C#-Version (gleiche Datei, gleiche Entropie). Linux: Secret Service (KWallet/GNOME Keyring) über secret-tool.
+    // Windows: DPAPI. Linux: Secret Service (KWallet/GNOME Keyring) über secret-tool.
 
     pub fn set_auto_unlock(&self, enabled: bool) -> Result<(), VaultError> {
         if enabled {
@@ -764,7 +825,7 @@ pub fn auto_unlock_enabled(path: &Path) -> bool {
     platform::auto_unlock_marker(path).exists()
 }
 
-/// Kennung des Tresors wie in der C#-Version: SHA-256 des vollständigen Pfads in Kleinbuchstaben, 8 Bytes als Hex
+/// Kennung des Tresors: SHA-256 des vollständigen Pfads in Kleinbuchstaben, 8 Bytes als Hex
 pub fn path_id(path: &Path) -> (String, String) {
     let full = paths::absolute(path).to_string_lossy().to_lowercase();
     let hash = Sha256::digest(full.as_bytes());
@@ -776,13 +837,13 @@ pub fn path_id(path: &Path) -> (String, String) {
 mod tests {
     use super::*;
 
-    /// Gleiche Instanz-Kennung wie die C#-Version (Program.cs), sonst sperren sich die beiden nicht gegenseitig
+    /// Feste Instanz-Kennung: Fenster und Kommandozeile (auch aus verschiedenen Fassungen) sperren sich darüber gegenseitig
     #[cfg(windows)]
     #[test]
     fn instance_id_like_csharp() {
         assert_eq!(crate::platform::instance_id(Path::new(r"C:\Test\Tresor Ä.rmv")), "26934A893F57");
         // die Schreibsperre nutzt dieselbe Kennung (docs/AUTOMATION.md §1)
-        assert_eq!(crate::platform::write_lock_name(Path::new(r"C:\Test\Tresor Ä.rmv")), r"Local\RemoteManager-write-26934A893F57");
+        assert_eq!(crate::platform::write_lock_name(Path::new(r"C:\Test\Tresor Ä.rmv")), r"Local\RemoteManagerRustDesk-write-26934A893F57");
     }
 
     /// Zwei Abgleichsziele: Hat dieser Rechner über das eine Ziel ein neues Master-Passwort übernommen, liegt die Datei
@@ -833,7 +894,7 @@ mod tests {
 
         // unplausible Rundenzahl
         let t3 = dir.join("runden.rmv");
-        std::fs::write(&t3, "<RemoteManagerVault format=\"1\" iterations=\"4000000000\"><Salt>AA==</Salt><IV>AA==</IV><Data>AA==</Data><MAC>AA==</MAC></RemoteManagerVault>").unwrap();
+        std::fs::write(&t3, "<RemoteManagerRustDeskVault format=\"1\" iterations=\"4000000000\"><Salt>AA==</Salt><IV>AA==</IV><Data>AA==</Data><MAC>AA==</MAC></RemoteManagerRustDeskVault>").unwrap();
         assert!(matches!(Vault::unlock(&t3, "egal"), Err(VaultError::Other(_))));
 
         // Passwortwechsel ersetzt alte Sicherungen
@@ -844,6 +905,49 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(dir.join("Sicherungen")).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(backups.len(), 1);
         assert!(Vault::unlock(&backups[0], "neues-Passwort-2").is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tresor im Format des Remote Managers ohne RustDesk – so, wie dessen Version 1.2.0 ihn schreibt
+    fn remote_manager_file(v: &Vault) -> String {
+        let (enc, mac_key) = split_keys(&v.master);
+        let plain = xml::write_vault_data(&v.data).replace(xml::DATA_ROOT, xml::REMOTE_MANAGER_DATA_ROOT).into_bytes();
+        let iv = random(16);
+        let data = cbc::Encryptor::<aes::Aes256>::new(&enc.into(), iv.as_slice().try_into().unwrap()).encrypt_padded_vec::<Pkcs7>(&plain);
+        let mut f = VaultFile { format: Format::RemoteManager, iterations: v.iterations, salt: v.salt.clone(), iv, data, mac: Vec::new() };
+        f.mac = compute_mac(&mac_key, &f).to_vec();
+        f.to_xml()
+    }
+
+    /// Beide Programme lehnen die Datei des anderen ab; übernommen wird nur lesend
+    #[test]
+    fn remote_manager_vault_is_only_read() {
+        let (dir, mut v) = temp_vault("Fremd-Passwort-1");
+        add(&mut v, "aus dem Remote Manager");
+        let text = remote_manager_file(&v);
+        assert!(text.contains("<RemoteManagerVault format=\"1\"") && !text.contains("RustDesk"));
+        assert!(!v.file_text().contains("<RemoteManagerVault "), "die eigene Datei hält der Remote Manager nicht für seine");
+        let old = dir.join("alt.rmv");
+        std::fs::write(&old, &text).unwrap();
+
+        let hint = |r: Result<(), VaultError>| matches!(r, Err(VaultError::Other(s)) if s.contains("Aus Remote Manager übernehmen"));
+        assert!(hint(Vault::unlock(&old, "Fremd-Passwort-1").map(|_| ())));
+        assert!(hint(Vault::install_file(&dir.join("neu.rmv"), &text)));
+        assert!(hint(v.open_foreign(&text).map(|_| ())), "auch als Abgleichsdatei abgelehnt");
+        assert!(hint(v.open_foreign_with_password(&text, "Fremd-Passwort-1").map(|_| ())));
+        // liegt an der Stelle des eigenen Tresors plötzlich ein fremder, wird er nicht überschrieben
+        std::fs::write(&v.path, &text).unwrap();
+        assert!(v.save().is_err());
+        assert_eq!(std::fs::read_to_string(&v.path).unwrap(), text);
+
+        assert_eq!(names(&Vault::read_remote_manager(&old, "Fremd-Passwort-1").unwrap()), ["aus dem Remote Manager"]);
+        assert!(matches!(Vault::read_remote_manager(&old, "falsch"), Err(VaultError::WrongPassword)));
+        std::fs::write(dir.join("eigen.rmv"), v.file_text()).unwrap();
+        assert!(matches!(Vault::read_remote_manager(&dir.join("eigen.rmv"), "Fremd-Passwort-1"), Err(VaultError::Other(_))));
+        // nur die Kennung ausgetauscht: die Prüfsumme passt nicht mehr
+        std::fs::write(dir.join("umbenannt.rmv"), text.replace("RemoteManagerVault", "RemoteManagerRustDeskVault")).unwrap();
+        assert!(matches!(Vault::unlock(&dir.join("umbenannt.rmv"), "Fremd-Passwort-1"), Err(VaultError::WrongPassword)));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), text, "die Datei bleibt, wie sie ist");
         let _ = std::fs::remove_dir_all(dir);
     }
 

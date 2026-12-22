@@ -1,12 +1,13 @@
-//! Ablageorte. Windows: wie die C#-Version (%APPDATA%\RemoteManager, %LOCALAPPDATA%\RemoteManager).
-//! Linux: ~/.config/remote-manager, ~/.local/share/remote-manager, Laufzeitdaten in $XDG_RUNTIME_DIR (tmpfs).
+//! Ablageorte, getrennt von denen des Remote Managers ohne RustDesk.
+//! Windows: %APPDATA%\RemoteManagerRustDesk, %LOCALAPPDATA%\RemoteManagerRustDesk.
+//! Linux: ~/.config/remote-manager-rustdesk, ~/.local/share/remote-manager-rustdesk, Laufzeitdaten in $XDG_RUNTIME_DIR (tmpfs).
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-const APP: &str = "RemoteManager";
+const APP: &str = "RemoteManagerRustDesk";
 #[cfg(not(windows))]
-const APP: &str = "remote-manager";
+const APP: &str = "remote-manager-rustdesk";
 
 fn ensure(p: PathBuf) -> PathBuf {
     if !p.exists() {
@@ -49,7 +50,7 @@ pub fn secret_dir() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        // Rechte einmal je Programmstart setzen – der Ordner kann auch von der C#-Version angelegt worden sein
+        // Rechte einmal je Programmstart setzen
         static RESTRICTED: std::sync::Once = std::sync::Once::new();
         let p = ensure(local_dir().join("tmp"));
         RESTRICTED.call_once(|| crate::platform::restrict_dir_to_user(&p));

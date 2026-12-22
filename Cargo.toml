@@ -1,25 +1,25 @@
 [package]
-name = "remote-manager"
-version = "1.2.0"
+name = "remote-manager-rustdesk"
+version = "0.9.0"
 edition = "2024"
-description = "RDP- und SSH-Verbindungsmanager mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
+description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
 
 [lib]
 name = "rmcore"
 path = "src/lib.rs"
 
 [[bin]]
-name = "remote-manager"
+name = "remote-manager-rustdesk"
 path = "src/main.rs"
 
 [[bin]]
-name = "remote-manager-ssh"
-path = "src/bin/remote-manager-ssh.rs"
+name = "remote-manager-rustdesk-ssh"
+path = "src/bin/remote-manager-rustdesk-ssh.rs"
 
 # Kommandozeile für Skripte und KI-Agenten (docs/AUTOMATION.md §2) – Konsolenprogramm
 [[bin]]
-name = "remote-manager-cli"
-path = "src/bin/remote-manager-cli.rs"
+name = "remote-manager-rustdesk-cli"
+path = "src/bin/remote-manager-rustdesk-cli.rs"
 
 [dependencies]
 aes = "0.9.4"
@@ -51,6 +51,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub use crate::http::{open_browser, Request, Resp};
 pub use crate::remote::PutResult;
 
-pub const DEFAULT_REMOTE_PATH: &str = "RemoteManager/vault.rmv";
+pub const DEFAULT_REMOTE_PATH: &str = "RemoteManagerRustDesk/vault-rustdesk.rmv";
 
 #[derive(Clone, Debug, Default)]
 pub struct Config {
@@ -289,8 +289,8 @@ mod tests {
 
     #[test]
     fn urls() {
-        let c = Config { server: "https://cloud.example.de".into(), user: "Anna B".into(), remote_path: "RemoteManager/Mein Tresor.rmv".into(), ..Default::default() };
-        assert_eq!(c.file_url(), "https://cloud.example.de/remote.php/dav/files/Anna%20B/RemoteManager/Mein%20Tresor.rmv");
+        let c = Config { server: "https://cloud.example.de".into(), user: "Anna B".into(), remote_path: "RemoteManagerRustDesk/Mein Tresor.rmv".into(), ..Default::default() };
+        assert_eq!(c.file_url(), "https://cloud.example.de/remote.php/dav/files/Anna%20B/RemoteManagerRustDesk/Mein%20Tresor.rmv");
         assert!(check_server("http://evil.example").is_err());
         assert!(check_server("http://localhost.evil.example").is_err());
         assert_eq!(check_server("https://cloud.example.de/").unwrap(), "https://cloud.example.de");

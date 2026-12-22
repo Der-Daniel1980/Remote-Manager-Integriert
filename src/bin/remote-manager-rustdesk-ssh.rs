@@ -1,4 +1,4 @@
-//! remote-manager-ssh: startet ssh im Terminal. Aufruf durch den Remote Manager:  remote-manager-ssh run <paket>
+//! remote-manager-rustdesk-ssh: startet ssh im Terminal. Aufruf durch den Remote Manager:  remote-manager-rustdesk-ssh run <paket>
 //! - legt einen Schlüssel aus dem Tresor nur für die Dauer der Sitzung als Datei ab (nur für den Benutzer lesbar)
 //! - beantwortet Kennwort-/Passphrase-Abfragen über SSH_ASKPASS jeweils höchstens einmal
 
@@ -166,7 +166,7 @@ fn run(pkg_path: &str) -> i32 {
     if secrets {
         match start_askpass_server(pkg.password.clone(), pkg.passphrase.clone(), pkg.target_host.to_lowercase()) {
             Ok((port, token)) => {
-                cmd.env("SSH_ASKPASS", rmcore::paths::sibling_exe("remote-manager"))
+                cmd.env("SSH_ASKPASS", rmcore::paths::sibling_exe("remote-manager-rustdesk"))
                     .env("SSH_ASKPASS_REQUIRE", "force")
                     .env("RM_ASKPASS_PORT", port.to_string())
                     .env("RM_ASKPASS_TOKEN", token);
@@ -174,7 +174,7 @@ fn run(pkg_path: &str) -> i32 {
             Err(e) => eprintln!("Automatische Kennworteingabe nicht verfügbar: {e}"),
         }
     }
-    println!("\x1b[90mRemote Manager · {}\nssh {}\x1b[0m", plain(&pkg.title), plain(&rmcore::cmdline::join(&shown)));
+    println!("\x1b[90mRemote Manager RustDesk · {}\nssh {}\x1b[0m", plain(&pkg.title), plain(&rmcore::cmdline::join(&shown)));
 
     let code = match cmd.status() {
         Ok(s) => s.code().unwrap_or(1),
@@ -196,6 +196,6 @@ fn main() {
     if args.len() >= 3 && args[1] == "run" {
         std::process::exit(run(&args[2]));
     }
-    eprintln!("remote-manager-ssh wird vom Remote Manager gestartet und ist nicht zum direkten Aufruf gedacht.");
+    eprintln!("remote-manager-rustdesk-ssh wird vom Remote Manager gestartet und ist nicht zum direkten Aufruf gedacht.");
     std::process::exit(2);
 }

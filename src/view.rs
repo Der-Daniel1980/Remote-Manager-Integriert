@@ -146,20 +146,31 @@ impl App {
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space((ui.available_height() / 2.0 - 170.0).max(8.0));
+        let ctx = ui.ctx().clone();
+        ui.add_space((ui.available_height() / 2.0 - 230.0).max(8.0));
         ui.vertical_centered(|ui| {
             if let Some(icon) = &self.icon {
                 ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(72.0, 72.0))));
             }
             ui.add_space(8.0);
             ui.label(RichText::new("Noch keine Verbindungen").heading());
-            ui.label(RichText::new("Lege die erste Verbindung an oder übernimm vorhandene aus mRemoteNG.").color(muted(ui)));
+            ui.label(RichText::new("Lege die erste Verbindung an oder übernimm vorhandene.").color(muted(ui)));
             ui.add_space(14.0);
             if icon_text_button(ui, Icon::Monitor, "Windows-Rechner (RDP) anlegen", true, 290.0, 40.0).clicked() {
                 self.new_connection(RDP);
             }
             if icon_text_button(ui, Icon::Terminal, "Linux-Konsole (SSH) anlegen", false, 290.0, 40.0).clicked() {
                 self.new_connection(SSH);
+            }
+            if icon_text_button(ui, Icon::Remote, "RustDesk-Gerät anlegen", false, 290.0, 40.0).clicked() {
+                self.new_connection(RUSTDESK);
+            }
+            ui.add_space(8.0);
+            if icon_text_button(ui, Icon::List, "Geräte vom RustDesk-Server …", false, 290.0, 40.0).clicked() {
+                self.open_devices(&ctx);
+            }
+            if icon_text_button(ui, Icon::Tray, "Aus Remote Manager übernehmen …", false, 290.0, 40.0).clicked() {
+                self.open_takeover();
             }
             if icon_text_button(ui, Icon::Tray, "Aus mRemoteNG importieren …", false, 290.0, 40.0).clicked() {
                 self.dialogs.push(Dialog::Import(Box::new(ImportDlg::new())));
@@ -205,6 +216,10 @@ impl App {
                     }
                     if ui.add(egui::Button::new("Linux-Konsole (SSH)").shortcut_text("Strg+Umschalt+N")).aid("btnNewSsh").clicked() {
                         self.new_connection(SSH);
+                        ui.close();
+                    }
+                    if ui.button("RustDesk-Gerät (ID)").aid("btnNewRustDesk").clicked() {
+                        self.new_connection(RUSTDESK);
                         ui.close();
                     }
                     ui.separator();
@@ -301,17 +316,25 @@ impl App {
             if let Some(icon) = &self.icon {
                 ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(icon.id(), egui::vec2(28.0, 28.0))));
             }
-            ui.add(egui::Label::new(RichText::new("Remote Manager").family(semibold()).size(16.0)).truncate());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(RichText::new("Remote Manager").family(semibold()).size(16.0)).truncate());
+                ui.add(egui::Label::new(RichText::new("mit RustDesk").small().color(muted(ui))).truncate());
+            });
         });
         ui.add_space(6.0);
         egui::Panel::bottom("seite-unten").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { top: 8, ..Default::default() })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let r = nav_row(ui, NavIcon::Line(Icon::Remote), 0, None, false, "RustDesk-Geräte", None).resp.aid("btnRustDeskDevices").on_hover_text("Geräteliste und Adressbücher vom RustDesk-Server");
+            if r.clicked() {
+                self.open_devices(&ui.ctx().clone());
+            }
             let r = nav_row(ui, NavIcon::Line(Icon::Key), 0, None, false, "Zugangsdaten", None).resp.aid("btnCredentials").on_hover_text("Anmeldungen und SSH-Schlüssel verwalten");
             if r.clicked() {
                 let e = CredEditor::new(self.data(), None, false);
                 self.dialogs.push(Dialog::Credentials(Box::new(e)));
             }
-            let r = nav_row(ui, NavIcon::Line(Icon::Sliders), 0, None, false, "Einstellungen", None).resp.aid("btnDefaults").on_hover_text("Standard-Einstellungen für RDP und SSH");
+            let r = nav_row(ui, NavIcon::Line(Icon::Sliders), 0, None, false, "Einstellungen", None).resp.aid("btnDefaults").on_hover_text("Standard-Einstellungen für RDP und SSH, RustDesk-Server und -Client");
             if r.clicked() {
                 let e = DefaultsEditor::new(self.data());
                 self.dialogs.push(Dialog::Defaults(Box::new(e)));
@@ -646,7 +669,7 @@ impl App {
         }
         let painter = ui.painter().clone();
         let y = rect.center().y;
-        paint_kind_tile(&painter, egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, y), egui::vec2(36.0, 36.0)), c.is_rdp(), selected, p);
+        paint_kind_tile(&painter, egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, y), egui::vec2(36.0, 36.0)), &c.kind, selected, p);
 
         let small = egui::FontId::new(12.5, egui::FontFamily::Proportional);
         let strong = egui::FontId::new(14.5, semibold());
@@ -690,6 +713,8 @@ impl App {
         if wide {
             let (top, below) = if recent && !c.group.is_empty() {
                 (pretty_path(&c.group), String::new())
+            } else if c.is_rustdesk() {
+                ("RustDesk fragt selbst".to_string(), String::new())
             } else if c.credential_id == CRED_NONE {
                 ("fragt nach Anmeldung".to_string(), String::new())
             } else if let Some(k) = cred {
@@ -703,7 +728,7 @@ impl App {
         }
 
         resp.widget_info(|| {
-            let login = if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
+            let login = if c.is_rustdesk() { "fragt RustDesk".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
             let folder = if c.group.is_empty() { "–" } else { c.group.as_str() };
             let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}", c.name, c.host_display(), c.kind);
             egui::WidgetInfo::labeled(egui::Role::Button, true, text)
@@ -746,18 +771,30 @@ impl App {
         let mut act: Option<Act> = None;
         ui.horizontal_top(|ui| {
             let (tile, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
-            paint_kind_tile(ui.painter(), tile, c.is_rdp(), false, p);
+            paint_kind_tile(ui.painter(), tile, &c.kind, false, p);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add(egui::Label::new(RichText::new(&c.name).family(semibold()).size(16.0)).wrap());
-                ui.label(RichText::new(if c.is_rdp() { "Windows-Rechner (RDP)" } else { "Konsole (SSH)" }).small().color(p.muted));
+                ui.label(RichText::new(if c.is_rdp() { "Windows-Rechner (RDP)" } else if c.is_rustdesk() { "RustDesk-Gerät" } else { "Konsole (SSH)" }).small().color(p.muted));
             });
         });
         ui.add_space(8.0);
         let r = icon_text_button(ui, Icon::Play, "Verbinden", true, w, 42.0).aid("btnConnect").on_hover_text("Enter oder Doppelklick in der Liste");
         if r.clicked() && !r.double_clicked() {
             act = Some(Act::Menu("connect", None));
+        }
+        if c.is_rustdesk() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let half = (w - 6.0) / 2.0;
+                if icon_text_button(ui, Icon::Folder, "Dateien", false, half, 32.0).aid("btnFiles").on_hover_text("Dateiübertragung öffnen").clicked() {
+                    act = Some(Act::Menu("files", None));
+                }
+                if icon_text_button(ui, Icon::Terminal, "Terminal", false, half, 32.0).aid("btnTerminal").on_hover_text("Terminal öffnen (ab RustDesk 1.4.3)").clicked() {
+                    act = Some(Act::Menu("terminal", None));
+                }
+            });
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -781,10 +818,14 @@ impl App {
         let (line, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
         ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, p.border));
 
-        if detail(ui, "Host", &c.host_display(), Some("Host kopieren")) {
+        let (label, copy) = if c.is_rustdesk() { ("RustDesk-ID", "RustDesk-ID kopieren") } else { ("Host", "Host kopieren") };
+        if detail(ui, label, &c.host_display(), Some(copy)) {
             act = Some(Act::Menu("copy-host", None));
         }
         match data.resolve_credential(c) {
+            _ if c.is_rustdesk() => {
+                detail(ui, "Anmeldung", "RustDesk fragt nach dem Kennwort oder das Gerät bestätigt", None);
+            }
             _ if c.credential_id == CRED_NONE => {
                 detail(ui, "Anmeldung", "wird beim Verbinden abgefragt", None);
             }
@@ -811,6 +852,9 @@ impl App {
         }
         if !c.group.is_empty() {
             detail(ui, "Ordner", &pretty_path(&c.group), None);
+        }
+        if c.server.is_some() {
+            detail(ui, "Quelle", "RustDesk-Server", None);
         }
         let (short, long) = last_used(c);
         detail(ui, "Zuletzt verbunden", if short.is_empty() { "noch nie" } else if long.is_empty() { &short } else { &long }, None);
@@ -849,7 +893,7 @@ impl App {
         for c in many.iter().take(30) {
             ui.horizontal(|ui| {
                 let (tile, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                paint_kind_tile(ui.painter(), tile, c.is_rdp(), false, p);
+                paint_kind_tile(ui.painter(), tile, &c.kind, false, p);
                 ui.add(egui::Label::new(&c.name).truncate());
             });
         }
@@ -908,19 +952,30 @@ fn conn_menu(ui: &mut egui::Ui, c: &Connection, data: &VaultData, full: bool) ->
     if full && ui.add(egui::Button::new("Verbinden").shortcut_text("Enter")).clicked() {
         act = Some(Act::Menu("connect", None));
     }
-    ui.menu_button("Verbinden mit", |ui| {
+    if c.is_rustdesk() && full {
+        for (label, name) in [("Dateiübertragung", "files"), ("Terminal", "terminal")] {
+            if ui.button(label).clicked() {
+                act = Some(Act::Menu(name, None));
+            }
+        }
+    }
+    // RustDesk kennt keine Zugangsdaten aus dem Tresor
+    let with = |ui: &mut egui::Ui, act: &mut Option<Act>| {
         let mut creds: Vec<&Credential> = data.credentials.iter().collect();
         creds.sort_by_key(|x| x.display_name().to_lowercase());
         for cr in creds {
             if ui.button(cr.display_name()).clicked() {
-                act = Some(Act::Menu("connect-as", Some(cr.clone())));
+                *act = Some(Act::Menu("connect-as", Some(cr.clone())));
             }
         }
         ui.separator();
         if ui.button("Ohne gespeicherte Zugangsdaten").clicked() {
-            act = Some(Act::Menu("connect-as", Some(Credential::default())));
+            *act = Some(Act::Menu("connect-as", Some(Credential::default())));
         }
-    });
+    };
+    if !c.is_rustdesk() {
+        ui.menu_button("Verbinden mit", |ui| with(ui, &mut act));
+    }
     if full {
         ui.separator();
         for (label, key, name) in [("Bearbeiten …", "F2", "edit"), ("Duplizieren", "Strg+D", "dup"), ("Löschen", "Entf", "delete")] {
@@ -930,8 +985,9 @@ fn conn_menu(ui: &mut egui::Ui, c: &Connection, data: &VaultData, full: bool) ->
         }
         ui.separator();
         ui.menu_button("Kopieren", |ui| {
-            for (label, name) in [("Host", "copy-host"), ("Benutzername", "copy-user"), ("Kennwort (30 s, nicht im Verlauf)", "copy-pw")] {
-                if ui.button(label).clicked() {
+            let all = [("Host", "copy-host"), ("Benutzername", "copy-user"), ("Kennwort (30 s, nicht im Verlauf)", "copy-pw")];
+            for (label, name) in if c.is_rustdesk() { &[("RustDesk-ID", "copy-host")][..] } else { &all[..] } {
+                if ui.button(*label).clicked() {
                     act = Some(Act::Menu(name, None));
                 }
             }
@@ -1139,6 +1195,47 @@ mod tests {
         assert_eq!(ui.selected(), ["Beta"]);
         ui.key(Key::Escape, Modifiers::NONE);
         assert_eq!(ui.app.search, "");
+    }
+
+    /// RustDesk-Verbindungen: in der Suche auch über die ID in Dreiergruppen, Detailbereich und Geräteliste ohne Absturz,
+    /// Dateiübertragung nur für RustDesk
+    #[test]
+    fn rustdesk_connections() {
+        let mut ui = Ui::new();
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host, c.notes) = ("Werkstatt".into(), "123456789".into(), "Halle 2".into());
+        ui.app.vault.as_mut().unwrap().data.connections.push(c);
+        ui.frames(2);
+        ui.text("123 456");
+        assert_eq!(ui.shown(), ["Werkstatt"]);
+        ui.app.search = "rustdesk".into();
+        assert_eq!(ui.shown(), ["Werkstatt"]);
+        ui.app.search.clear();
+        ui.frames(2);
+        // alle fünf gewählt: Detailbereich für mehrere
+        ui.app.selected = ui.app.data().connections.iter().map(|c| c.id.clone()).collect();
+        ui.frames(2);
+        assert_eq!(ui.selected().len(), 5);
+        // ohne eine RustDesk-Verbindung in der Auswahl startet nichts
+        ui.app.selected = ui.app.data().connections.iter().filter(|c| !c.is_rustdesk()).map(|c| c.id.clone()).collect();
+        ui.app.start_selected(None, rustdesk::Action::Files);
+        assert!(ui.app.status.is_empty() && ui.app.dialogs.is_empty() && ui.app.pending_connect.is_empty());
+        // Kopie: gehört dem Benutzer und folgt dem Server nicht
+        let id = {
+            let d = &mut ui.app.vault.as_mut().unwrap().data;
+            let c = d.connections.iter_mut().find(|c| c.is_rustdesk()).unwrap();
+            c.server = Some(ServerCopy { id: c.host.clone(), guid: "g".into(), name: c.name.clone(), notes: String::new() });
+            c.id.clone()
+        };
+        ui.app.selected = [id].into();
+        ui.frames(2);
+        ui.app.duplicate_selected();
+        assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Connection(e)) if e.conn.server.is_none() && e.conn.is_rustdesk()));
+        ui.app.dialogs.clear();
+        // ohne eingerichteten Server fragt die Geräteliste nichts ab
+        let ctx = ui.ctx.clone();
+        ui.app.open_devices(&ctx);
+        assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Devices(d)) if d.note.is_empty()));
     }
 
     #[test]

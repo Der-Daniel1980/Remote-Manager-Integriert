@@ -116,7 +116,7 @@ fn start_element(e: &quick_xml::events::BytesStart) -> Result<Element, String> {
 }
 
 /// Wie .NET: Zeilenumbruch und Tabulator als Zeichenreferenz (sonst macht der Parser in Attributen Leerzeichen daraus);
-/// in XML 1.0 unzulässige Steuerzeichen werden weggelassen (sonst könnte die C#-Version den Tresor nicht lesen).
+/// in XML 1.0 unzulässige Steuerzeichen werden weggelassen (sonst wäre der Tresor kein gültiges XML mehr).
 pub fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -156,9 +156,15 @@ fn settings_el(out: &mut String, name: &str, list: &[Setting]) {
     out.push_str(&format!("</{name}>"));
 }
 
-/// Tresorinhalt in derselben Struktur wie .NET XmlSerializer (C#-Version liest ihn direkt)
+/// Wurzelelement des Tresorinhalts dieses Programms
+pub const DATA_ROOT: &str = "RemoteManagerRustDeskData";
+/// Wurzelelement des Tresorinhalts beim Remote Manager ohne RustDesk (nur für die Übernahme gelesen)
+pub const REMOTE_MANAGER_DATA_ROOT: &str = "RemoteManagerData";
+
+/// Tresorinhalt in derselben Struktur wie .NET XmlSerializer, mit eigenem Wurzelelement
 pub fn write_vault_data(d: &VaultData) -> String {
-    let mut o = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><RemoteManagerData xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">");
+    let mut o = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+    o.push_str(&format!("<{DATA_ROOT} xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"));
     o.push_str(&format!("<Version>{}</Version>", d.version));
     o.push_str("<Credentials>");
     for c in &d.credentials {
@@ -193,6 +199,10 @@ pub fn write_vault_data(d: &VaultData) -> String {
         settings_el(&mut o, "Options", &c.options);
         time_el(&mut o, "LastUsed", &c.last_used);
         time_el(&mut o, "Modified", &c.modified);
+        if let Some(s) = &c.server {
+            // was der RustDesk-Server beim letzten Abgleich meldete
+            o.push_str(&format!("<Server Id=\"{}\" Guid=\"{}\" Name=\"{}\" Notes=\"{}\" />", escape(&s.id), escape(&s.guid), escape(&s.name), escape(&s.notes)));
+        }
         o.push_str("</Connection>");
     }
     o.push_str("</Connections>");
@@ -214,7 +224,10 @@ pub fn write_vault_data(d: &VaultData) -> String {
     }
     o.push_str("</Deleted>");
     time_el(&mut o, "SettingsModified", &d.settings_modified);
-    o.push_str("</RemoteManagerData>");
+    text_el(&mut o, "RustDeskServer", &d.rustdesk_server);
+    text_el(&mut o, "RustDeskToken", &d.rustdesk_token);
+    text_el(&mut o, "RustDeskAllowHttp", if d.rustdesk_allow_http { "1" } else { "" });
+    o.push_str(&format!("</{DATA_ROOT}>"));
     o
 }
 
@@ -224,8 +237,13 @@ fn read_settings(e: Option<&Element>) -> Vec<Setting> {
 }
 
 pub fn read_vault_data(text: &str) -> Result<VaultData, String> {
+    read_vault_data_as(text, DATA_ROOT)
+}
+
+/// Tresorinhalt mit diesem Wurzelelement lesen
+pub fn read_vault_data_as(text: &str, root_name: &str) -> Result<VaultData, String> {
     let root = parse(text)?;
-    if root.name != "RemoteManagerData" {
+    if root.name != root_name {
         return Err("Unbekannter Tresorinhalt".into());
     }
     let mut d = VaultData {
@@ -242,6 +260,9 @@ pub fn read_vault_data(text: &str) -> Result<VaultData, String> {
             .map(|f| f.children_named("Tombstone").map(|e| Tombstone { id: e.attr("Id").into(), when: e.attr("When").into() }).collect())
             .unwrap_or_default(),
         settings_modified: root.child_text("SettingsModified"),
+        rustdesk_server: root.child_text("RustDeskServer"),
+        rustdesk_token: root.child_text("RustDeskToken"),
+        rustdesk_allow_http: root.child_text("RustDeskAllowHttp").trim() == "1",
         ..Default::default()
     };
     if let Some(list) = root.child("Credentials") {
@@ -277,6 +298,7 @@ pub fn read_vault_data(text: &str) -> Result<VaultData, String> {
                 options: read_settings(c.child("Options")),
                 last_used: { let t = c.child_text("LastUsed"); if t.is_empty() { NEVER.into() } else { t } },
                 modified: c.child_text("Modified"),
+                server: c.child("Server").map(|s| ServerCopy { id: s.attr("Id").into(), guid: s.attr("Guid").into(), name: s.attr("Name").into(), notes: s.attr("Notes").into() }),
             });
         }
     }
@@ -332,6 +354,16 @@ mod tests {
         assert_eq!(r2.folders, d2.folders);
         assert_eq!(r2.deleted, d2.deleted);
         assert_eq!(r2.settings_modified, d2.settings_modified);
+        // RustDesk: Herkunft der Verbindung, Serveradresse, Token
+        assert!(r2.connections[0].server.is_none() && r2.rustdesk_token.is_empty() && !r2.rustdesk_allow_http);
+        let mut k = Connection::new(RUSTDESK);
+        k.host = "123456789".into();
+        k.server = Some(ServerCopy { id: "123456789".into(), guid: "g-1".into(), name: "PC <1>".into(), notes: "Zeile 1\nZeile \"2\"".into() });
+        d2.connections.push(k.clone());
+        (d2.rustdesk_server, d2.rustdesk_token, d2.rustdesk_allow_http) = ("https://rd.example".into(), "rapi_&<x>".into(), true);
+        let r3 = read_vault_data(&write_vault_data(&d2)).unwrap();
+        assert_eq!(r3.connections[1].server, k.server);
+        assert_eq!((r3.rustdesk_server.as_str(), r3.rustdesk_token.as_str(), r3.rustdesk_allow_http), ("https://rd.example", "rapi_&<x>", true));
         let deep = "<a>".repeat(200) + &"</a>".repeat(200);
         assert!(parse(&deep).is_err(), "Tiefenbegrenzung");
     }

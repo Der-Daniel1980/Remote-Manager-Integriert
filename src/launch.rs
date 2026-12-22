@@ -1,4 +1,5 @@
-//! Start echter Sitzungen: Windows mstsc / Linux FreeRDP für RDP, OpenSSH im Terminal für SSH.
+//! Start echter Sitzungen: Windows mstsc / Linux FreeRDP für RDP, OpenSSH im Terminal für SSH, der installierte Client
+//! für RustDesk.
 //! Läuft in Hintergrund-Threads; Meldungen gehen über einen Kanal an die Oberfläche.
 
 use crate::model::{Connection, Credential};
@@ -6,7 +7,7 @@ use crate::model::{Connection, Credential};
 use crate::model::{CLEANUP_AFTER_60, CLEANUP_KEEP, LAUNCH_FILE};
 use crate::options::Resolved;
 use crate::sshpkg::SshPackage;
-use crate::{cmdline, paths, rdp};
+use crate::{cmdline, paths, rdp, rustdesk};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,6 +28,8 @@ pub struct Job {
     pub opts: Resolved,
     pub cleanup: String,
     pub launch_mode: String,
+    /// nur RustDesk: Fernsteuerung, Dateiübertragung oder Terminal
+    pub action: rustdesk::Action,
 }
 
 /// Weckt die Oberfläche, sobald eine Meldung im Kanal liegt (statt regelmäßig nachzusehen)
@@ -201,8 +204,17 @@ impl Launcher {
         let me = self.clone();
         std::thread::spawn(move || {
             let name = job.conn.name.clone();
-            let kind = job.conn.kind.clone();
-            let res = if job.conn.is_rdp() { me.start_rdp(job) } else { me.start_ssh(job) };
+            let kind = match job.action {
+                rustdesk::Action::Control => job.conn.kind.clone(),
+                other => format!("{}-{}", job.conn.kind, other.label()),
+            };
+            let res = if job.conn.is_rdp() {
+                me.start_rdp(job)
+            } else if job.conn.is_rustdesk() {
+                rustdesk::start(&job.conn.host, job.action)
+            } else {
+                me.start_ssh(job)
+            };
             me.send(match res {
                 Ok(()) => Msg::Status(format!("{kind} gestartet: {name}  ({})", chrono::Local::now().format("%H:%M:%S"))),
                 Err(e) => Msg::Error(format!("{kind}-Verbindung „{name}“ konnte nicht gestartet werden:\n\n{e}")),
@@ -338,7 +350,7 @@ impl Launcher {
         if let Some(p) = crate::model::host_problem(&c.host) {
             return Err(p);
         }
-        let helper = paths::sibling_exe("remote-manager-ssh");
+        let helper = paths::sibling_exe("remote-manager-rustdesk-ssh");
         if !helper.exists() {
             return Err(format!("{} fehlt neben dem Programm.", helper.display()));
         }
@@ -477,7 +489,7 @@ fn start_via_default_rdp(mstsc: &Path, c: &Connection, lines: &[rdp::Line], swit
 /// ebenfalls in der Windows-Anmeldeinformationsverwaltung. Nur im Speicher gemerkt, wäre er verloren, wenn der Remote
 /// Manager vor der RDP-Sitzung beendet wird.
 #[cfg(windows)]
-const BACKUP_PREFIX: &str = "RemoteManager-Sicherung:";
+const BACKUP_PREFIX: &str = "RemoteManagerRustDesk-Sicherung:";
 
 /// Vor dem Überschreiben: den eigenen Eintrag des Benutzers sichern. Steht dort unserer (oder nichts), bleibt eine
 /// Sicherung aus einer früheren Sitzung unangetastet.
@@ -530,7 +542,7 @@ fn open_terminal(helper: &Path, pkg: &Path, title: &str, mode: &str) -> Result<(
     let pkg_s = pkg.to_string_lossy().to_string();
     if mode != "console" {
         if let Some(wt) = windows_terminal() {
-            let w = if mode == "wt-window" { "new" } else { "RemoteManager" };
+            let w = if mode == "wt-window" { "new" } else { "RemoteManagerRustDesk" };
             let args = format!(
                 "-w {w} new-tab --title {} --suppressApplicationTitle -- {} run {}",
                 cmdline::quote(title),

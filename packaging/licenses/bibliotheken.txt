@@ -1,4 +1,4 @@
-Im Remote Manager einkompilierte Bibliotheken und ihre Lizenztexte.
+In Remote Manager RustDesk einkompilierte Bibliotheken und ihre Lizenztexte.
 Erzeugt mit tools/licenses.py – nicht von Hand ändern.
 Rust-Standardbibliothek: siehe rust-standardbibliothek.html
 
