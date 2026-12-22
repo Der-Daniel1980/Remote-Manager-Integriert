@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if token in flows:
                     flows[token]["granted"] = True
-            self.send(200, "<html><body>Remote Manager RustDesk wurde angemeldet. Fenster kann geschlossen werden.</body></html>".encode(), ctype="text/html")
+            self.send(200, "<html><body>Remote Manager Integriert wurde angemeldet. Fenster kann geschlossen werden.</body></html>".encode(), ctype="text/html")
             return True
         if self.command == "POST" and path == "/login/v2/poll":
             form = urllib.parse.parse_qs(self.body().decode())

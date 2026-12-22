@@ -19,8 +19,11 @@ fn start_server(port: u16) -> Option<Server> {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/mock_nextcloud.py");
     for py in ["python", "python3"] {
         if let Ok(child) = Command::new(py).args(["-I", script, &port.to_string(), "--auto-grant"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            let s = Server(child);
+            let mut s = Server(child);
             for _ in 0..50 {
+                if !matches!(s.0.try_wait(), Ok(None)) {
+                    break; // schon beendet: unter Windows ist „python“ oft nur ein Platzhalter
+                }
                 if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                     return Some(s);
                 }
@@ -107,7 +110,7 @@ fn two_machines() {
     std::fs::create_dir_all(dir.join("a")).unwrap();
     std::fs::create_dir_all(dir.join("b")).unwrap();
     let mut a = Vault::create(&dir.join("a").join("vault.rmv"), "Gemeinsam-12345").unwrap();
-    let base = Config { server: login.server.clone(), user: login.user.clone(), remote_path: "RemoteManagerRustDesk/Test Tresor.rmv".into(), ..Default::default() };
+    let base = Config { server: login.server.clone(), user: login.user.clone(), remote_path: "RemoteManagerIntegriert/Test Tresor.rmv".into(), ..Default::default() };
     let (mut ca, mut cb) = (base.clone(), base.clone());
 
     // A lädt zuerst hoch (Ordner wird angelegt)

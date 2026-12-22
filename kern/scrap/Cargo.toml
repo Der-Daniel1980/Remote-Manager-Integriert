@@ -1,0 +1,34 @@
+# Ersatz für libs/scrap: Bildkodierung (VP8, VP9, AV1) und Bildschirmaufnahme aus den RustDesk-Quellen, ohne Kamera und Wayland
+[package]
+name = "scrap"
+version = "0.5.0"
+edition = "2018"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+default = ["wayland"] # schaltet nur die Quellen um; dahinter steht der Ersatz in src/lib.rs
+hwcodec = []
+vram = []
+mediacodec = []
+drm = []
+wayland = []
+
+[dependencies]
+cfg-if = "1.0"
+num_cpus = "1.15"
+lazy_static = "1.4"
+hbb_common = { path = "../rustdesk/libs/hbb_common" }
+base = { path = "../rustdesk/libs/base" }
+webm = { git = "https://github.com/rustdesk-org/rust-webm" }
+serde = { version = "1.0", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["dxgi", "dxgi1_2", "dxgi1_5", "dxgi1_6", "d3d11", "winuser", "winerror", "errhandlingapi", "libloaderapi"] }
+
+[build-dependencies]
+bindgen = "0.72.1"
+
+[lints.rust]
+unexpected_cfgs = "allow"
+unused = "allow"

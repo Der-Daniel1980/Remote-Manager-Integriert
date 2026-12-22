@@ -100,6 +100,8 @@ pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
         out.rustdesk_server = remote.rustdesk_server.clone();
         out.rustdesk_token = remote.rustdesk_token.clone();
         out.rustdesk_allow_http = remote.rustdesk_allow_http;
+        out.rustdesk_off = remote.rustdesk_off;
+        out.rustdesk_session = remote.rustdesk_session.clone();
         out.settings_modified = remote.settings_modified.clone();
     } else if ts(&remote.settings_modified) == ts(&local.settings_modified) {
         keep_ref(&mut out.default_rdp_credential_id, &remote.default_rdp_credential_id);
@@ -172,6 +174,7 @@ mod tests {
         a.credential_cleanup = CLEANUP_ON_EXIT.into();
         b.settings_modified = at("09:00:00");
         b.credential_cleanup = CLEANUP_KEEP.into();
+        b.rustdesk_off = true;
         // Ordner: Vereinigung minus Löschmarken
         a.folders = vec!["Firma / DC".into(), "Alt".into()];
         b.folders = vec!["Firma / Fileserver".into()];
@@ -193,6 +196,7 @@ mod tests {
         assert!(name("d1").is_none(), "Löschung gewinnt");
         assert_eq!(name("d2").as_deref(), Some("wieder da"), "neuere Änderung gewinnt");
         assert_eq!(m.credential_cleanup, CLEANUP_KEEP);
+        assert!(m.rustdesk_off);
         assert_eq!(m.folders, vec!["Firma / DC".to_string(), "Firma / Fileserver".to_string()]);
         assert!(m.credentials.is_empty());
         assert_eq!(m.connections.iter().find(|c| c.id == "a1").unwrap().credential_id, CRED_DEFAULT, "Verweis repariert");

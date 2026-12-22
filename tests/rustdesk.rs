@@ -34,6 +34,9 @@ impl Sim {
         for py in ["python", "python3"] {
             let Ok(mut child) = Command::new(py).args(["-I", script, &port.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
             for _ in 0..100 {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    break; // schon beendet: unter Windows ist „python“ oft nur ein Platzhalter
+                }
                 if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                     return Some(Sim { child, url: format!("http://127.0.0.1:{port}") });
                 }
@@ -87,6 +90,75 @@ fn reads_everything_and_only_reads() {
     assert!(calls.iter().all(|(_, p)| !p.contains(TOKEN)), "das Token steht nie in der Adresse");
     let allowed = ["/api/devices?", "/api/ab/personal", "/api/ab/shared/profiles?", "/api/ab/peers?ab="];
     assert!(calls.iter().all(|(_, p)| allowed.iter().any(|a| p.starts_with(a))), "{calls:?}");
+}
+
+/// Der freie sctgdesk-server: andere Abfragen, dasselbe Ergebnis
+#[test]
+fn free_server_and_browser_login() {
+    let Some(sim) = Sim::start(18265) else { return };
+    sim.mode("sctg");
+    assert_eq!(rdserver::login_providers(&sim.url).unwrap(), ["keycloak"]);
+    let login = rdserver::login_start(&sim.url, "keycloak").unwrap();
+    assert!(login.url.starts_with("https://anmeldung.example/"));
+    assert!(rdserver::login_poll(&login).unwrap().is_none(), "noch nicht angemeldet");
+    let done = rdserver::login_poll(&login).unwrap().expect("angemeldet");
+    assert_eq!((done.token.as_str(), done.user.as_str()), (TOKEN, "eva"));
+    assert!(rdserver::login_start(&sim.url, "gibtsnicht").err().unwrap().contains("nicht starten"));
+    let same = rdserver::login_password(&sim.url, "eva", "nur-ein-Beispiel").unwrap();
+    assert_eq!((same.token.as_str(), same.user.as_str()), (TOKEN, "eva"));
+    let e = rdserver::login_password(&sim.url, "eva", "falsch-geheim").err().unwrap();
+    assert!(e.contains("Kennwort ist falsch") && !e.contains("falsch-geheim"), "{e}");
+    sim.mode("sctg-dienste");
+    assert_eq!(rdserver::login_providers(&sim.url).unwrap(), ["keycloak", "github"]);
+
+    let l = rdserver::fetch(&Server { url: sim.url.clone(), token: done.token.clone() }).unwrap();
+    assert!(l.complete && l.warnings.is_empty(), "{:?}", l.warnings);
+    assert_eq!(l.devices.len(), 13);
+    let d = dev(&l, "100200301");
+    assert_eq!((d.name(), d.host_name.as_str(), d.user.as_str(), d.os.as_str()), ("Empfang", "PC-EMPFANG", "eva", "Windows 11 Pro - 24H2"));
+    assert!(!d.last_online_display().is_empty(), "Zeitangabe mit Leerzeichen: {}", d.last_online);
+    assert_eq!(dev(&l, "880001").books, ["Kunden"]);
+    assert!(!format!("{l:?}").contains(BAIT));
+    let calls = sim.calls();
+    let reads = ["/api/ab/personal", "/api/ab/shared/profiles?", "/api/ab/peers?ab=", "/api/oidc/auth", "/api/login"];
+    assert!(calls.iter().all(|(m, p)| m == "GET" || reads.iter().any(|r| p.starts_with(r))), "{calls:?}");
+    assert!(calls.iter().all(|(_, p)| !p.contains(TOKEN)));
+
+    let e = rdserver::fetch(&Server { url: sim.url.clone(), token: "abgelaufen".into() }).unwrap_err();
+    assert!(e.contains("neu anmelden"), "{e}");
+    sim.mode("normal");
+    assert!(rdserver::login_providers(&sim.url).is_err() || rdserver::login_providers(&sim.url).unwrap().is_empty());
+}
+
+/// Gegen einen echten sctgdesk-server auf diesem Rechner mit einem Anmeldedienst, der ohne Rückfrage zustimmt:
+/// RM_SCTG=http://127.0.0.1:21114 cargo test --test rustdesk free_server_live -- --ignored --nocapture
+#[test]
+#[ignore]
+fn free_server_live() {
+    let url = rdserver::check_server(&std::env::var("RM_SCTG").expect("RM_SCTG"), false).unwrap();
+    assert!(rmcore::http::is_local_http(&url), "nur ein Testserver auf diesem Rechner");
+    let e = rdserver::fetch(&Server { url: url.clone(), token: "falsch".into() }).unwrap_err();
+    println!("falsches Token: {e}");
+    assert!(e.contains("neu anmelden"));
+    // Vorgabe einer frisch angelegten Datenbank
+    let admin = rdserver::login_password(&url, "admin", "Hello,world!").unwrap();
+    assert!(admin.user == "admin" && !admin.token.is_empty());
+    println!("falsches Kennwort: {}", rdserver::login_password(&url, "admin", "x").err().unwrap());
+    let providers = rdserver::login_providers(&url).unwrap();
+    let login = rdserver::login_start(&url, &providers[0]).unwrap();
+    assert!(rdserver::login_poll(&login).unwrap().is_none());
+    // statt des Browsers: den Weiterleitungen bis zurück zum Server folgen
+    let get = |u: &str| rmcore::http::send(&rmcore::http::Request::new("GET", u)).unwrap();
+    let back = get(&login.url).header("Location").expect("Weiterleitung").to_string();
+    assert!(String::from_utf8_lossy(&get(&back).body).contains("OK"));
+    let Some(done) = rdserver::login_poll(&login).unwrap() else { panic!("nicht angemeldet (Konto am Server nicht freigeschaltet?)") };
+    println!("angemeldet als {}", done.user);
+    let l = rdserver::fetch(&Server { url, token: done.token.clone() }).unwrap();
+    for d in &l.devices {
+        println!("{} | {} | {} | {} | {} | {:?} | {}", d.id, d.name(), d.host_name, d.user, d.os, d.books, d.last_online_display());
+    }
+    println!("Hinweise: {:?}", l.warnings);
+    assert!(l.complete && !l.devices.is_empty() && !format!("{l:?}").contains(BAIT));
 }
 
 #[test]
@@ -206,6 +278,21 @@ fn command_line() {
     assert_eq!(list.len(), 13);
     assert!(list.iter().any(|c| c["name"] == "PC-LAGER-1" && c["host"] == "900800702" && c["folder"] == "Büro"));
     assert!(sim.calls().iter().all(|(m, _)| m == "GET"));
+
+    // „RustDesk verwenden“ abgewählt: nichts davon geht hinaus oder erscheint, im Tresor bleibt alles
+    let asked = sim.calls().len();
+    let mut v = Vault::unlock_as_is(&path, MASTER).unwrap();
+    v.data.rustdesk_off = true;
+    v.data.settings_modified = now_after(&v.data.settings_modified);
+    v.save().unwrap();
+    for args in [&["list", "rustdesk"][..], &["import", "rustdesk", "--all"], &["sync", "rustdesk"], &["add", "connection", "--type", "rustdesk", "--name", "x", "--host", "123456789"]] {
+        let (code, out) = cli(&path, args);
+        assert!(code == 1 && out["error"]["message"].as_str().unwrap().contains("ausgeschaltet"), "{args:?}: {out}");
+    }
+    assert_eq!(sim.calls().len(), asked, "der Server wird nicht gefragt");
+    let (_, out) = cli(&path, &["list", "connections"]);
+    assert!(out["connections"].as_array().unwrap().iter().all(|c| c["type"] != "rustdesk"), "{out}");
+    assert_eq!(Vault::unlock_as_is(&path, MASTER).unwrap().data.connections.len(), 13);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -284,7 +371,7 @@ fn launcher_uses_the_configured_client() {
         // eine Anmeldung darf auf keinem Weg beim Client landen
         let cred = Credential { user_name: "eva".into(), password: "Geheim-55".into(), ..Credential::new() };
         let opts = rmcore::options::Resolved::new(&data, &c);
-        Launcher::new(tx, std::sync::Arc::new(|| {})).start(Job { conn: c, cred: Some(cred), opts, cleanup: data.credential_cleanup.clone(), launch_mode: data.rdp_launch_mode.clone(), action: Action::Files });
+        Launcher::new(tx, std::sync::Arc::new(|| {})).start(Job { conn: c, cred: Some(cred), opts, cleanup: data.credential_cleanup.clone(), launch_mode: data.rdp_launch_mode.clone(), action: Action::Files, session: Default::default() });
         rx.recv_timeout(Duration::from_secs(20)).expect("Rückmeldung")
     };
     rustdesk::set_configured_path("/gibt/es/nicht").unwrap();

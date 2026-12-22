@@ -1,7 +1,7 @@
-// RemoteManagerRustDesk-Setup.exe / Uninstall.exe (gleiche Quelle; Uninstall mit /define:UNINSTALLER).
-// Installation pro Benutzer, ohne Administratorrechte, nach %LOCALAPPDATA%\Programs\RemoteManagerRustDesk.
+// RemoteManagerIntegriert-Setup.exe / Uninstall.exe (gleiche Quelle; Uninstall mit /define:UNINSTALLER).
+// Installation pro Benutzer, ohne Administratorrechte, nach %LOCALAPPDATA%\Programs\RemoteManagerIntegriert.
 // Optionen: /S = still (Standardwerte), /D=<Ordner>, /NOSTART, /NODESKTOP, /NOSTARTMENU
-// Der Tresor (%APPDATA%\RemoteManagerRustDesk) wird weder von der Installation noch von der Deinstallation angefasst.
+// Der Tresor (%APPDATA%\RemoteManagerIntegriert) wird weder von der Installation noch von der Deinstallation angefasst.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -14,32 +14,32 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Remote Manager RustDesk Setup")]
-[assembly: AssemblyProduct("Remote Manager RustDesk")]
+[assembly: AssemblyTitle("Remote Manager Integriert Setup")]
+[assembly: AssemblyProduct("Remote Manager Integriert")]
 [assembly: AssemblyVersion("0.0.0.0")]
 [assembly: AssemblyFileVersion("0.0.0.0")]
 
 static class Setup
 {
     public const string Version = "0.0.0";
-    const string AppName = "Remote Manager RustDesk";
-    const string MainExe = "remote-manager-rustdesk.exe";
-    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteManagerRustDesk";
+    const string AppName = "Remote Manager Integriert";
+    const string MainExe = "remote-manager-integriert.exe";
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteManagerIntegriert";
     // Alles, was die Installation in den Programmordner legt – nur das entfernt die Deinstallation wieder
-    static readonly string[] Files = { MainExe, "remote-manager-rustdesk-ssh.exe", "remote-manager-rustdesk-cli.exe", "README.md", "Uninstall.exe" };
+    static readonly string[] Files = { MainExe, "remote-manager-integriert-ssh.exe", "remote-manager-integriert-cli.exe", "README.md", "LICENSE", "Uninstall.exe" };
     static readonly string[] Folders = { "docs", "licenses" };
 
     public static string DefaultDir
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RemoteManagerRustDesk"); }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RemoteManagerIntegriert"); }
     }
     static string VaultDir
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteManagerRustDesk"); }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteManagerIntegriert"); }
     }
     // Nur eigene Namen: die Verknüpfungen des Remote Managers ohne RustDesk („Remote Manager.lnk“) bleiben unberührt.
     // Zweiter Name, falls unter dem ersten schon die Verknüpfung eines anderen Programms liegt.
-    static readonly string[] LinkNames = { "Remote Manager RustDesk.lnk", "Remote Manager RustDesk (2).lnk" };
+    static readonly string[] LinkNames = { "Remote Manager Integriert.lnk", "Remote Manager Integriert (2).lnk" };
     static readonly Environment.SpecialFolder[] LinkFolders = { Environment.SpecialFolder.Programs, Environment.SpecialFolder.DesktopDirectory };
 
     [STAThread]
@@ -86,7 +86,7 @@ static class Setup
 
     static void RequireClosed(string dir)
     {
-        if (IsRunning(dir)) throw new Exception("Remote Manager RustDesk läuft noch. Bitte zuerst beenden und dann erneut versuchen.");
+        if (IsRunning(dir)) throw new Exception("Remote Manager Integriert läuft noch. Bitte zuerst beenden und dann erneut versuchen.");
     }
 
     /// Datei entfernen. Laufende Programme (z. B. der SSH-Helfer einer offenen Sitzung) lassen sich nicht löschen, wohl aber
@@ -104,7 +104,7 @@ static class Setup
     static void RemoveLeftovers(string dir)
     {
         if (!Directory.Exists(dir)) return;
-        foreach (string old in Directory.GetFiles(dir, "remote-manager-rustdesk*.exe.alt-*")) { try { File.Delete(old); } catch { } }
+        foreach (string old in Directory.GetFiles(dir, "remote-manager-integriert*.exe.alt-*")) { try { File.Delete(old); } catch { } }
     }
 
     /// Ziel einer vorhandenen Verknüpfung, sonst null
@@ -216,14 +216,14 @@ static class Setup
         {
             // Aufruf aus dem Programmordner: Rückfrage, dann Kopie in %TEMP% starten (die eigene Datei ist sonst gesperrt)
             dir = Path.GetDirectoryName(self);
-            if (!silent && MessageBox.Show("Remote Manager RustDesk wirklich deinstallieren?\n\nDein Tresor mit allen Verbindungen und Zugangsdaten bleibt erhalten:\n" + VaultDir,
+            if (!silent && MessageBox.Show("Remote Manager Integriert wirklich deinstallieren?\n\nDein Tresor mit allen Verbindungen und Zugangsdaten bleibt erhalten:\n" + VaultDir,
                 AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
             while (IsRunning(dir))
             {
                 if (silent) return 2;
-                if (MessageBox.Show("Remote Manager RustDesk läuft noch. Bitte zuerst beenden.", AppName, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return 1;
+                if (MessageBox.Show("Remote Manager Integriert läuft noch. Bitte zuerst beenden.", AppName, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return 1;
             }
-            string tmp = Path.Combine(Path.GetTempPath(), "RemoteManagerRustDesk-Uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
+            string tmp = Path.Combine(Path.GetTempPath(), "RemoteManagerIntegriert-Uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
             File.Copy(self, tmp, true);
             Process.Start(new ProcessStartInfo(tmp, "/DIR=\"" + dir + "\"" + (silent ? " /S" : "")) { UseShellExecute = false });
             return 0; // beendet sich sofort, damit die Kopie diese Datei löschen kann
@@ -258,7 +258,7 @@ static class Setup
         Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 >nul & del \"" + self + "\"") { CreateNoWindow = true, UseShellExecute = false });
         if (!silent)
         {
-            if (errors.Count == 0) MessageBox.Show("Remote Manager RustDesk wurde deinstalliert.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (errors.Count == 0) MessageBox.Show("Remote Manager Integriert wurde deinstalliert.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             else MessageBox.Show("Nicht alles konnte entfernt werden:\n\n" + string.Join("\n", errors.ToArray()), AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         return errors.Count == 0 ? 0 : 2;
@@ -286,7 +286,7 @@ class SetupForm : Form
     {
         opts = o;
         SuspendLayout();
-        Text = "Remote Manager RustDesk " + Setup.Version + " installieren";
+        Text = "Remote Manager Integriert " + Setup.Version + " installieren";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -297,15 +297,15 @@ class SetupForm : Form
         BackColor = Color.White;
         try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
 
-        var title = new Label { Text = "Remote Manager RustDesk", Font = new Font("Segoe UI Semibold", 18f), AutoSize = true, Location = new Point(16, 12) };
+        var title = new Label { Text = "Remote Manager Integriert", Font = new Font("Segoe UI Semibold", 18f), AutoSize = true, Location = new Point(16, 12) };
         var sub = new Label { Text = "RDP-, SSH- und RustDesk-Verbindungen verwalten – Version " + Setup.Version, ForeColor = Color.DimGray, AutoSize = true, Location = new Point(20, 52) };
         var lbl = new Label { Text = "Installationsordner (keine Administratorrechte nötig):", AutoSize = true, Location = new Point(20, 92) };
         dirBox.SetBounds(20, 116, 420, 26); dirBox.Text = o.Dir;
         browseBtn.Text = "Ändern …"; browseBtn.SetBounds(450, 115, 90, 28);
         browseBtn.Click += (s, e) =>
         {
-            using (var d = new FolderBrowserDialog { Description = "Ordner für Remote Manager RustDesk wählen", SelectedPath = dirBox.Text })
-                if (d.ShowDialog(this) == DialogResult.OK) dirBox.Text = Path.Combine(d.SelectedPath, "RemoteManagerRustDesk");
+            using (var d = new FolderBrowserDialog { Description = "Ordner für Remote Manager Integriert wählen", SelectedPath = dirBox.Text })
+                if (d.ShowDialog(this) == DialogResult.OK) dirBox.Text = Path.Combine(d.SelectedPath, "RemoteManagerIntegriert");
         };
         desktop.Text = "Verknüpfung auf dem Desktop"; desktop.Checked = o.Desktop; desktop.SetBounds(20, 158, 500, 24);
         start.Text = "Nach der Installation starten"; start.Checked = o.Start; start.SetBounds(20, 184, 500, 24);
@@ -344,7 +344,7 @@ class SetupForm : Form
                 SetBusy(false);
                 if (error == null)
                 {
-                    MessageBox.Show(this, "Remote Manager RustDesk wurde installiert.\n\nDu findest ihn im Startmenü" + (opts.Desktop ? " und auf dem Desktop" : "") + ".\nDeinstallieren: Windows-Einstellungen → Apps.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(this, "Remote Manager Integriert wurde installiert.\n\nDu findest ihn im Startmenü" + (opts.Desktop ? " und auf dem Desktop" : "") + ".\nDeinstallieren: Windows-Einstellungen → Apps.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     Close();
                     return;
                 }

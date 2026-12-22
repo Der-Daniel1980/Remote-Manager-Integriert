@@ -1,5 +1,6 @@
-//! Geräteliste und Adressbücher vom RustDesk-Server (Pro) lesen und als Verbindungen übernehmen (docs/RUSTDESK.md §3).
-//! Es gibt hier nur lesende Aufrufe (GET). Das Token geht als Kopfzeile über stdin an curl, nie über die Befehlszeile.
+//! Geräteliste und Adressbücher vom RustDesk-Server lesen und als Verbindungen übernehmen (docs/RUSTDESK.md §3): von RustDesk
+//! Server Pro und vom freien sctgdesk-server, dessen Abfragen etwas anders heißen. Dazu die Anmeldung: im Browser (OpenID Connect) oder mit Benutzername und Kennwort.
+//! Es wird nur gelesen. Das Token geht als Kopfzeile über stdin an curl, nie über die Befehlszeile.
 //! Kennwörter und Kennwort-Prüfsummen, die Adressbücher mitliefern können, werden nicht gelesen.
 
 use crate::http::{self, Request, Resp};
@@ -26,11 +27,17 @@ impl Drop for Server {
     }
 }
 
+/// Meldung, wenn „RustDesk verwenden“ abgewählt ist
+pub const OFF: &str = "RustDesk ist ausgeschaltet (Einstellungen → RustDesk → „RustDesk verwenden“).";
+
 impl Server {
     /// Zugang aus den Einstellungen im Tresor
     pub fn of(d: &VaultData) -> Result<Server, String> {
+        if d.rustdesk_off {
+            return Err(OFF.into());
+        }
         if d.rustdesk_server.is_empty() || d.rustdesk_token.is_empty() {
-            return Err("Der RustDesk-Server ist noch nicht eingerichtet. Bitte unter „Einstellungen → RustDesk“ Adresse und API-Token eintragen.".into());
+            return Err("Der RustDesk-Server ist noch nicht eingerichtet. Bitte unter „Einstellungen → RustDesk“ die Adresse eintragen und anmelden.".into());
         }
         Ok(Server { url: check_server(&d.rustdesk_server, d.rustdesk_allow_http)?, token: check_token(&d.rustdesk_token)? })
     }
@@ -63,7 +70,7 @@ pub fn is_unencrypted(url: &str) -> bool {
 pub fn check_token(token: &str) -> Result<String, String> {
     let t = token.trim();
     if t.is_empty() {
-        return Err("Bitte das API-Token eintragen (Web-Konsole des RustDesk-Servers, Bereich „Tokens“).".into());
+        return Err("Bitte anmelden oder ein API-Token eintragen.".into());
     }
     if t.chars().any(|c| c.is_whitespace() || c.is_control() || !c.is_ascii()) {
         return Err("Das API-Token enthält unzulässige Zeichen – bitte noch einmal vollständig kopieren.".into());
@@ -158,9 +165,9 @@ fn check(resp: &Resp, token: &str) -> Result<Value, ApiError> {
             let to = resp.header("Location").map(|l| format!(" ({})", foreign_text(l, token))).unwrap_or_default();
             return err(format!("Die Adresse leitet auf eine andere weiter{to}. Bitte die endgültige Adresse des RustDesk-Servers eintragen."));
         }
-        401 => return err(format!("Der RustDesk-Server lehnt das API-Token ab (ungültig oder abgelaufen).{extra}")),
+        401 => return err(format!("Der RustDesk-Server lehnt das API-Token ab (ungültig oder abgelaufen). Bitte unter „Einstellungen → RustDesk“ neu anmelden.{extra}")),
         403 => return err(format!("Dem API-Token fehlt die Berechtigung (Lesen).{extra}")),
-        404 => return err(format!("Der RustDesk-Server kennt diese Abfrage nicht (HTTP 404) – falsche Adresse, zu alte Version oder kein Server Pro.{extra}")),
+        404 => return err(format!("Der RustDesk-Server kennt diese Abfrage nicht (HTTP 404) – falsche Adresse oder eine Version ohne diese Funktion.{extra}")),
         s => return err(format!("Der RustDesk-Server antwortet mit HTTP {s}.{extra}")),
     }
     if let Some(s) = said {
@@ -172,10 +179,19 @@ fn check(resp: &Resp, token: &str) -> Result<Value, ApiError> {
     }
 }
 
-fn get(server: &Server, path: &str) -> Result<Value, ApiError> {
-    let url = format!("{}{path}", server.url);
-    let mut resp = http::send(&Request::new("GET", &url).bearer(&server.token)).map_err(|e| ApiError { status: 0, text: format!("RustDesk-Server {e}") })?;
-    let res = check(&resp, &server.token);
+/// Abfrage der API. `POST` nur, wo der Server Lesen so verlangt (Adressbücher des sctgdesk-servers) und für die Anmeldung.
+fn call(url: &str, token: &str, body: Option<&str>) -> Result<Value, ApiError> {
+    let mut r = Request::new(if body.is_some() { "POST" } else { "GET" }, url);
+    r.headers.push(("Accept", "application/json".into()));
+    if let Some(b) = body {
+        r.headers.push(("Content-Type", "application/json".into()));
+        r.body = Some(b.as_bytes());
+    }
+    if !token.is_empty() {
+        r = r.bearer(token);
+    }
+    let mut resp = http::send(&r).map_err(|e| ApiError { status: 0, text: format!("RustDesk-Server {e}") })?;
+    let res = check(&resp, token);
     // Adressbücher können Kennwörter enthalten
     resp.body.zeroize();
     res
@@ -183,10 +199,10 @@ fn get(server: &Server, path: &str) -> Result<Value, ApiError> {
 
 /// Alle Seiten einer Liste lesen. Der Server darf die Seitengröße kleiner wählen als gewünscht: Schluss ist, wenn alles
 /// Gemeldete da ist oder eine Seite leer bleibt.
-fn pages(server: &Server, path: &str, extra: &str) -> Result<Vec<Value>, ApiError> {
+fn pages(server: &Server, body: Option<&str>, path: &str, extra: &str) -> Result<Vec<Value>, ApiError> {
     let mut all: Vec<Value> = Vec::new();
     for page in 1..=MAX_PAGES {
-        let mut v = get(server, &format!("{path}?{extra}current={page}&pageSize={PAGE_SIZE}"))?;
+        let mut v = call(&format!("{}{path}?{extra}current={page}&pageSize={PAGE_SIZE}", server.url), &server.token, body)?;
         let total = v.get("total").and_then(Value::as_u64);
         let Some(Value::Array(part)) = v.get_mut("data").map(Value::take) else {
             // ohne Treffer fehlt „data“ (oder ist null)
@@ -221,13 +237,15 @@ fn device_of(v: &Value) -> Option<Device> {
     Some(Device {
         id,
         guid: text(v, "guid"),
-        host_name: text(&info, "device_name"),
+        // so heißt er bei Server Pro bzw. beim sctgdesk-server
+        host_name: [text(&info, "device_name"), text(&info, "hostname")].into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
         user: text(&info, "username"),
         // „windows / Windows 11 Pro - 24H2“: der zweite Teil sagt schon alles
         os: text(&info, "os").split(" / ").take(2).last().unwrap_or_default().trim().to_string(),
         notes,
         group: text(v, "device_group_name"),
-        last_online: text(v, "last_online"),
+        // der sctgdesk-server trennt Datum und Uhrzeit mit einem Leerzeichen
+        last_online: text(v, "last_online").replacen(' ', "T", 1),
         ..Default::default()
     })
 }
@@ -296,7 +314,16 @@ pub fn fetch(server: &Server) -> Result<Listing, String> {
     let mut read_something = false;
     let mut first_error = None;
 
-    match pages(server, "/api/devices", "") {
+    let mut devices = pages(server, None, "/api/devices", "");
+    // Der sctgdesk-server kennt diese Abfrage nicht. Bei ihm heißt sie anders, und Adressbücher gibt er nur auf POST heraus.
+    let mut body = None;
+    if devices.as_ref().is_err_and(|e| e.status == 404) {
+        match pages(server, None, "/api/peers", "") {
+            Err(e) if e.status == 404 => {}
+            other => (devices, body) = (other, Some("{}")),
+        }
+    }
+    match devices {
         Ok(v) => {
             read_something = true;
             list.extend(v.iter().filter_map(device_of));
@@ -309,14 +336,14 @@ pub fn fetch(server: &Server) -> Result<Listing, String> {
         }
     }
 
-    match books(server) {
+    match books(server, body) {
         Ok((peers, mut warn)) => {
             read_something = true;
             list.extend(peers);
             warnings.append(&mut warn);
         }
         Err(e) => {
-            warnings.push(if e.status == 404 { "Adressbücher: Der Server stellt sie über die API nicht bereit (nötig ist Server Pro 1.6.5 oder neuer).".into() } else { format!("Adressbücher: {}", e.text) });
+            warnings.push(if e.status == 404 { "Adressbücher: Der Server stellt sie über die API nicht bereit (nötig ist Server Pro 1.6.5 oder neuer oder der sctgdesk-server).".into() } else { format!("Adressbücher: {}", e.text) });
             first_error.get_or_insert(e.text);
         }
     }
@@ -327,12 +354,12 @@ pub fn fetch(server: &Server) -> Result<Listing, String> {
     Ok(Listing { devices: combine(list), complete: warnings.is_empty(), warnings })
 }
 
-fn books(server: &Server) -> Result<(Vec<Device>, Vec<String>), ApiError> {
+fn books(server: &Server, body: Option<&str>) -> Result<(Vec<Device>, Vec<String>), ApiError> {
     let mut found: Vec<(String, String)> = Vec::new();
     let mut warnings = Vec::new();
     let mut failed = None;
     let mut any = false;
-    match get(server, "/api/ab/personal") {
+    match call(&format!("{}/api/ab/personal", server.url), &server.token, body) {
         Ok(v) => {
             any = true;
             let guid = text(&v, "guid");
@@ -342,7 +369,7 @@ fn books(server: &Server) -> Result<(Vec<Device>, Vec<String>), ApiError> {
         }
         Err(e) => failed = Some(e),
     }
-    match pages(server, "/api/ab/shared/profiles", "") {
+    match pages(server, body, "/api/ab/shared/profiles", "") {
         Ok(v) => {
             for b in &v {
                 let guid = text(b, "guid");
@@ -360,12 +387,122 @@ fn books(server: &Server) -> Result<(Vec<Device>, Vec<String>), ApiError> {
     }
     let mut out = Vec::new();
     for (guid, name) in found {
-        match pages(server, "/api/ab/peers", &format!("ab={}&", http::enc(&guid))) {
+        match pages(server, body, "/api/ab/peers", &format!("ab={}&", http::enc(&guid))) {
             Ok(v) => out.extend(v.iter().filter_map(|p| peer_of(p, &name))),
             Err(e) => warnings.push(format!("Adressbuch „{name}“: {}", e.text)),
         }
     }
     Ok((out, warnings))
+}
+
+// ---------------- Anmeldung ----------------
+
+/// Kennung, mit der sich der Remote Manager anmeldet. Bewusst keine RustDesk-ID: Der sctgdesk-server ordnet das Gerät mit dieser
+/// ID dem Benutzer zu, und das soll kein echtes treffen.
+const LOGIN_ID: &str = "remote-manager";
+
+/// Laufende Anmeldung
+pub struct Login {
+    server: String,
+    code: String,
+    uuid: String,
+    /// Anmeldeseite, im Browser zu öffnen
+    pub url: String,
+}
+
+pub struct LoginResult {
+    pub token: String,
+    pub user: String,
+}
+
+/// Anmeldedienste des Servers (z. B. „keycloak“); leer, wenn er keine Anmeldung im Browser anbietet
+pub fn login_providers(server: &str) -> Result<Vec<String>, String> {
+    match call(&format!("{server}/api/login-options"), "", None) {
+        Ok(v) => Ok(providers_of(&v)),
+        Err(e) if e.status == 404 => Ok(Vec::new()),
+        Err(e) => Err(e.text),
+    }
+}
+
+/// `["oidc/keycloak"]` oder `["common-oidc/[{\"name\":\"keycloak\"}]"]`; anderes (z. B. „webauth“) bleibt weg
+fn providers_of(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in v.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let names = if let Some(name) = s.strip_prefix("oidc/") {
+            vec![name.to_string()]
+        } else if let Some(list) = s.strip_prefix("common-oidc/") {
+            serde_json::from_str::<Value>(list).ok().and_then(|l| l.as_array().map(|l| l.iter().map(|p| text(p, "name")).collect())).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for n in names {
+            if !n.is_empty() && !n.chars().any(char::is_control) && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+pub fn login_start(server: &str, provider: &str) -> Result<Login, String> {
+    let uuid = login_uuid();
+    let ask = serde_json::json!({ "op": provider, "id": LOGIN_ID, "uuid": uuid, "deviceInfo": device_info() });
+    let v = call(&format!("{server}/api/oidc/auth"), "", Some(&ask.to_string())).map_err(|e| e.text)?;
+    let (url, code) = (text(&v, "url"), text(&v, "code"));
+    if url.is_empty() || code.is_empty() {
+        return Err(format!("Der RustDesk-Server kann die Anmeldung mit „{}“ nicht starten.", foreign_text(provider, "")));
+    }
+    if !(url.starts_with("https://") || http::is_local_http(&url)) || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"') {
+        return Err("Die Anmeldeseite, die der RustDesk-Server nennt, hat keine https-Adresse. Sie wird nicht geöffnet, weil dein Kennwort sonst unterwegs lesbar wäre.".into());
+    }
+    Ok(Login { server: server.into(), code, uuid, url })
+}
+
+/// None = noch nicht angemeldet
+pub fn login_poll(l: &Login) -> Result<Option<LoginResult>, String> {
+    let url = format!("{}/api/oidc/auth-query?code={}&id={LOGIN_ID}&uuid={}", l.server, http::enc(&l.code), http::enc(&l.uuid));
+    match call(&url, "", None) {
+        Ok(v) => login_of(&v),
+        // Server Pro meldet das Warten als Fehlertext
+        Err(e) if e.text.contains("No authed oidc") => Ok(None),
+        Err(e) => Err(e.text),
+    }
+}
+
+/// Anmeldung mit einem Konto des Servers. Das Kennwort geht nur in diese eine Anfrage (Inhalt, nicht Adresse) und wird nirgends gemerkt.
+pub fn login_password(server: &str, user: &str, password: &str) -> Result<LoginResult, String> {
+    let ask = serde_json::json!({
+        "username": user, "password": password, "id": LOGIN_ID, "uuid": login_uuid(), "autoLogin": false, "type": "account", "deviceInfo": device_info()
+    });
+    let body = zeroize::Zeroizing::new(ask.to_string());
+    let wrong = || "Benutzername oder Kennwort ist falsch, oder das Konto ist nicht freigeschaltet.".to_string();
+    match call(&format!("{server}/api/login"), "", Some(&body)) {
+        Ok(v) => login_of(&v)?.ok_or_else(wrong),
+        Err(e) if e.status == 401 || e.text.contains("Wrong") => Err(wrong()),
+        // falls der Server die Anfrage wiederholt
+        Err(e) => Err(if password.is_empty() { e.text } else { e.text.replace(password, "…") }),
+    }
+}
+
+fn login_uuid() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(new_id())
+}
+
+/// bewusst ohne den Namen dieses Rechners
+fn device_info() -> Value {
+    serde_json::json!({ "name": "Remote Manager", "os": if cfg!(windows) { "windows" } else { "linux" }, "type": "client" })
+}
+
+fn login_of(v: &Value) -> Result<Option<LoginResult>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let token = text(v, "access_token");
+    if token.is_empty() {
+        return Err("Der RustDesk-Server hat die Anmeldung nicht abgeschlossen (z. B. weil er zusätzlich einen Code verlangt). Bitte ein API-Token eintragen.".into());
+    }
+    Ok(Some(LoginResult { token: check_token(&token)?, user: v.get("user").map(|u| foreign_text(&text(u, "name"), &token)).unwrap_or_default() }))
 }
 
 // ---------------- Übernehmen und Abgleichen ----------------
@@ -524,6 +661,18 @@ mod tests {
         assert_eq!(check_token(" rapi_abc ").unwrap(), "rapi_abc");
         assert!(check_token("").is_err() && check_token("a b").is_err() && check_token("a\r\nX: y").is_err() && check_token("ä").is_err());
         assert!(!foreign_text("Token rapi_abc\nungültig", "rapi_abc").contains("rapi_abc"));
+    }
+
+    #[test]
+    fn browser_login() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        assert_eq!(providers_of(&v(r#"["oidc/keycloak","oidc/keycloak","webauth/x","oidc/"]"#)), ["keycloak"]);
+        assert_eq!(providers_of(&v(r#"["common-oidc/[{\"name\":\"keycloak\"},{\"name\":\"github\"}]","common-oidc/kaputt"]"#)), ["keycloak", "github"]);
+        assert!(providers_of(&v("[]")).is_empty() && providers_of(&v("{}")).is_empty());
+        assert!(login_of(&Value::Null).unwrap().is_none(), "noch nicht angemeldet");
+        let l = login_of(&v(r#"{"access_token":"abc/+=","type":"access_token","user":{"name":"eva"}}"#)).unwrap().unwrap();
+        assert_eq!((l.token.as_str(), l.user.as_str()), ("abc/+=", "eva"));
+        assert!(login_of(&v(r#"{"type":"email_check"}"#)).is_err() && login_of(&v(r#"{"access_token":"a b"}"#)).is_err());
     }
 
     #[test]

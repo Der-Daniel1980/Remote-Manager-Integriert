@@ -1,0 +1,44 @@
+# RDP-Sitzungen mit IronRDP (Devolutions, MIT oder Apache-2.0). Nur dieses Paket kennt IronRDP (docs/RDP.md).
+[package]
+name = "rm-rdp"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "RDP-Sitzung auf Grundlage von IronRDP: verbinden, Bild, Maus, Tastatur, Zwischenablage, Ton, Geräte"
+
+[dependencies]
+# fester Stand; die übrigen ironrdp-Pakete müssen zu dieser Version passen
+ironrdp-client = { version = "=0.3.0", features = ["rustls", "clipboard", "gateway", "sound", "rdpdr", "smartcard", "video"] }
+ironrdp-connector = "0.14"
+ironrdp-pdu = "0.12"
+ironrdp-propertyset = "0.1"
+ironrdp-rdpfile = "0.1"
+sha2 = "0.10"
+smallvec = "1"
+sspi = "0.24"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+zeroize = "1"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+ironrdp-rdpdr-native = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+ironrdp-cliprdr = "0.10"
+ironrdp-cliprdr-native = "0.10"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["xinput", "xkb"] }
+
+# H.264: Windows entschlüsselt selbst (Media Foundation, mit Grafikkarte), unter Linux OpenH264
+[target.'cfg(target_os = "linux")'.dependencies.ironrdp-client]
+version = "=0.3.0"
+features = ["openh264"]

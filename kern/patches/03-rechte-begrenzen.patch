@@ -1,0 +1,13 @@
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -2859,6 +2859,10 @@
+         control_permissions: &Option<ControlPermissions>,
+     ) -> bool {
+         use hbb_common::rendezvous_proto::control_permissions::Permission;
++        // Remote Manager: was diese Fassung nicht anbietet, kann auch der Server nicht freischalten
++        if !crate::host::allowed(enable_prefix_option) {
++            return false;
++        }
+         if let Some(control_permissions) = control_permissions {
+             let permission = match enable_prefix_option {
+                 keys::OPTION_ENABLE_KEYBOARD => Some(Permission::keyboard),

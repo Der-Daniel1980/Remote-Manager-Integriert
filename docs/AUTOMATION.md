@@ -1,6 +1,6 @@
 # Automatisierung
 
-Der Remote Manager RustDesk soll von KI-Agenten und Skripten bedienbar sein, ohne dass ein Mensch Dialoge bestätigen muss:
+Der Remote Manager Integriert soll von KI-Agenten und Skripten bedienbar sein, ohne dass ein Mensch Dialoge bestätigen muss:
 über eine **Kommandozeile** (JSON) und über **UI Automation** (UIA). Tresorformat und Zusammenführen stehen in
 [SYNC.md](SYNC.md), alles zu RustDesk in [RUSTDESK.md](RUSTDESK.md).
 
@@ -10,7 +10,7 @@ Die Einzelinstanz-Sperre gilt nur zwischen Fenstern. Die CLI darf neben einem of
 Änderungen verloren gehen. Dafür gelten für **jeden** Schreiber (Fenster wie CLI):
 
 1. **Schreibsperre** für die Dauer von „lesen → zusammenführen → schreiben“:
-   Windows: benannter Mutex `Local\RemoteManagerRustDesk-write-<InstanzId>` (InstanzId wie beim Einzelinstanz-Mutex: SHA-256 des
+   Windows: benannter Mutex `Local\RemoteManagerIntegriert-write-<InstanzId>` (InstanzId wie beim Einzelinstanz-Mutex: SHA-256 des
    Tresorpfads in Kleinbuchstaben, erste 6 Bytes als Hex in Großbuchstaben). Linux: Dateisperre auf
    `<lokaler Ordner>/write-<TresorId>.lock`. Höchstens 10 s warten, sonst Fehler `busy`.
 2. Unter der Sperre die Datei lesen. Weicht ihr Inhalt von dem ab, was dieser Schreiber zuletzt geladen oder geschrieben
@@ -26,10 +26,10 @@ schreiben, wenn das Ergebnis dem Dateiinhalt entspricht), zeigt den neuen Stand 
 
 ## 2. Kommandozeile
 
-Programm: `remote-manager-rustdesk-cli`. Die Befehle und Ausgaben des Remote Managers ohne RustDesk (`remote-manager-cli`) gelten
+Programm: `remote-manager-integriert-cli`. Die Befehle und Ausgaben des Remote Managers ohne RustDesk (`remote-manager-cli`) gelten
 unverändert; dazu kommen der Typ `rustdesk` und die Befehle `list|import|sync rustdesk`.
 
-- **Tresor:** Standard wie das Fenster (`%APPDATA%\RemoteManagerRustDesk\vault.rmv` bzw. `~/.config/remote-manager-rustdesk/vault.rmv`);
+- **Tresor:** Standard wie das Fenster (`%APPDATA%\RemoteManagerIntegriert\vault.rmv` bzw. `~/.config/remote-manager-integriert/vault.rmv`);
   mit `--vault <pfad>` (vor dem Befehl) ein anderer.
 - **Entsperren:** zuerst die Auto-Entsperrung dieses Tresors (wie das Fenster); sonst das Master-Passwort aus der
   Umgebungsvariablen `RM_MASTER_PASSWORD`. Sonst Fehler `locked`. Passwörter stehen nie auf der Kommandozeile.
@@ -105,8 +105,10 @@ Name nicht leer.
   Wurde der Tresor zwischen Entsperren und Schreiben unter ein anderes Master-Passwort gestellt → `locked`, nichts wird
   geschrieben. Die CLI erhöht nie die PBKDF2-Runden eines alten Tresors (das sperrte ein offenes Fenster aus).
 - **`set connection`** ohne Feldangabe → `usage`; mit Feldangabe wird immer geschrieben und `Modified` gesetzt.
+- **RustDesk ausgeschaltet** („RustDesk verwenden“ abgewählt): `list rustdesk`, `import rustdesk`, `sync rustdesk` und
+  `add connection --type rustdesk` → `error`; `list connections` und `status` lassen RustDesk-Verbindungen aus.
 - **RustDesk:** `--port` und die `--credential…`-Optionen gibt es dort nicht → `usage`. Leerzeichen in der ID sind erlaubt und
-  werden entfernt. Adresse und Token kommen immer aus dem Tresor, es gibt dafür keine Option. Nicht eingerichtet, nicht erreichbar
+  werden entfernt. Adresse und Token kommen immer aus dem Tresor, es gibt dafür keine Option; anmelden geht nur im Fenster. Nicht eingerichtet, nicht erreichbar
   oder Token abgelehnt → `error`; `import … --id` mit unbekannter ID → `not_found`. `complete:false` heißt, dass ein Teil nicht
   gelesen werden konnte (`warnings` nennt ihn); `missing` ist dann leer. Gibt es nichts zu ändern, wird nicht geschrieben und
   `backup` fehlt. Der Server wird vor der Schreibsperre abgefragt. Sitzungen startet die Kommandozeile nicht.

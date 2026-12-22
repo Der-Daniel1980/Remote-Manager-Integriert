@@ -12,6 +12,10 @@ fn make_vault() {
     let p = std::path::Path::new(&path);
     let _ = std::fs::remove_file(p);
     let mut v = Vault::create(p, "Messung-Wegwerf-1").unwrap();
+    // eigener Testserver (kern/test): „Adresse Schlüssel“
+    if let Some((address, key)) = std::env::var("RM_MAKE_VAULT_SERVER").ok().as_deref().and_then(|s| s.split_once(' ')) {
+        v.data.rustdesk_session = rmcore::session::SessionServer { address: address.into(), relay: address.into(), key: key.into(), always_relay: false };
+    }
 
     // leerer Tresor für das Bild des ersten Starts
     if std::env::var_os("RM_MAKE_VAULT_EMPTY").is_some() {
@@ -76,6 +80,15 @@ fn make_vault() {
         assert!(url.starts_with("http://127.0.0.1:"), "nur der Simulator");
         v.data.rustdesk_server = url;
         v.data.rustdesk_token = "rapi_nur-ein-test".into();
+    }
+    // für eingebaute Sitzungen: Datei mit den Angaben des Testaufbaus (kern/test), wie sie auch das Sitzungsfenster bekommt
+    if let Ok(file) = std::env::var("RM_MAKE_VAULT_SESSION") {
+        let p = rmcore::session::Params::from_json(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let mut c = Connection::new(RUSTDESK);
+        c.name = p.name;
+        c.host = p.id;
+        v.data.rustdesk_session = p.server;
+        v.data.connections.push(c);
     }
     v.data.add_folder("Kunden / Südwind");
     v.save().unwrap();

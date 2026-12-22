@@ -1,9 +1,11 @@
-//! Kern des Remote Managers mit RustDesk: Tresor, Datenmodell, Optionen, Start von RDP-, SSH- und RustDesk-Sitzungen,
-//! Geräteliste des RustDesk-Servers. Der Tresor hat ein eigenes Format; der des Remote Managers ohne RustDesk wird nur
-//! gelesen (`takeover`).
+//! Kern des Remote Managers mit eingebauter RustDesk-Sitzung: Tresor, Datenmodell, Optionen, Start von RDP-, SSH- und
+//! RustDesk-Sitzungen, Geräteliste des RustDesk-Servers. Der Tresor hat ein eigenes Format; die der beiden anderen Fassungen
+//! werden nur gelesen (`takeover`).
 
 pub mod cli;
 pub mod cmdline;
+pub mod freerdp;
+pub mod host;
 pub mod http;
 pub mod launch;
 pub mod merge;
@@ -20,6 +22,8 @@ pub mod remote;
 pub mod rdserver;
 pub mod rustdesk;
 pub mod secrets;
+pub mod rdpsession;
+pub mod session;
 pub mod sshpkg;
 pub mod sync;
 pub mod takeover;

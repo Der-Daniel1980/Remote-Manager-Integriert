@@ -1,14 +1,20 @@
-//! Verbindungen, Zugangsdaten und Ordner aus einem Tresor des Remote Managers (ohne RustDesk) übernehmen. Dessen Datei wird
-//! nur gelesen (`Vault::read_remote_manager`); beide Programme führen danach getrennte Tresore.
+//! Verbindungen, Zugangsdaten und Ordner aus dem Tresor einer der beiden anderen Fassungen übernehmen (Remote Manager und
+//! Remote Manager RustDesk). Deren Datei wird nur gelesen (`Vault::read_remote_manager`); die Programme führen danach getrennte
+//! Tresore.
 
 use crate::model::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-/// Üblicher Ort des Tresors, falls der Remote Manager auf diesem Rechner benutzt wird
+/// Tresore der anderen Fassungen auf diesem Rechner (Name, Datei); die mit RustDesk-Verbindungen zuerst
+pub fn found_files() -> Vec<(&'static str, PathBuf)> {
+    let Some(dir) = dirs::config_dir() else { return Vec::new() };
+    let places = if cfg!(windows) { ["RemoteManagerRustDesk", "RemoteManager"] } else { ["remote-manager-rustdesk", "remote-manager"] };
+    ["Remote Manager RustDesk", "Remote Manager"].into_iter().zip(places).map(|(name, place)| (name, dir.join(place).join("vault.rmv"))).filter(|(_, p)| p.is_file()).collect()
+}
+
 pub fn default_file() -> Option<PathBuf> {
-    let p = dirs::config_dir()?.join(if cfg!(windows) { "RemoteManager" } else { "remote-manager" }).join("vault.rmv");
-    p.is_file().then_some(p)
+    found_files().into_iter().next().map(|(_, p)| p)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -77,6 +83,11 @@ pub fn take_over(data: &mut VaultData, source: VaultData, settings: bool) -> Sum
         data.default_ssh_credential_id = source.default_ssh_credential_id;
         data.credential_cleanup = source.credential_cleanup;
         data.rdp_launch_mode = source.rdp_launch_mode;
+        if !source.rustdesk_server.is_empty() {
+            data.rustdesk_server = source.rustdesk_server;
+            data.rustdesk_token = source.rustdesk_token;
+            data.rustdesk_allow_http = source.rustdesk_allow_http;
+        }
         data.settings_modified = now_after(&data.settings_modified);
         crate::options::upgrade(data);
     }
@@ -102,6 +113,8 @@ mod tests {
         s.connections.extend([a, b]);
         s.folders.push("Kunden".into());
         set_setting(&mut s.rdp_defaults, "printers", Some("0"));
+        s.rustdesk_server = "https://server.example".into();
+        s.rustdesk_token = "T".into();
         (s, id)
     }
 
@@ -117,7 +130,7 @@ mod tests {
         assert_eq!(sum, Summary { connections: 2, credentials: 1, skipped: 0 });
         assert_eq!(d.connections[0].credential_id, id, "ausdrücklich die Anmeldung, die dort Standard war");
         assert_eq!(d.connections[1].credential_id, CRED_NONE, "dort gab es keine – die hiesige gilt nicht einfach mit");
-        assert_eq!(d.default_rdp_credential_id, mine.id);
+        assert_eq!((d.default_rdp_credential_id.as_str(), d.rustdesk_server.as_str()), (mine.id.as_str(), ""));
         assert!(get_setting(&d.rdp_defaults, "printers").is_none() && d.folders == ["Kunden"]);
 
         // erneut: nichts doppelt, eigene Änderungen bleiben
@@ -134,6 +147,7 @@ mod tests {
         assert_eq!((d.default_rdp_credential_id.as_str(), d.connections[0].credential_id.as_str()), (id.as_str(), CRED_DEFAULT));
         assert_eq!(get_setting(&d.rdp_defaults, "printers"), Some("0"));
         assert!(!d.settings_modified.is_empty());
+        assert_eq!((d.rustdesk_server.as_str(), d.rustdesk_token.as_str()), ("https://server.example", "T"));
         // hier gelöscht, dann noch einmal übernommen: übersteht den nächsten Abgleich
         let gone = d.connections[0].id.clone();
         d.delete_connections(&[gone.clone()]);

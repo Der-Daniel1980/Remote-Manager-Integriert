@@ -74,7 +74,7 @@ pub fn store(vault: &Path, kind: Kind, secret: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let (id, full) = crate::vault::path_id(vault);
     let mut child = Command::new("secret-tool")
-        .args(["store", &format!("--label=Remote Manager RustDesk {} ({full})", kind.purpose()), "application", "remote-manager-rustdesk", kind.key(), &id])
+        .args(["store", &format!("--label=Remote Manager Integriert {} ({full})", kind.purpose()), "application", "remote-manager-integriert", kind.key(), &id])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -88,12 +88,12 @@ pub fn store(vault: &Path, kind: Kind, secret: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn load(vault: &Path, kind: Kind) -> Option<String> {
     let (id, _) = crate::vault::path_id(vault);
-    let out = std::process::Command::new("secret-tool").args(["lookup", "application", "remote-manager-rustdesk", kind.key(), &id]).output().ok()?;
+    let out = std::process::Command::new("secret-tool").args(["lookup", "application", "remote-manager-integriert", kind.key(), &id]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
 }
 
 #[cfg(not(windows))]
 pub fn clear(vault: &Path, kind: Kind) {
     let (id, _) = crate::vault::path_id(vault);
-    let _ = std::process::Command::new("secret-tool").args(["clear", "application", "remote-manager-rustdesk", kind.key(), &id]).output();
+    let _ = std::process::Command::new("secret-tool").args(["clear", "application", "remote-manager-integriert", kind.key(), &id]).output();
 }

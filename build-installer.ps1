@@ -1,4 +1,4 @@
-﻿# Baut dist\RemoteManagerRustDesk-Setup-<Version>.exe aus den fertigen Programmen in dist\windows.
+﻿# Baut dist\RemoteManagerIntegriert-Setup-<Version>.exe aus den fertigen Programmen in dist\windows.
 # Vorher bauen: build-windows.cmd (Rust unter Windows) oder ./build-windows-wsl.sh (Rust in WSL/Linux).
 # Braucht nur das .NET Framework 4.x (csc.exe, in Windows enthalten).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build-installer.ps1
@@ -15,14 +15,14 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $stage, (Join-Path $stage 'docs') | Out-Null
 
 # 1. Inhalt zusammenstellen
-foreach ($f in 'remote-manager-rustdesk.exe', 'remote-manager-rustdesk-ssh.exe', 'remote-manager-rustdesk-cli.exe') { Copy-Item (Join-Path $root "dist\windows\$f") $stage }
-Copy-Item (Join-Path $root 'README.md') $stage
+foreach ($f in 'remote-manager-integriert.exe', 'remote-manager-integriert-ssh.exe', 'remote-manager-integriert-cli.exe') { Copy-Item (Join-Path $root "dist\windows\$f") $stage }
+Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $root 'docs\*.md') (Join-Path $stage 'docs')
 Copy-Item -Recurse (Join-Path $root 'docs\bilder') (Join-Path $stage 'docs')
 Copy-Item -Recurse (Join-Path $root 'packaging\licenses') $stage
 
 # 2. Symbol: die PNG-Datei als einziges Bild in eine .ico-Hülle packen
-$png = [IO.File]::ReadAllBytes((Join-Path $root 'packaging\remote-manager-rustdesk.png'))
+$png = [IO.File]::ReadAllBytes((Join-Path $root 'packaging\remote-manager-integriert.png'))
 $ico = Join-Path $out 'setup.ico'
 $head = [byte[]](0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0) + [BitConverter]::GetBytes([int]$png.Length) + [BitConverter]::GetBytes([int]22)
 [IO.File]::WriteAllBytes($ico, [byte[]]($head + $png))
@@ -44,7 +44,7 @@ $src = Join-Path $out 'Setup.cs'
 $uninst = Join-Path $out 'Uninstall.exe'
 & $csc @common /define:UNINSTALLER "/out:$uninst" $src
 if ($LASTEXITCODE -ne 0) { throw 'Kompilieren von Uninstall.exe fehlgeschlagen' }
-$setup = Join-Path $root "dist\RemoteManagerRustDesk-Setup-$version.exe"
+$setup = Join-Path $root "dist\RemoteManagerIntegriert-Setup-$version.exe"
 & $csc @common "/out:$setup" "/resource:$zip,payload.zip" "/resource:$uninst,Uninstall.exe" $src
 if ($LASTEXITCODE -ne 0) { throw 'Kompilieren von Setup.exe fehlgeschlagen' }
 

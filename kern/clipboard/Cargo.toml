@@ -1,0 +1,11 @@
+# Ersatz für libs/clipboard (Dateien über die Zwischenablage). Etappe 1 überträgt keine Dateien; hier steht nur die Schnittstelle.
+[package]
+name = "clipboard"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+hbb_common = { path = "../rustdesk/libs/hbb_common" }
+serde = { version = "1.0", features = ["derive"] }

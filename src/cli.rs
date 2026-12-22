@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 /// Umgebungsvariable mit dem Master-Passwort (für Tresore ohne Auto-Entsperrung)
 pub const PASSWORD_ENV: &str = "RM_MASTER_PASSWORD";
 
-const USAGE: &str = "Aufruf: remote-manager-rustdesk-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
+const USAGE: &str = "Aufruf: remote-manager-integriert-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
 add connection --type ssh|rdp|rustdesk --name <n> --host <h|RustDesk-ID> [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
 set connection <name|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-default | --credential-none] [--notes <t>] | \
 delete connection <name|id> | add credential --label <l> [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id>] | \
@@ -673,7 +673,7 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
             Ok(vec![
                 ("vault", J::path(&path)),
                 ("autoUnlock", J::Bool(auto_unlock_enabled(&path))),
-                ("connections", J::count(d.connections.len())),
+                ("connections", J::count(d.visible().count())),
                 ("credentials", J::count(d.credentials.len())),
                 ("folders", J::count(d.all_folders().len())),
             ])
@@ -681,7 +681,7 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
         Command::ListConnections { folder } => {
             let d = &vault.data;
             let folder = normalize_folder(&folder.unwrap_or_default());
-            let list = d.connections.iter().filter(|c| in_folder(&normalize_folder(&c.group), &folder)).map(|c| connection_json(d, c)).collect();
+            let list = d.visible().filter(|c| in_folder(&normalize_folder(&c.group), &folder)).map(|c| connection_json(d, c)).collect();
             Ok(vec![("connections", J::Arr(list))])
         }
         Command::ListCredentials => {
@@ -691,6 +691,9 @@ fn execute(vault: Option<String>, command: Command, stdin: &mut dyn Read) -> Res
         Command::ListFolders => Ok(vec![("folders", J::Arr(vault.data.all_folders().into_iter().map(J::Str).collect()))]),
         Command::AddConnection { kind, name, host, port, folder, credential, notes } => change(&mut vault, |d| {
             let mut c = Connection::new(kind);
+            if !d.shows(&c) {
+                return Err(Fail::new("error", rdserver::OFF));
+            }
             c.name = name;
             c.host = host;
             c.port = stored_port(&c, port);

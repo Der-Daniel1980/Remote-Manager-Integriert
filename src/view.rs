@@ -60,8 +60,7 @@ impl App {
         let terms: Vec<String> = self.search.split_whitespace().map(|t| t.to_lowercase()).collect();
         let searching = !terms.is_empty();
         let mut list: Vec<Connection> = d
-            .connections
-            .iter()
+            .visible()
             .filter(|c| {
                 if !searching {
                     return match self.view {
@@ -106,6 +105,12 @@ impl App {
         let ctx = ui.ctx().clone();
         let p = palette(ui);
         let mut lock = false;
+        // RustDesk abgewählt (hier oder über den Abgleich): nichts Unsichtbares gewählt lassen, sonst träfe es „Löschen“
+        if self.data().rustdesk_off {
+            let shown: BTreeSet<String> = self.data().visible().map(|c| c.id.clone()).collect();
+            self.selected.retain(|id| shown.contains(id));
+        }
+        let empty = self.data().visible().next().is_none();
         // schmales Fenster (oder große Schrift): Seitenleiste und Detailbereich etwas schmaler
         let narrow = ui.available_width() < 1040.0;
         egui::Panel::left(if narrow { "seite-schmal" } else { "seite" })
@@ -116,7 +121,7 @@ impl App {
             .show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(16, 6))).show(ui, |ui| self.status_bar(ui));
         egui::Panel::top("kopf").show_separator_line(false).frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 10 })).show(ui, |ui| lock = self.top_bar(ui));
-        if !self.data().connections.is_empty() {
+        if !empty {
             egui::Panel::right("details")
                 .resizable(false)
                 .exact_size(if narrow { 268.0 } else { 296.0 })
@@ -131,7 +136,7 @@ impl App {
                 });
         }
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin { left: 16, right: 8, top: 0, bottom: 0 })).show(ui, |ui| {
-            if self.data().connections.is_empty() {
+            if empty {
                 self.empty_state(ui);
             } else {
                 self.list(ui);
@@ -147,6 +152,7 @@ impl App {
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let (rustdesk, hidden) = (!self.data().rustdesk_off, self.data().connections.len());
         ui.add_space((ui.available_height() / 2.0 - 230.0).max(8.0));
         ui.vertical_centered(|ui| {
             if let Some(icon) = &self.icon {
@@ -155,6 +161,9 @@ impl App {
             ui.add_space(8.0);
             ui.label(RichText::new("Noch keine Verbindungen").heading());
             ui.label(RichText::new("Lege die erste Verbindung an oder übernimm vorhandene.").color(muted(ui)));
+            if hidden > 0 {
+                ui.label(RichText::new(format!("{} – einschalten unter Einstellungen, RustDesk.", crate::dialogs::hidden_text(hidden))).small().color(muted(ui)));
+            }
             ui.add_space(14.0);
             if icon_text_button(ui, Icon::Monitor, "Windows-Rechner (RDP) anlegen", true, 290.0, 40.0).clicked() {
                 self.new_connection(RDP);
@@ -162,11 +171,11 @@ impl App {
             if icon_text_button(ui, Icon::Terminal, "Linux-Konsole (SSH) anlegen", false, 290.0, 40.0).clicked() {
                 self.new_connection(SSH);
             }
-            if icon_text_button(ui, Icon::Remote, "RustDesk-Gerät anlegen", false, 290.0, 40.0).clicked() {
+            if rustdesk && icon_text_button(ui, Icon::Remote, "RustDesk-Gerät anlegen", false, 290.0, 40.0).clicked() {
                 self.new_connection(RUSTDESK);
             }
             ui.add_space(8.0);
-            if icon_text_button(ui, Icon::List, "Geräte vom RustDesk-Server …", false, 290.0, 40.0).clicked() {
+            if rustdesk && icon_text_button(ui, Icon::List, "Geräte vom RustDesk-Server …", false, 290.0, 40.0).clicked() {
                 self.open_devices(&ctx);
             }
             if icon_text_button(ui, Icon::Tray, "Aus Remote Manager übernehmen …", false, 290.0, 40.0).clicked() {
@@ -218,7 +227,7 @@ impl App {
                         self.new_connection(SSH);
                         ui.close();
                     }
-                    if ui.button("RustDesk-Gerät (ID)").aid("btnNewRustDesk").clicked() {
+                    if !self.data().rustdesk_off && ui.button("RustDesk-Gerät (ID)").aid("btnNewRustDesk").clicked() {
                         self.new_connection(RUSTDESK);
                         ui.close();
                     }
@@ -319,15 +328,21 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new("Remote Manager").family(semibold()).size(16.0)).truncate());
-                ui.add(egui::Label::new(RichText::new("mit RustDesk").small().color(muted(ui))).truncate());
+                ui.add(egui::Label::new(RichText::new("Integriert").small().color(muted(ui))).truncate());
             });
         });
         ui.add_space(6.0);
         egui::Panel::bottom("seite-unten").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { top: 8, ..Default::default() })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let r = nav_row(ui, NavIcon::Line(Icon::Remote), 0, None, false, "RustDesk-Geräte", None).resp.aid("btnRustDeskDevices").on_hover_text("Geräteliste und Adressbücher vom RustDesk-Server");
-            if r.clicked() {
-                self.open_devices(&ui.ctx().clone());
+            if !self.data().rustdesk_off {
+                let r = nav_row(ui, NavIcon::Line(Icon::Remote), 0, None, false, "RustDesk-Geräte", None).resp.aid("btnRustDeskDevices").on_hover_text("Geräteliste und Adressbücher vom RustDesk-Server");
+                if r.clicked() {
+                    self.open_devices(&ui.ctx().clone());
+                }
+                self.share_row(ui);
+            }
+            if rmcore::session::available() {
+                self.rdp_client_row(ui);
             }
             let r = nav_row(ui, NavIcon::Line(Icon::Key), 0, None, false, "Zugangsdaten", None).resp.aid("btnCredentials").on_hover_text("Anmeldungen und SSH-Schlüssel verwalten");
             if r.clicked() {
@@ -347,6 +362,29 @@ impl App {
         });
     }
 
+    /// Womit alle RDP-Verbindungen geöffnet werden – dieselbe Einstellung wie unter „Einstellungen → RDP“
+    fn rdp_client_row(&mut self, ui: &mut egui::Ui) {
+        let name = format!("RDP mit {}", rdp_client_name(&self.data().rdp_defaults, self.rdp_system.is_some()));
+        let r = nav_row(ui, NavIcon::Line(Icon::Monitor), 0, None, false, &name, None).resp.aid("btnRdpClient").on_hover_text("Womit alle RDP-Verbindungen geöffnet werden");
+        if r.clicked() {
+            self.rdp_system = rmcore::rdpsession::system_client();
+        }
+        let mut defaults = self.data().rdp_defaults.clone();
+        let mut changed = false;
+        egui::Popup::menu(&r).align(egui::RectAlign::TOP_START).show(|ui| {
+            ui.set_min_width(270.0);
+            ui.label(RichText::new("Alle RDP-Verbindungen öffnen mit").small().color(muted(ui)));
+            changed = rdp_client_choice(ui, &mut defaults, self.rdp_system.as_deref());
+        });
+        if changed {
+            let d = &mut self.vault.as_mut().unwrap().data;
+            d.rdp_defaults = defaults;
+            d.settings_modified = now_after(&d.settings_modified);
+            self.save();
+            self.status = format!("RDP wird jetzt mit {} geöffnet", rdp_client_name(&self.data().rdp_defaults, self.rdp_system.is_some()));
+        }
+    }
+
     fn go(&mut self, view: View, folder: &str) {
         self.view = view;
         self.selected_folder = folder.to_string();
@@ -359,11 +397,11 @@ impl App {
     fn folder_tree(&mut self, ui: &mut egui::Ui) {
         let data = self.data();
         let folders = data.all_folders();
-        let groups: Vec<String> = data.connections.iter().map(|c| normalize_folder(&c.group)).collect();
+        let groups: Vec<String> = data.visible().map(|c| normalize_folder(&c.group)).collect();
         let count = |f: &str| groups.iter().filter(|g| in_folder(g, f)).count();
         let total = groups.len();
         let without = groups.iter().filter(|g| g.is_empty()).count();
-        let recent = data.connections.iter().filter(|c| used(c)).count().min(RECENT_MAX);
+        let recent = data.visible().filter(|c| used(c)).count().min(RECENT_MAX);
         // sichtbare Zeilen: (Pfad, Tiefe, hat Unterordner)
         fn collect(path: &str, depth: usize, folders: &[String], collapsed: &BTreeSet<String>, out: &mut Vec<(String, usize, bool)>) {
             let prefix = format!("{path} / ");
@@ -714,7 +752,7 @@ impl App {
             let (top, below) = if recent && !c.group.is_empty() {
                 (pretty_path(&c.group), String::new())
             } else if c.is_rustdesk() {
-                ("RustDesk fragt selbst".to_string(), String::new())
+                ("fragt nach Kennwort".to_string(), String::new())
             } else if c.credential_id == CRED_NONE {
                 ("fragt nach Anmeldung".to_string(), String::new())
             } else if let Some(k) = cred {
@@ -728,7 +766,7 @@ impl App {
         }
 
         resp.widget_info(|| {
-            let login = if c.is_rustdesk() { "fragt RustDesk".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
+            let login = if c.is_rustdesk() { "nachfragen".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
             let folder = if c.group.is_empty() { "–" } else { c.group.as_str() };
             let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}", c.name, c.host_display(), c.kind);
             egui::WidgetInfo::labeled(egui::Role::Button, true, text)
@@ -742,7 +780,7 @@ impl App {
     // ---------------- Detailbereich ----------------
 
     fn details(&mut self, ui: &mut egui::Ui) {
-        let chosen: Vec<Connection> = self.data().connections.iter().filter(|c| self.selected.contains(&c.id)).cloned().collect();
+        let chosen: Vec<Connection> = self.data().visible().filter(|c| self.selected.contains(&c.id)).cloned().collect();
         match chosen.as_slice() {
             [] => self.details_none(ui),
             [one] => self.details_one(ui, one),
@@ -788,10 +826,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let half = (w - 6.0) / 2.0;
-                if icon_text_button(ui, Icon::Folder, "Dateien", false, half, 32.0).aid("btnFiles").on_hover_text("Dateiübertragung öffnen").clicked() {
+                if icon_text_button(ui, Icon::Folder, "Dateien", false, half, 32.0).aid("btnFiles").on_hover_text("Dateiübertragung im installierten RustDesk öffnen").clicked() {
                     act = Some(Act::Menu("files", None));
                 }
-                if icon_text_button(ui, Icon::Terminal, "Terminal", false, half, 32.0).aid("btnTerminal").on_hover_text("Terminal öffnen (ab RustDesk 1.4.3)").clicked() {
+                if icon_text_button(ui, Icon::Terminal, "Terminal", false, half, 32.0).aid("btnTerminal").on_hover_text("Terminal im installierten RustDesk öffnen (ab Version 1.4.3)").clicked() {
                     act = Some(Act::Menu("terminal", None));
                 }
             });
@@ -824,7 +862,7 @@ impl App {
         }
         match data.resolve_credential(c) {
             _ if c.is_rustdesk() => {
-                detail(ui, "Anmeldung", "RustDesk fragt nach dem Kennwort oder das Gerät bestätigt", None);
+                detail(ui, "Anmeldung", "Kennwort wird beim Verbinden abgefragt, oder das Gerät bestätigt", None);
             }
             _ if c.credential_id == CRED_NONE => {
                 detail(ui, "Anmeldung", "wird beim Verbinden abgefragt", None);
@@ -907,7 +945,7 @@ impl App {
 }
 
 struct ConnRow {
-    resp: egui::Response,
+    pub(super) resp: egui::Response,
     /// Doppelklick oder Knopf „Verbinden“
     connect: bool,
 }
@@ -958,6 +996,9 @@ fn conn_menu(ui: &mut egui::Ui, c: &Connection, data: &VaultData, full: bool) ->
                 act = Some(Act::Menu(name, None));
             }
         }
+    }
+    if c.is_rustdesk() && rmcore::session::available() && ui.button("Im installierten RustDesk öffnen").clicked() {
+        act = Some(Act::Menu("client", None));
     }
     // RustDesk kennt keine Zugangsdaten aus dem Tresor
     let with = |ui: &mut egui::Ui, act: &mut Option<Act>| {
@@ -1020,20 +1061,20 @@ fn folder_choices(ui: &mut egui::Ui, data: &VaultData) -> Option<String> {
     target
 }
 
-enum NavIcon {
+pub(super) enum NavIcon {
     Line(Icon),
     Folder,
 }
 
 /// Ergebnis einer Zeile der Seitenleiste
-struct NavRow {
-    resp: egui::Response,
+pub(super) struct NavRow {
+    pub(super) resp: egui::Response,
     /// Pfeil zum Auf-/Zuklappen wurde angeklickt
     toggled: bool,
 }
 
 /// Zeile der Seitenleiste über die ganze Breite: Pfeil (bei Unterordnern), Symbol, Name, rechts die Anzahl
-fn nav_row(ui: &mut egui::Ui, icon: NavIcon, depth: usize, chevron: Option<bool>, selected: bool, name: &str, count: Option<usize>) -> NavRow {
+pub(super) fn nav_row(ui: &mut egui::Ui, icon: NavIcon, depth: usize, chevron: Option<bool>, selected: bool, name: &str, count: Option<usize>) -> NavRow {
     let p = palette(ui);
     let folder = matches!(icon, NavIcon::Folder);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if folder { 30.0 } else { 34.0 }), egui::Sense::click());
@@ -1127,7 +1168,10 @@ mod tests {
             let screen = egui::Rect::from_min_size(Pos2::ZERO, START_SIZE.into());
             let input = RawInput { screen_rect: Some(screen), time: Some(self.time), events, focused: true, ..Default::default() };
             let app = &mut self.app;
-            let mut out = self.ctx.run_ui(input, |ui| app.main_screen(ui));
+            let mut out = self.ctx.run_ui(input, |ui| {
+                app.share_tick(ui.ctx());
+                app.main_screen(ui)
+            });
             out.textures_delta.clear();
         }
 
@@ -1143,6 +1187,31 @@ mod tests {
             }
             self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
             self.frames(2);
+        }
+
+        /// Mitte eines gezeichneten Textes
+        fn find_text(&mut self, text: &str) -> Option<Pos2> {
+            fn search(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+                    egui::Shape::Vec(v) => v.iter().find_map(|s| search(s, text)),
+                    _ => None,
+                }
+            }
+            self.time += 0.05;
+            let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, START_SIZE.into())), time: Some(self.time), focused: true, ..Default::default() };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| {
+                app.share_tick(ui.ctx());
+                app.main_screen(ui)
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| search(&s.shape, text))
+        }
+
+        fn click_text(&mut self, text: &str) {
+            let pos = self.find_text(text).unwrap_or_else(|| panic!("„{text}“ ist nicht zu sehen"));
+            self.click(pos);
         }
 
         fn text(&mut self, text: &str) {
@@ -1197,6 +1266,91 @@ mod tests {
         assert_eq!(ui.app.search, "");
     }
 
+    /// Auf der Hauptseite gewählt, gilt für alle RDP-Verbindungen und steht danach im Tresor
+    #[test]
+    fn rdp_client_is_chosen_once_for_all() {
+        let mut ui = Ui::new();
+        ui.app.rdp_system = Some("mstsc".into());
+        ui.frames(2);
+        if !rmcore::session::available() {
+            return;
+        }
+        let before = ui.app.data().settings_modified.clone();
+        ui.click_text(&format!("RDP mit {}", rmcore::rdpsession::SYSTEM_NAME));
+        ui.click_text("IronRDP (eingebaut)");
+        assert_eq!(get_setting(&ui.app.data().rdp_defaults, "client"), Some("builtin"));
+        ui.key(Key::Escape, Modifiers::NONE);
+        ui.frames(2);
+        assert!(ui.find_text("RDP mit IronRDP").is_some(), "die Seitenleiste zeigt die neue Auswahl");
+        assert!(ui.app.data().settings_modified != before, "sonst nimmt der Abgleich die Änderung nicht mit");
+        let data = ui.app.data();
+        for c in data.connections.iter().filter(|c| c.is_rdp()) {
+            assert!(rmcore::rdpsession::wanted(&rmcore::options::Resolved::new(data, c)));
+        }
+        let saved = Vault::unlock(&ui.app.vault_path, "Nur-ein-Test-1").unwrap();
+        assert_eq!(get_setting(&saved.data.rdp_defaults, "client"), Some("builtin"));
+    }
+
+    /// Freigabe: anfangs aus, der Schalter bleibt auf diesem PC, und ohne RustDesk gibt es die Zeile nicht
+    #[test]
+    fn sharing_this_pc() {
+        use rmcore::host::{Peer, State, enabled_in};
+        let mut ui = Ui::new();
+        if !rmcore::session::available() {
+            return;
+        }
+        let dir = ui.dir.clone();
+        assert!(!ui.app.share.is_on() && !enabled_in(&dir));
+        ui.app.share.installed_mut().set("123456789");
+        ui.click_text("ID 123 456 789");
+        assert!(ui.find_text("Installiertes RustDesk").is_some() && ui.find_text("Einmalkennwort").is_none());
+        let toggle = |ui: &mut Ui| {
+            let at = ui.find_text("Freigabe für RustDesk").unwrap();
+            let row = (0..60).map(|i| at + egui::vec2(f32::from(i as u8) * 5.0, 0.0)).collect::<Vec<_>>();
+            let before = ui.app.share.is_on();
+            for p in row {
+                ui.click(p);
+                assert!(egui::Popup::is_any_open(&ui.ctx), "das Menü bleibt beim Umschalten offen");
+                if ui.app.share.is_on() != before {
+                    return;
+                }
+            }
+            panic!("Schalter nicht gefunden");
+        };
+        toggle(&mut ui);
+        assert!(enabled_in(&dir), "bleibt über das Programmende hinaus an");
+        assert!(ui.find_text("Server eintragen …").is_some(), "ohne eigenen Server geht es nicht");
+        assert!(ui.find_text("Installiertes RustDesk").is_none(), "nur eine ID auf einmal");
+        ui.app.vault.as_mut().unwrap().data.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "x".into(), ..Default::default() };
+        ui.frames(1);
+        assert!(ui.find_text("wird gestartet …").is_some());
+        let peer = Peer { conn: 5, id: "987654321".into(), name: "Pult".into(), accepted: true };
+        *ui.app.share.state_mut() = State { id: "1234567890".into(), password: "abc23xyz".into(), online: true, peers: vec![peer], ..Default::default() };
+        ui.frames(1);
+        for text in ["ID 1 234 567 890", "abc23xyz", "Bereit", "Pult ist verbunden", "Trennen"] {
+            assert!(ui.find_text(text).is_some(), "{text}");
+        }
+        *ui.app.share.state_mut() = State { error: "Grund".into(), ended: true, ..Default::default() };
+        ui.frames(1);
+        assert!(ui.find_text("Grund").is_some() && ui.find_text("Bereit").is_none());
+        toggle(&mut ui);
+        assert!(!enabled_in(&dir));
+        assert!(!ui.app.share.runs(), "Tests geben den Rechner nicht frei und fragen sein RustDesk nicht");
+        ui.key(Key::Escape, Modifiers::NONE);
+        ui.app.vault.as_mut().unwrap().data.rustdesk_off = true;
+        ui.frames(2);
+        assert!(ui.find_text("ID 123 456 789").is_none());
+    }
+
+    #[test]
+    fn rdp_client_names() {
+        let mut d = Vec::new();
+        assert_eq!(rdp_client_name(&d, true), rmcore::rdpsession::SYSTEM_NAME);
+        assert_eq!(rdp_client_name(&d, false), "IronRDP");
+        set_setting(&mut d, "client", Some("builtin"));
+        assert_eq!(rdp_client_name(&d, true), "IronRDP");
+    }
+
     /// RustDesk-Verbindungen: in der Suche auch über die ID in Dreiergruppen, Detailbereich und Geräteliste ohne Absturz,
     /// Dateiübertragung nur für RustDesk
     #[test]
@@ -1236,6 +1390,38 @@ mod tests {
         let ctx = ui.ctx.clone();
         ui.app.open_devices(&ctx);
         assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Devices(d)) if d.note.is_empty()));
+    }
+
+    /// „RustDesk verwenden“ abgewählt: nichts davon ist zu sehen, zu starten oder versehentlich zu löschen, aber alles noch da
+    #[test]
+    fn rustdesk_can_be_switched_off() {
+        let mut ui = Ui::new();
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        let id = c.id.clone();
+        ui.app.vault.as_mut().unwrap().data.connections.push(c);
+        ui.frames(2);
+        let all = ui.shown().len();
+        ui.app.selected = [id.clone()].into();
+        ui.app.vault.as_mut().unwrap().data.rustdesk_off = true;
+        ui.frames(2);
+        assert!(ui.app.selected.is_empty(), "Unsichtbares bleibt nicht gewählt");
+        assert_eq!(ui.shown().len(), all - 1);
+        ui.app.search = "123456789".into();
+        assert!(ui.shown().is_empty());
+        ui.app.search.clear();
+        // auch wenn die Id noch irgendwo steht: es startet nichts
+        ui.app.selected = [id.clone()].into();
+        ui.app.connect_selected(None);
+        ui.app.pending_connect.push((id.clone(), None, rustdesk::Action::Control));
+        ui.app.process_pending(None);
+        assert!(ui.app.status.is_empty() && ui.app.dialogs.is_empty() && ui.app.pending_connect.is_empty());
+        // nur noch RustDesk im Tresor: Startseite statt leerer Liste
+        ui.app.vault.as_mut().unwrap().data.connections.retain(|c| c.is_rustdesk());
+        ui.frames(2);
+        ui.app.vault.as_mut().unwrap().data.rustdesk_off = false;
+        ui.frames(2);
+        assert_eq!(ui.shown(), ["Werkstatt"]);
     }
 
     #[test]

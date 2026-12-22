@@ -8,12 +8,14 @@ Nachgebildet sind nur die Abfragen, die der Remote Manager benutzt (docs/RUSTDES
 - GET /api/devices, /api/ab/personal, /api/ab/shared/profiles, /api/ab/peers?ab=<guid>, jeweils seitenweise. Der Server
   begrenzt die Seitengröße auf 3 – wer sich auf die gewünschte Größe verlässt, verliert Einträge.
 - Adressbücher liefern Köder mit: „password“ und „hash“ dürfen nirgends auftauchen.
-- Alles außer GET unter /api wird mit 405 abgewiesen und gezählt.
+- Alles außer GET unter /api wird mit 405 abgewiesen und gezählt, außer im Modus sctg die lesenden POST-Abfragen.
 - GET /_state: JSON mit allen API-Aufrufen (Methode, Pfad) – ohne Token
 - POST /_mode mit einem Wort als Inhalt schaltet um: normal, umbenannt (Gerät umbenannt, eins mit neuer ID, eins weg),
   ohne-buecher (403 für Adressbücher), alt (404 für Adressbücher), ohne-geraete (403 für die Geräteliste),
-  fehler200 (Fehlertext mit HTTP 200, der das Token wiederholt), html (Webseite statt API), umleitung, langsam
+  sctg (wie der freie sctgdesk-server: Geräteliste unter /api/peers, Adressbücher nur auf POST, Anmeldung im Browser),
+  sctg-dienste (dasselbe mit zwei Anmeldediensten), fehler200 (Fehlertext mit HTTP 200, der das Token wiederholt), html (Webseite statt API), umleitung, langsam
 """
+import base64
 import json
 import sys
 import threading
@@ -27,6 +29,7 @@ BAIT = "Koeder-Kennwort-darf-nie-erscheinen"
 lock = threading.Lock()
 calls = []
 mode = ["normal"]
+logins = {}
 
 
 def device(n, rid, name, user, os_name, group, note="", last="2026-12-20T09:15:30.123456789"):
@@ -68,6 +71,13 @@ BOOKS = {
     "ab-kunden": [peer("8800%02d" % i, "Kunde %02d" % i, "KUNDE-%02d" % i, ["Kunde"], "Wartung monatlich" if i == 1 else "") for i in range(1, 6)],
 }
 PROFILES = [{"guid": "ab-kunden", "name": "Kunden", "owner": "demo", "note": "", "rule": 1, "info": {"password": BAIT}}]
+
+
+def free_peers():
+    """Geräteliste, wie sie der sctgdesk-server liefert: andere Feldnamen, keine Seiten, Zeit mit Leerzeichen"""
+    return [{"guid": d["guid"], "id": d["id"], "status": 1, "strategy_name": "", "last_online": d["last_online"][:19].replace("T", " "),
+             "info": {"cpu": "x", "hostname": d["info"]["device_name"], "id": None, "memory": None, "os": d["info"]["os"], "username": d["info"]["username"] or None, "ip": None}}
+            for d in devices()]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -112,12 +122,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(302, b"", "text/plain", {"Location": "https://woanders.example/login"})
         if m == "langsam":
             time.sleep(1.5)
+        free = m.startswith("sctg")
+        query = urllib.parse.parse_qs(url.query)
+        if free and self.command == "GET":
+            if url.path == "/api/login-options":
+                return self.send(200, ["oidc/keycloak", "oidc/github"] if m == "sctg-dienste" else ["oidc/keycloak"])
+            if url.path == "/api/oidc/auth-query":
+                # erst beim zweiten Nachfragen angemeldet
+                known = logins.get(query["code"][0])
+                if not known or known["uuid"] != query["uuid"][0]:
+                    return self.send(200, None)
+                known["asked"] += 1
+                return self.send(200, None if known["asked"] < 2 else {"access_token": TOKEN, "type": "access_token", "user": {"name": "eva", "info": {}}})
         sent = self.headers.get("Authorization", "")
         if sent != "Bearer " + TOKEN:
             return self.send(401, {"error": "Invalid token " + sent[7:]})
         if m == "fehler200":
             return self.send(200, {"error": "Interner Fehler bei " + sent})
-        query = urllib.parse.parse_qs(url.query)
+        if free:
+            if (self.command, url.path) == ("GET", "/api/peers"):
+                return self.send(200, {"msg": "success", "total": len(free_peers()), "data": free_peers()})
+            if self.command == "POST" and url.path == "/api/ab/personal":
+                return self.send(200, {"guid": "ab-eigen"})
+            if self.command == "POST" and url.path == "/api/ab/shared/profiles":
+                return self.send(200, {"total": len(PROFILES), "data": PROFILES})
+            if self.command == "POST" and url.path == "/api/ab/peers":
+                book = BOOKS[query["ab"][0]]
+                return self.send(200, {"total": len(book), "data": book})
+            return self.send(404, {"error": {"code": 404, "reason": "Not Found", "description": "The requested resource could not be found."}})
         if url.path == "/api/devices":
             return self.send(403, {"error": "No permission"}) if m == "ohne-geraete" else self.page(devices(), query)
         if url.path.startswith("/api/ab/"):
@@ -138,6 +170,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "POST" and self.path == "/_mode":
             mode[0] = body.decode("utf-8")
             return self.send(200, {})
+        if self.command == "POST" and mode[0].startswith("sctg"):
+            if self.path == "/api/login":
+                ask = json.loads(body)
+                with lock:
+                    calls.append([self.command, self.path])
+                if (ask["username"], ask["password"]) != ("eva", "nur-ein-Beispiel") or not ask["id"] or not ask["uuid"]:
+                    return self.send(401, {"error": "Wrong username or password"})
+                return self.send(200, {"type": "access_token", "user": {"name": "eva", "admin": False}, "access_token": TOKEN})
+            if self.path == "/api/oidc/auth":
+                ask = json.loads(body)
+                with lock:
+                    calls.append([self.command, self.path])
+                if ask["op"] not in ("keycloak", "github") or not base64.b64decode(ask["uuid"]) or not ask["deviceInfo"]["name"]:
+                    return self.send(200, {"url": "", "code": ""})
+                code = "code-%d" % len(logins)
+                logins[code] = {"uuid": ask["uuid"], "asked": 0}
+                return self.send(200, {"url": "https://anmeldung.example/auth?state=" + code, "code": code})
+            return self.do_GET()
         with lock:
             calls.append([self.command, self.path])
         self.send(405, {"error": "nur lesen"})

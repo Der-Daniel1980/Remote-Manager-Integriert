@@ -1,0 +1,11 @@
+--- a/libs/scrap/src/common/mod.rs
++++ b/libs/scrap/src/common/mod.rs
+@@ -52,7 +52,7 @@
+ pub const HW_STRIDE_ALIGN: usize = 0; // recommended by av_frame_get_buffer
+ 
+ pub mod aom;
+-#[cfg(not(any(target_os = "ios")))]
++#[path = "../../../../../scrap/src/camera.rs"] // Remote Manager: ohne Kamera
+ pub mod camera;
+ pub mod record;
+ mod vpx;

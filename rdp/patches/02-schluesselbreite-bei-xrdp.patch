@@ -1,0 +1,31 @@
+--- a/src/crypto/rsa.rs
++++ b/src/crypto/rsa.rs
+@@ -58,7 +58,8 @@
+ }
+ 
+ pub(crate) fn encrypt_le(message: &[u8], n: &BigUint, e: &BigUint, modulus_len: usize) -> io::Result<Vec<u8>> {
+-    if n.bits() < MIN_MODULUS_BITS {
++    // Remote Manager: the width counts, not the topmost bit. The key built into every xrdp for licensing has 511 significant bits.
++    if n.bits().next_multiple_of(8) < MIN_MODULUS_BITS {
+         return Err(io::Error::new(
+             io::ErrorKind::InvalidData,
+             format!("RSA public key modulus is shorter than {MIN_MODULUS_BITS} bits"),
+@@ -68,3 +69,18 @@
+     result.resize(modulus_len, 0);
+     Ok(result)
+ }
++
++#[cfg(test)]
++mod remote_manager_tests {
++    use super::*;
++
++    #[test]
++    fn width_of_the_modulus_counts() {
++        let e = BigUint::from(65537u32);
++        let key = |bits: u32| (BigUint::from(1u8) << (bits - 1)) + BigUint::from(1u8);
++        for (bits, ok) in [(512, true), (511, true), (505, true), (504, false), (384, false)] {
++            assert_eq!(encrypt_le(&[7; 48], &key(bits), &e, 64).is_ok(), ok, "{bits}");
++        }
++        assert!(encrypt_le(&[7; 48], &BigUint::from(0u8), &e, 64).is_err());
++    }
++}

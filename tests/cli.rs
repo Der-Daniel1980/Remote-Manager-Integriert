@@ -33,7 +33,7 @@ fn setup() {
     SETUP.call_once(|| {
         // SAFETY: noch liest kein anderer Thread dieses Tests die Umgebung (siehe oben)
         unsafe { std::env::set_var(cli::PASSWORD_ENV, MASTER) };
-        // Linux: die Sperrdateien der Wegwerf-Tresore gehören nicht in den echten lokalen Ordner (~/.local/share/remote-manager-rustdesk)
+        // Linux: die Sperrdateien der Wegwerf-Tresore gehören nicht in den echten lokalen Ordner (~/.local/share/remote-manager-integriert)
         #[cfg(unix)]
         unsafe {
             std::env::set_var("XDG_DATA_HOME", std::env::temp_dir().join(format!("rm-cli-local-{}", new_id())));
@@ -495,14 +495,14 @@ fn binary_output_and_lock_across_processes() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let (dir, vault, mut window, _) = new_vault("exe");
-    let exe = env!("CARGO_BIN_EXE_remote-manager-rustdesk-cli");
+    let exe = env!("CARGO_BIN_EXE_remote-manager-integriert-cli");
     let call = |args: &[&str], stdin: &str, password: Option<&str>| -> (i32, Value) {
         let mut cmd = Command::new(exe);
         cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_remove(cli::PASSWORD_ENV);
         if let Some(p) = password {
             cmd.env(cli::PASSWORD_ENV, p);
         }
-        let mut child = cmd.spawn().expect("remote-manager-rustdesk-cli starten");
+        let mut child = cmd.spawn().expect("remote-manager-integriert-cli starten");
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         let code = out.status.code().expect("Exit-Code");

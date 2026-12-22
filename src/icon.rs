@@ -1,8 +1,8 @@
-//! Programmsymbol: Bildschirm mit leuchtendem Prompt „>_“ und orangen Funkwellen auf petrolfarbenem Verlauf (der Remote
-//! Manager ohne RustDesk hat dasselbe Bild in Blau-Violett – so lassen sich beide auseinanderhalten).
+//! Programmsymbol: Bildschirm mit leuchtendem Prompt „>_“ und orangen Funkwellen auf schiefergrauem Verlauf (die anderen
+//! Fassungen haben dasselbe Bild in Blau-Violett und Petrol – so lassen sich alle drei auseinanderhalten).
 //! Aus Abstandsfunktionen gezeichnet (kantenglatt in jeder Größe) und nur mit + − × ÷ und Wurzel gerechnet, damit Windows und
 //! Linux bitgleich dasselbe Bild erzeugen. Genutzt für das Fenster (widgets::app_icon), die EXE (build.rs) und
-//! packaging/remote-manager-rustdesk.png (tests/icon.rs).
+//! packaging/remote-manager-integriert.png (tests/icon.rs).
 #![allow(dead_code)] // nicht jede Einbindung braucht alle Funktionen
 
 /// Größen in der Windows-EXE
@@ -97,7 +97,7 @@ pub fn rgba(size: u32) -> Vec<u8> {
             let bg = rrect(x, y, 12.0, 12.0, 244.0, 244.0, 54.0);
             let inside = cov(bg, u);
             let t = (x + y - 24.0) / 464.0;
-            let base = if t < 0.5 { mix(hex(0x14B8A6), hex(0x0E7490), t * 2.0) } else { mix(hex(0x0E7490), hex(0x082F49), t * 2.0 - 1.0) };
+            let base = if t < 0.5 { mix(hex(0x64748B), hex(0x334155), t * 2.0) } else { mix(hex(0x334155), hex(0x0F172A), t * 2.0 - 1.0) };
             over(&mut p, base, inside);
             let light = (1.0 - dist(x, y, 70.0, 40.0) / 190.0).max(0.0);
             over(&mut p, WHITE, 0.30 * light * light * inside);

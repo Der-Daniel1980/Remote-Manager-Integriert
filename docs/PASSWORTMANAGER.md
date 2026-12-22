@@ -61,8 +61,8 @@ Wie Nextcloud/OneDrive (SYNC.md §4.1) im lokalen Ordner, `<TresorId>` wie dort:
 </PassboltConfig>
 ```
 Fehlt eine Datei, gelten leere Werte bzw. `none`. Geheimnisse liegen nie in diesen Dateien, sondern im Systemspeicher
-(Windows DPAPI CurrentUser in `<art>-<TresorId>.bin`, Entropie `RemoteManagerRustDesk|<Zweck>|<voller Tresorpfad klein>`;
-Linux `secret-tool … application remote-manager-rustdesk <art> <TresorId>`):
+(Windows DPAPI CurrentUser in `<art>-<TresorId>.bin`, Entropie `RemoteManagerIntegriert|<Zweck>|<voller Tresorpfad klein>`;
+Linux `secret-tool … application remote-manager-integriert <art> <TresorId>`):
 
 | `<art>` | Zweck | Inhalt | wann |
 |---|---|---|---|

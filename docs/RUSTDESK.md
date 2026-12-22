@@ -1,7 +1,8 @@
 # RustDesk-Anbindung
 
-Verbindungen vom Typ RustDesk starten den **installierten Original-Client**; Geräteliste und Adressbücher kommen über die API des
-RustDesk-Servers (Pro). In diesem Projekt steckt kein RustDesk-Quellcode: Es wird nur das fertige Programm aufgerufen.
+„Verbinden“ öffnet unter Windows das eingebaute Sitzungsfenster, beschrieben in [KERN.md](KERN.md). Hier stehen die Felder im Tresor, der Start
+des **installierten Clients** (Dateien, Terminal, unter Linux auch „Verbinden“) sowie Geräteliste und Adressbücher über die API des
+RustDesk-Servers (Pro).
 
 ## 1. Tresor
 
@@ -12,20 +13,21 @@ Neue Felder, jeweils am Ende (Aufbau sonst wie in [SYNC.md](SYNC.md)):
 | `Connection/Type` | zusätzlich `RustDesk`; `Host` ist dann die RustDesk-ID ohne Leerzeichen, `Port` 0, keine Zugangsdaten |
 | `Connection/Server` | nur bei übernommenen Geräten: `Id`, `Guid`, `Name`, `Notes` – Stand des Servers beim letzten Abgleich (§3.3) |
 | `RustDeskServer`, `RustDeskToken`, `RustDeskAllowHttp` | Adresse, API-Token, „unverschlüsselt erlaubt“ (`1` oder leer); gehören beim Zusammenführen zu den Einstellungen (`SettingsModified`) |
+| `RustDeskIdServer`, `RustDeskRelayServer`, `RustDeskKey`, `RustDeskAlwaysRelay` | eigener Server für die eingebaute Sitzung: Adresse, Relay (leer = wie Adresse), öffentlicher Schlüssel, „immer über Relay“ (`1` oder leer); ebenfalls Einstellungen |
 
 Damit kein anderes Programm diese Felder beim Speichern verliert, haben Datei und Inhalt eigene Kennungen: Wurzelelement
-`RemoteManagerRustDeskVault` bzw. `RemoteManagerRustDeskData`, und die Prüfsumme (MAC) beginnt mit `RMRD1`. Der Remote Manager
+`RemoteManagerIntegriertVault` bzw. `RemoteManagerIntegriertData`, und die Prüfsumme (MAC) beginnt mit `RMRI1`. Der Remote Manager
 ohne RustDesk lehnt die Datei ab, und dieses Programm lehnt dessen Datei ab – außer zur Übernahme, die sie nur liest.
 
 **Erlaubte IDs:** Buchstaben ohne Umlaute, Ziffern und `. - _ : [ ] @`, höchstens 200 Zeichen, nicht mit `-` oder `@` am Anfang.
 Der Client setzt die ID ungeprüft in eine Adresse ein; `?`, `&`, `=`, `/` oder `%` könnten dort weitere Angaben einschleusen.
 Geräte mit anderen IDs lässt auch die Geräteliste aus.
 
-## 2. Start des Clients
+## 2. Start des installierten Clients
 
 | Aktion | Aufruf |
 |---|---|
-| Verbinden | `rustdesk --connect <ID>` |
+| „Im installierten RustDesk öffnen“, unter Linux „Verbinden“ | `rustdesk --connect <ID>` |
 | Dateien | `rustdesk --file-transfer <ID>` |
 | Terminal | `rustdesk --terminal <ID>` (ab Client 1.4.3; ältere Clients kennen es nicht) |
 
@@ -36,23 +38,50 @@ Geräte mit anderen IDs lässt auch die Geräteliste aus.
 - Läuft RustDesk schon, übernimmt es den Auftrag, und der neue Prozess endet sofort. Ob die Verbindung zustande kam, erfährt der
   Remote Manager deshalb nicht; die Meldung sagt nur, dass RustDesk gestartet wurde.
 
+### Eigene ID
+
+Ist dieser PC über den Remote Manager selbst freigegeben ([KERN.md §3](KERN.md)), zeigt er dessen ID und Einmalkennwort. Sonst, falls vorhanden, die ID des installierten RustDesk:
+
+`rustdesk --get-id` gibt die ID dieses Rechners aus; höchstens 10 s, danach wird der gestartete Prozess beendet. Gefragt wird beim ersten Anzeigen der
+Hauptseite und beim Öffnen des Eintrags „ID …“ links unten, nie bei ausgeschaltetem RustDesk. Die ID wird nicht gespeichert, das Einmalkennwort nicht gelesen:
+RustDesk gibt es über seine interne Verbindung nur dem eigenen Programm (Prüfung der Programmdatei, `src/ipc/auth.rs`), und das bleibt so. RustDesk
+gleicht bei dieser Abfrage wie beim Öffnen seines Fensters die ID in den Benutzereinstellungen mit seinem Dienst ab.
+
 ## 3. Server
 
 ### 3.1 Zugang
-Adresse der API (`https://…`; ohne Reverse-Proxy `http://<Server>:21114`) und ein Token aus der Web-Konsole. Es genügt das Recht
-**Lesen** für Geräte und Adressbuch. `http://` geht nur zum eigenen Rechner oder nach ausdrücklicher Bestätigung, denn Token und
+Adresse der API (`https://…`; ohne Reverse-Proxy `http://<Server>:21114`) und ein Token. Drei Wege führen dazu:
+
+| Weg | Abfragen |
+|---|---|
+| im Browser (OpenID Connect, z. B. Keycloak) | `GET /api/login-options` nennt die Dienste, `POST /api/oidc/auth` liefert die Anmeldeseite, `GET /api/oidc/auth-query` alle 2 Sekunden (höchstens 10 Minuten) das Ergebnis |
+| Benutzername und Kennwort | `POST /api/login`; das Kennwort wird nicht gespeichert |
+| Token aus der Web-Konsole | nur Server Pro; das Recht **Lesen** für Geräte und Adressbuch genügt |
+
+- Bei der Anmeldung nennt sich das Programm `remote-manager` statt einer RustDesk-ID, denn der sctgdesk-server ordnet das genannte Gerät dem
+  Benutzer zu. Der Name dieses Rechners wird nicht übermittelt.
+- Eine Anmeldeseite ohne `https` wird nicht geöffnet (außer auf dem eigenen Rechner).
+- Der sctgdesk-server verknüpft Konten über die **bestätigte E-Mail-Adresse** des Anmeldedienstes (ältere Fassungen über den Namen). Fehlt sie oder ist
+  das Konto nicht freigeschaltet, zeigt der Browser trotzdem „OK“, und das Programm wartet vergeblich.
+- Kontoanmeldungen mit zusätzlichem Code (Server Pro) kann das Programm nicht.
+
+ `http://` geht nur zum eigenen Rechner oder nach ausdrücklicher Bestätigung, denn Token und
 Geräteliste gingen sonst lesbar durchs Netz.
 
 Das Token steht verschlüsselt im Tresor und geht als Kopfzeile `Authorization: Bearer …` über die Standardeingabe an `curl`, nie über
 eine Befehlszeile. Wiederholt der Server es in einer Fehlermeldung, wird es dort durch „…“ ersetzt.
 
-### 3.2 Abfragen (nur `GET`)
+### 3.2 Abfragen (nur lesend)
 | Abfrage | Benutzt wird |
 |---|---|
 | `/api/devices?current=<n>&pageSize=100` | `id`, `guid`, `info.device_name`, `info.username`, `info.os`, `device_group_name`, `note`, `last_online` |
 | `/api/ab/personal` | `guid` des eigenen Adressbuchs |
 | `/api/ab/shared/profiles?current=<n>&pageSize=100` | `guid`, `name` |
 | `/api/ab/peers?ab=<guid>&current=<n>&pageSize=100` | `id`, `alias`, `hostname`, `username`, `platform`, `note`, `tags` |
+
+**sctgdesk-server:** Er kennt `/api/devices` nicht (404). Dann wird `GET /api/peers` gelesen (`info.hostname`, `info.username`, `info.os`,
+`last_online`), und die drei Adressbuch-Abfragen gehen als `POST`, weil er sie nur so beantwortet. Wer dort kein Administrator ist, sieht nur Geräte, an denen
+sich jemand aus den für ihn sichtbaren Gruppen mit dem RustDesk-Client angemeldet hat.
 
 - Grundlage sind die Dokumentation und die öffentlichen Skripte von RustDesk. Die Geräteliste braucht Server Pro ab 1.3.1, die
   Adressbücher mit Token ab 1.6.5.
@@ -75,10 +104,16 @@ eine Befehlszeile. Wiederholt der Server es in einer Fehlermeldung, wird es dort
 ## 4. Tests
 
 - `tools/mock_rustdesk.py`: Simulator mit Token-Prüfung, kleinen Seiten, fehlenden Rechten, alten Versionen, Fehlertexten, die das Token
-  wiederholen, und Köder-Kennwörtern in den Adressbüchern. Er zeichnet alle Aufrufe auf; die Tests prüfen, dass es nur `GET` waren.
+  wiederholen, Köder-Kennwörtern in den Adressbüchern und dem Verhalten des sctgdesk-servers. Er zeichnet alle Aufrufe auf; die Tests prüfen, dass nur
+  gelesen wurde.
 - `tests/rustdesk.rs`: Bibliothek und Kommandozeile gegen den Simulator; Start mit einem Platzhalterprogramm, das seine Argumente
   aufschreibt.
 
-**Nicht geprüft** (Stand 22.12.2026) sind ein echter Server und eine echte Sitzung. Die Dokumentation lässt offen: die größte erlaubte
+- `free_server_live` in `tests/rustdesk.rs` (von Hand): Anmeldung und Listen gegen einen echten sctgdesk-server auf dem eigenen Rechner.
+
+Am 22.12.2026 geprüft gegen den sctgdesk-server, Quellstand `fe914ab`, auf dem eigenen Rechner: Anmeldung im Browser über einen nachgestellten
+OpenID-Connect-Dienst, Anmeldung mit Kennwort, falsches Kennwort und Token, Geräteliste, eigenes und geteiltes Adressbuch.
+
+**Nicht geprüft** (Stand 22.12.2026) sind ein echtes Keycloak, ältere Fassungen des sctgdesk-servers und die API eines echten Servers Pro. Dessen Dokumentation lässt offen: die größte erlaubte
 Seitengröße, den Inhalt von 401-/403-Antworten, ob es einen Online-Status gibt (das Programm zeigt nur „zuletzt gemeldet“) und
 welche geteilten Adressbücher ein Token sieht.

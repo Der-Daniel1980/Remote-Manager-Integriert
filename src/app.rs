@@ -3,6 +3,7 @@
 
 use crate::dialogs::*;
 use crate::pmui::*;
+use crate::rdpui::RdpAsk;
 use crate::rdui::{DeviceDlg, TakeoverDlg};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
@@ -20,6 +21,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "share.rs"]
+mod share;
 #[path = "view.rs"]
 mod view;
 use view::View;
@@ -101,6 +104,9 @@ pub struct App {
     min_size_zoom: f32,
     frame_theme_refreshed: bool,
     icon: Option<egui::TextureHandle>,
+    /// mstsc bzw. FreeRDP auf diesem Rechner; neu festgestellt, sobald die Auswahl aufgeht
+    rdp_system: Option<String>,
+    share: share::Share,
     // Passwortmanager (docs/PASSWORTMANAGER.md)
     /// entsperrte Passwortmanager dieser Sitzung (Bitwarden-Sitzungsschlüssel, Passbolt-Passphrase)
     pm_access: HashMap<Provider, pm::Access>,
@@ -164,6 +170,9 @@ impl App {
             look: Look::load(),
             min_size_zoom: 1.0,
             frame_theme_refreshed: false,
+            rdp_system: rmcore::rdpsession::system_client(),
+            // im Test neben dem Test-Tresor statt in den Einstellungen dieses Rechners
+            share: share::Share::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }),
             icon: Some(cc.egui_ctx.load_texture("app-icon", icon, egui::TextureOptions::LINEAR)),
             pm_access: HashMap::new(),
             pm_tx,
@@ -176,7 +185,7 @@ impl App {
             pm_waiting: HashMap::new(),
         };
         setup_style(&cc.egui_ctx);
-        app.look.apply(&cc.egui_ctx);
+        app.look.apply_to_window(cc);
         if !Vault::exists(&vault_path) {
             app.lock.mode = LockMode::Create;
         } else if let Some(v) = Vault::try_auto_unlock(&vault_path) {
@@ -491,7 +500,7 @@ impl App {
     }
 
     /// Neuer Rechner: geladene Datei als lokalen Tresor ablegen. Der Fehlertext landet im Dialog. Ist es ein Tresor des Remote
-    /// Managers ohne RustDesk, geht es mit der Übernahme daraus weiter; `file` nennt ihn dort.
+    /// Managers einer anderen Fassung, geht es mit der Übernahme daraus weiter; `file` nennt ihn dort.
     fn install_downloaded(&mut self, c: Cloud, file: &str, got: Result<Option<(Vec<u8>, String)>, String>) -> Option<String> {
         let (bytes, etag) = match got {
             Ok(Some(x)) => x,
@@ -557,10 +566,8 @@ impl App {
                         hint(ui, "Verschlüsselt alle Verbindungen und Zugangsdaten (AES-256). Ohne dieses Passwort lassen sie sich nicht wiederherstellen.");
                     }
                     ui.add_space(8.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
-                    if !r.has_focus() && ui.memory(|m| m.focused().is_none()) && self.dialogs.is_empty() {
-                        r.request_focus();
-                    }
+                    let edit = egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(12, 9));
+                    let r = if self.dialogs.is_empty() { focused_field(ui, edit) } else { ui.add(edit) };
                     submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if create {
                         let r2 = ui.add(egui::TextEdit::singleline(&mut self.lock.pw2).password(true).hint_text("Wiederholen").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
@@ -578,7 +585,7 @@ impl App {
                     }
                     if create {
                         ui.add_space(6.0);
-                        hint(ui, "Bisher den Remote Manager ohne RustDesk benutzt?");
+                        hint(ui, "Bisher eine andere Fassung des Remote Managers benutzt?");
                         if ui.add(egui::Button::new("Aus Remote Manager übernehmen …").min_size(egui::vec2(inner, 34.0))).aid("btnTakeoverOpen").clicked() {
                             self.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::for_new_vault(takeover::default_file(), self.lock.remember))));
                         }
@@ -718,7 +725,7 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.button("Aus Remote Manager übernehmen …").aid("btnTakeoverOpen").on_hover_text("Tresor des Remote Managers ohne RustDesk lesen").clicked() {
+        if ui.button("Aus Remote Manager übernehmen …").aid("btnTakeoverOpen").on_hover_text("Tresor einer anderen Fassung des Remote Managers lesen").clicked() {
             self.open_takeover();
             ui.close();
         }
@@ -751,9 +758,11 @@ impl App {
         ui.menu_button("Darstellung", |ui| self.look_controls(ui));
         if ui.button("Info").clicked() {
             let text = format!(
-                "{APP_NAME} {}\n\nVerwaltet RDP-, SSH- und RustDesk-Verbindungen und startet echte Sitzungen ({}, RustDesk-Client).\nEigenständiges Programm, kein Produkt von RustDesk.\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
+                "{APP_NAME} {}\n\nVerwaltet RDP-, SSH- und RustDesk-Verbindungen und startet echte Sitzungen ({}).\n\nFreie Software unter der AGPL-3.0, ohne Gewähr. Die Fernsteuerung enthält Quellcode von RustDesk {} (Purslane Ltd., AGPL-3.0), das eingebaute RDP-Fenster nutzt IronRDP {} (Devolutions Inc., MIT/Apache-2.0). Eigenständiges Programm, kein Produkt von RustDesk oder Devolutions.\nLizenztext und Quellen: siehe README und Ordner „licenses“ im Programmordner.\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
                 env!("CARGO_PKG_VERSION"),
                 if cfg!(windows) { "mstsc, OpenSSH im Windows Terminal" } else { "FreeRDP, OpenSSH in Konsole" },
+                rmcore::session::core_version(),
+                rmcore::rdpsession::core_version(),
                 self.vault_path.display()
             );
             self.message("Info", text);
@@ -766,7 +775,8 @@ impl App {
         let d = self.data();
         let left = if self.status.is_empty() {
             let n = |kind: &str| d.connections.iter().filter(|c| c.kind == kind).count();
-            format!("{} RDP  ·  {} SSH  ·  {} RustDesk  ·  {} Zugangsdaten", n(RDP), n(SSH), n(RUSTDESK), d.credentials.len())
+            let rustdesk = if d.rustdesk_off { String::new() } else { format!("  ·  {} RustDesk", n(RUSTDESK)) };
+            format!("{} RDP  ·  {} SSH{rustdesk}  ·  {} Zugangsdaten", n(RDP), n(SSH), d.credentials.len())
         } else {
             self.status.clone()
         };
@@ -833,6 +843,7 @@ impl App {
         match act {
             "connect" => self.connect_selected(None),
             "connect-as" => self.connect_selected(Some(cred.unwrap_or_default())),
+            "client" => self.start_selected(None, rustdesk::Action::Client),
             "files" => self.start_selected(None, rustdesk::Action::Files),
             "terminal" => self.start_selected(None, rustdesk::Action::Terminal),
             "edit" => self.edit_selected(),
@@ -1009,7 +1020,7 @@ impl App {
 
     /// `action`: was RustDesk öffnen soll; Dateiübertragung und Terminal gibt es nur dort, andere Verbindungen bleiben aus
     fn start_selected(&mut self, override_cred: Option<Credential>, action: rustdesk::Action) {
-        let ids: Vec<String> = self.data().connections.iter().filter(|c| self.selected.contains(&c.id) && (action == rustdesk::Action::Control || c.is_rustdesk())).map(|c| c.id.clone()).collect();
+        let ids: Vec<String> = self.data().visible().filter(|c| self.selected.contains(&c.id) && (action == rustdesk::Action::Control || c.is_rustdesk())).map(|c| c.id.clone()).collect();
         for id in ids {
             self.pending_connect.push((id, override_cred.clone(), action));
         }
@@ -1022,7 +1033,7 @@ impl App {
         let mut started = false;
         while let Some((id, over, action)) = self.pending_connect.first().cloned() {
             let Some(v) = self.vault.as_mut() else { return };
-            let Some(c) = v.data.connections.iter().find(|c| c.id == id).cloned() else {
+            let Some(c) = v.data.visible().find(|c| c.id == id).cloned() else {
                 self.pending_connect.remove(0);
                 continue;
             };
@@ -1033,10 +1044,13 @@ impl App {
                 None => v.data.resolve_credential(&c).cloned(),
             };
             // RDP mit Restricted Admin / Remote Credential Guard übergibt kein Kennwort – dann auch keins holen
-            let logon_normal = !c.is_rdp() || Resolved::new(&v.data, &c).get("logon") == "normal";
+            // (FreeRDP und das eingebaute Fenster brauchen es auch für Restricted Admin)
+            let opts = Resolved::new(&v.data, &c);
+            let builtin = c.is_rdp() && rmcore::rdpsession::wanted(&opts);
+            let logon_normal = !c.is_rdp() || if cfg!(windows) && !builtin { opts.get("logon") == "normal" } else { rmcore::rdp::freerdp_needs_login(&opts) };
             #[cfg(windows)]
             {
-                let passes = c.is_rdp() && logon_normal && cred.as_ref().is_some_and(|x| x.passes_password());
+                let passes = c.is_rdp() && !builtin && logon_normal && cred.as_ref().is_some_and(|x| x.passes_password());
                 let target = format!("TERMSRV/{}", c.host.trim());
                 if passes {
                     if let Some(existing) = rmcore::platform::cred_read(&target, rmcore::platform::TYPE_DOMAIN_PASSWORD) {
@@ -1081,7 +1095,7 @@ impl App {
         }
         let opts = Resolved::new(&v.data, &c);
         self.status = format!("Starte {} „{}“ …", c.kind, c.name);
-        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action });
+        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action, session: v.data.rustdesk_session.clone() });
     }
 
     // ---------------- Passwortmanager (docs/PASSWORTMANAGER.md) ----------------
@@ -1755,6 +1769,8 @@ impl App {
                     v.data.rustdesk_server = d.rustdesk_server;
                     v.data.rustdesk_token = d.rustdesk_token;
                     v.data.rustdesk_allow_http = d.rustdesk_allow_http;
+                    v.data.rustdesk_off = d.rustdesk_off;
+                    v.data.rustdesk_session = d.rustdesk_session;
                     v.data.settings_modified = now_after(&v.data.settings_modified);
                     self.save();
                 }
@@ -1965,6 +1981,17 @@ impl App {
                 self.dialogs.pop();
                 self.save();
             }
+            Outcome::RdpAnswer => {
+                let Some(Dialog::RdpAsk(d)) = self.dialogs.last() else { return };
+                match d.answer() {
+                    Ok(job) => {
+                        self.dialogs.pop();
+                        self.status = format!("Starte {} „{}“ …", job.conn.kind, job.conn.name);
+                        self.launcher.start(job);
+                    }
+                    Err(e) => self.dialog_error(e),
+                }
+            }
             Outcome::WinCredChoice { remove } => {
                 self.dialogs.pop();
                 self.process_pending(Some(remove));
@@ -2010,6 +2037,9 @@ impl eframe::App for App {
             match m {
                 Msg::Status(s) => self.status = s,
                 Msg::Error(e) => self.message("Start fehlgeschlagen", e),
+                // inzwischen gesperrt: nichts mehr über dem Sperrbildschirm fragen
+                Msg::Ask(_) if self.vault.is_none() => {}
+                Msg::Ask(ask) => self.dialogs.push(Dialog::RdpAsk(Box::new(RdpAsk::new(*ask)))),
             }
         }
         while let Ok(m) = self.pm_rx.try_recv() {
@@ -2031,6 +2061,7 @@ impl eframe::App for App {
         }
         self.reload_tick(&ctx);
         self.sync_tick(&ctx);
+        self.share_tick(&ctx);
         if self.vault.is_none() {
             self.lock_screen(ui);
             // Dialoge ohne Tresor (Nextcloud/OneDrive laden, Meldungen)
@@ -2078,7 +2109,7 @@ fn unknown_source(c: &Credential) -> String {
 /// spielt Mausklicks ein – ohne die Maus des Benutzers zu bewegen und ohne seine Darstellungseinstellung zu ändern.
 /// `RM_GALLERY=<tresor> [RM_GALLERY_THEME=hell|dunkel] [RM_GALLERY_ZOOM=1.3] [RM_GALLERY_DIALOG=…] [RM_GALLERY_CLICKS="x,y;rx,y;t:Text;D:x,y>x,y"]
 /// [RM_GALLERY_SIZE=900x560] [RM_GALLERY_OUT=<bild.png>: Foto schreiben und beenden]
-///  cargo test --bin remote-manager-rustdesk gallery -- --ignored`
+///  cargo test --bin remote-manager-integriert gallery -- --ignored`
 #[cfg(test)]
 mod gallery {
     use super::*;
@@ -2190,7 +2221,7 @@ mod gallery {
             ..Default::default()
         };
         let _ = eframe::run_native(
-            "remote-manager-rustdesk-gallery",
+            "remote-manager-integriert-gallery",
             options,
             Box::new(move |cc| {
                 let mut app = App::new(cc, PathBuf::from(vault));
@@ -2276,7 +2307,7 @@ mod gallery {
                     // nur Anzeige: so sieht die Statuszeile mit verbundenen Zielen aus (nichts wird abgeglichen)
                     for (cloud, text) in states {
                         match cloud {
-                            Cloud::Nextcloud => app.nc = Some(nextcloud::Config { server: "https://cloud.example".into(), user: "demo".into(), remote_path: "RemoteManagerRustDesk/vault-rustdesk.rmv".into(), ..Default::default() }),
+                            Cloud::Nextcloud => app.nc = Some(nextcloud::Config { server: "https://cloud.example".into(), user: "demo".into(), remote_path: "RemoteManagerIntegriert/vault-integriert.rmv".into(), ..Default::default() }),
                             Cloud::OneDrive => {
                                 let file = app.vault_path.with_file_name("onedrive-demo.rmv").display().to_string();
                                 app.od = Some(onedrive::Config { file, ..Default::default() });

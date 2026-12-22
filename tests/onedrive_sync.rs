@@ -25,8 +25,11 @@ fn start_server(port: u16) -> Option<Server> {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/mock_onedrive.py");
     for py in ["python", "python3"] {
         if let Ok(child) = Command::new(py).args(["-I", script, &port.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            let s = Server(child);
+            let mut s = Server(child);
             for _ in 0..50 {
+                if !matches!(s.0.try_wait(), Ok(None)) {
+                    break; // schon beendet: unter Windows ist „python“ oft nur ein Platzhalter
+                }
                 if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                     return Some(s);
                 }
@@ -162,11 +165,11 @@ fn onedrive_two_machines() {
     std::fs::create_dir_all(&dir).unwrap();
 
     // ---------- Ordner-Weg (§6.2) ----------
-    let file = dir.join("OneDrive").join("RemoteManagerRustDesk").join("vault-rustdesk.rmv");
+    let file = dir.join("OneDrive").join("RemoteManagerIntegriert").join("vault-integriert.rmv");
     std::fs::create_dir_all(dir.join("OneDrive")).unwrap();
     let folder = FolderTarget { file: file.clone(), synced: false };
     let (a, _b, ea, _) = two_machines(&dir, "ordner", &folder);
-    assert!(file.exists() && !dir.join("OneDrive").join("RemoteManagerRustDesk").join("vault-rustdesk.rmv.tmp").exists());
+    assert!(file.exists() && !dir.join("OneDrive").join("RemoteManagerIntegriert").join("vault-integriert.rmv.tmp").exists());
     assert_eq!(ea, onedrive::content_tag(&std::fs::read(&file).unwrap()), "ETag = SHA-256 des Inhalts");
     // Datei wird von außen ersetzt (OneDrive-Client hat einen fremden Stand geholt): nichts Fremdes wird übernommen
     std::fs::write(&file, b"kein Tresor").unwrap();
@@ -214,7 +217,7 @@ fn onedrive_two_machines() {
     assert_eq!(browser.join().unwrap(), (404, 404, 200));
     assert_eq!(onedrive::account_name(&tokens.access).as_deref(), Some("Test Benutzer"));
 
-    let cfg = Config { mode: Mode::Graph, client_id: CLIENT.into(), tenant: "firma.example".into(), remote_path: "RemoteManagerRustDesk/Test Tresor.rmv".into(), ..Default::default() };
+    let cfg = Config { mode: Mode::Graph, client_id: CLIENT.into(), tenant: "firma.example".into(), remote_path: "RemoteManagerIntegriert/Test Tresor.rmv".into(), ..Default::default() };
     // Refresh-Token im Systemspeicher: jede Erneuerung liefert ein neues, das sofort gespeichert sein muss
     let token_vault = dir.join("graph-a").join("vault.rmv");
     let stored = onedrive::store_token(&token_vault, &tokens.refresh).is_ok();
@@ -229,7 +232,7 @@ fn onedrive_two_machines() {
     };
     let (mut a, mut b, mut ea, mut eb) = two_machines(&dir, "graph", graph.as_ref());
     let state = String::from_utf8(http::send(&Request::new("GET", &format!("{server}/_state"))).unwrap().body).unwrap();
-    assert!(state.contains("RemoteManagerRustDesk/Test Tresor.rmv") && state.contains("\"RemoteManagerRustDesk\""), "{state}");
+    assert!(state.contains("RemoteManagerIntegriert/Test Tresor.rmv") && state.contains("\"RemoteManagerIntegriert\""), "{state}");
 
     // Eigenschaften ohne Download-Adresse: Abruf über :/content
     sim(&server, "/_nourl", b"1");
@@ -247,7 +250,7 @@ fn onedrive_two_machines() {
     sim(&server, "/_sticky", b"1");
     add(&mut b, "B-überschreibt");
     let b_file = std::fs::read(dir.join("graph-b").join("vault.rmv")).unwrap();
-    sim(&server, "/_inject?path=RemoteManagerRustDesk/Test%20Tresor.rmv", &b_file);
+    sim(&server, "/_inject?path=RemoteManagerIntegriert/Test%20Tresor.rmv", &b_file);
     add(&mut a, "A-überschrieben");
     let o = sync::run_with(&a, graph.as_ref(), &ea, None);
     assert!(matches!(&o, Outcome::Done { data: Some(_), uploaded: true, .. }), "A führt nach dem Überschreiben neu zusammen");

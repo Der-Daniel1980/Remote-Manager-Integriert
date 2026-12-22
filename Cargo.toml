@@ -1,25 +1,26 @@
 [package]
-name = "remote-manager-rustdesk"
+name = "remote-manager-integriert"
 version = "0.9.1"
 edition = "2024"
-description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (Windows: mstsc, Linux/KDE: FreeRDP + Konsole)"
+license = "AGPL-3.0-only"
+description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (RDP mit mstsc, FreeRDP oder eingebaut)"
 
 [lib]
 name = "rmcore"
 path = "src/lib.rs"
 
 [[bin]]
-name = "remote-manager-rustdesk"
+name = "remote-manager-integriert"
 path = "src/main.rs"
 
 [[bin]]
-name = "remote-manager-rustdesk-ssh"
-path = "src/bin/remote-manager-rustdesk-ssh.rs"
+name = "remote-manager-integriert-ssh"
+path = "src/bin/remote-manager-integriert-ssh.rs"
 
 # Kommandozeile für Skripte und KI-Agenten (docs/AUTOMATION.md §2) – Konsolenprogramm
 [[bin]]
-name = "remote-manager-rustdesk-cli"
-path = "src/bin/remote-manager-rustdesk-cli.rs"
+name = "remote-manager-integriert-cli"
+path = "src/bin/remote-manager-integriert-cli.rs"
 
 [dependencies]
 aes = "0.9.4"
@@ -43,9 +44,21 @@ zeroize = "1.9.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Sitzungskern aus RustDesk, Version in kern/STAND (docs/KERN.md). Dieselbe Bedingung steht in build.rs (cfg „sitzungskern“)
+[target.'cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))'.dependencies]
+rm-kern = { path = "kern" }
+rm-rdp = { path = "rdp" }
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# nur um dem Sitzungsfenster X11 vorzugeben (src/sessionui.rs)
+winit = { version = "0.30", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Credentials",
@@ -60,9 +73,23 @@ windows-sys = { version = "0.61.2", features = [
 # nur für das Bildschirmfoto-Schaufenster (Test „gallery“ in src/app.rs): Fenster aus einem Test-Thread öffnen
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false }
+# Tastendrücke für den Test session_live
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = true
 codegen-units = 4
+
+[workspace]
+
+# Dieselben geänderten Fassungen wie in der Cargo.toml von RustDesk (Version: kern/STAND), auf feste Stände gelegt
+[patch.crates-io]
+ironrdp-client = { path = "rdp/ironrdp-client" } # 0.3.0 mit den Änderungen aus rdp/patches
+ironrdp-pdu = { path = "rdp/ironrdp-pdu" } # 0.12.0, ebenso
+libxdo-sys = { path = "kern/xdo" } # RustDesk hat hier ebenfalls einen Ersatz; unserer kann nur nachsehen, nichts eingeben
+tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "efce47e5364f00a63302cf07ab1fb13ded478914" }
+webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
+webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
+webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }

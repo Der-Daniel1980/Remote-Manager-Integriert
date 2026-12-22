@@ -1,0 +1,151 @@
+--- a/src/rdp.rs
++++ b/src/rdp.rs
+@@ -61,7 +61,7 @@
+ };
+ use ironrdp_svc::SvcMessage;
+ use ironrdp_tokio::reqwest::ReqwestNetworkClient;
+-use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
++use ironrdp_tokio::{FramedWrite, split_tokio_framed};
+ #[cfg(feature = "w365")]
+ use ironrdp_w365::battery::{BatteryStatusClient, BatteryStatusHandler};
+ #[cfg(feature = "w365")]
+@@ -2335,6 +2335,114 @@
+     Ok(error)
+ }
+ 
++/// Remote Manager: ein Schritt der Deactivation-Reactivation Sequence wie `single_sequence_step_read`. Der Server darf
++/// währenddessen weiter Daten auf virtuellen Kanälen schicken (Ton, Zwischenablage, Grafik), und nach der Font List schon
++/// Bild, Zeiger und Töne (so macht es xrdp). Er darf auch die Nachrichten der Aktivierung selbst komprimieren. Die Abfolge kennt nur die Nachrichten der Aktivierung selbst und bräche sonst
++/// mit „invalid pdu type“ oder „unexpected server message“ ab; deshalb wird alles andere zurückgestellt.
++async fn reactivation_step_read<S: ironrdp_tokio::FramedRead>(
++    reader: &mut ironrdp_tokio::Framed<S>,
++    activation: &mut ironrdp_connector::connection_activation::ConnectionActivationSequence,
++    buf: &mut WriteBuf,
++    deferred: &mut Vec<u8>,
++) -> ConnectorResult<ironrdp_connector::Written> {
++    use ironrdp_connector::Sequence as _;
++    use ironrdp_connector::connection_activation::ConnectionActivationState as State;
++    buf.clear();
++    let io_channel = activation.io_channel_id();
++    loop {
++        if activation.next_pdu_hint().is_none() {
++            return activation.step_no_input(buf);
++        }
++        let pdu = reader
++            .read_by_hint(&ironrdp_pdu::RDP_HINT)
++            .await
++            .map_err(|e| ironrdp_connector::custom_err!("read frame by hint", e))?;
++        // vor dem Demand Active gilt alles auf dem I/O-Kanal noch der alten Größe
++        let confirmed = matches!(activation.connection_activation_state(), State::ConnectionFinalization { .. });
++        let later = match reactivation_traffic(&pdu, io_channel) {
++            Traffic::Activation => false,
++            Traffic::Channel => true,
++            Traffic::Output if confirmed => true,
++            Traffic::Finished { plain, packed } if confirmed => {
++                deferred.extend_from_slice(&packed);
++                return activation.step(&plain, reader.last_read_at(), buf);
++            }
++            Traffic::Output | Traffic::Finished { .. } => continue,
++        };
++        if later {
++            // eine Grenze, damit ein Server den Speicher nicht füllen kann
++            if deferred.len() + pdu.len() > 64 * 1024 * 1024 {
++                return Err(ironrdp_connector::general_err!("too much data during reactivation"));
++            }
++            deferred.extend_from_slice(&pdu);
++            continue;
++        }
++        return activation.step(&pdu, reader.last_read_at(), buf);
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum Traffic {
++    /// gehört zur Aktivierung (oder ist unverständlich, dann meldet es die Abfolge)
++    Activation,
++    /// anderer Kanal
++    Channel,
++    /// Bild, Zeiger, Ton und Ähnliches aus der laufenden Sitzung
++    Output,
++    /// komprimierte Font Map, die letzte Nachricht der Aktivierung: dieselbe Nachricht unkomprimiert und das Original, denn
++    /// ohne es fehlt der Sitzung ein Stück im Verlauf des Entpackers. Weil sie eine Font Map ablehnt, heißt es dort „Bitmap
++    /// Cache Error“; das wird entpackt und übergangen.
++    Finished { plain: Vec<u8>, packed: Vec<u8> },
++}
++
++fn reactivation_traffic(pdu: &[u8], io_channel: u16) -> Traffic {
++    use ironrdp_pdu::rdp::headers::{ShareControlPdu, ShareDataPdu as D, ShareDataPduType, decode_share_control};
++    // Fast-Path: die beiden untersten Bits sind 0, ein TPKT beginnt mit 3
++    if pdu.first().is_some_and(|b| b & 3 == 0) {
++        return Traffic::Output;
++    }
++    let Ok(ctx) = ironrdp_pdu::mcs::decode_send_data_indication(pdu) else {
++        return Traffic::Activation;
++    };
++    if ctx.channel_id != io_channel {
++        return Traffic::Channel;
++    }
++    let Ok(ctx) = decode_share_control(ctx) else {
++        return Traffic::Activation;
++    };
++    match ctx.pdu {
++        ShareControlPdu::Data(data) => match data.share_data_pdu {
++            D::Compressed { pdu_type: ShareDataPduType::FontMap, data } => {
++                // vor den Daten stehen Typ, Kompression und Länge (2 Byte)
++                let mut packed = pdu.to_vec();
++                match packed.len().checked_sub(data.len() + 4).and_then(|at| packed.get_mut(at)) {
++                    Some(kind) if *kind == 0x28 => *kind = 0x2c,
++                    _ => return Traffic::Activation,
++                }
++                let mut p = vec![3, 0, 0, 40, 2, 0xf0, 0x80, 0x68];
++                p.extend(ctx.initiator_id.saturating_sub(1001).to_be_bytes());
++                p.extend(ctx.channel_id.to_be_bytes());
++                p.extend([0x70, 26, 26, 0, 0x17, 0]);
++                p.extend(ctx.pdu_source.to_le_bytes());
++                p.extend(ctx.share_id.to_le_bytes());
++                // Typ 0x28, danach der Inhalt, den jeder Server schickt (MS-RDPBCGR 2.2.1.22.1)
++                p.extend([0, 1, 26, 0, 0x28, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0]);
++                Traffic::Finished { plain: p, packed }
++            }
++            D::Update(_)
++            | D::Pointer(_)
++            | D::PlaySound(_)
++            | D::SaveSessionInfo(_)
++            | D::SetKeyboardIndicators(_)
++            | D::SetKeyboardImeStatus(_)
++            | D::ArcStatusPdu(_)
++            | D::Compressed { .. } => Traffic::Output,
++            _ => Traffic::Activation,
++        },
++        _ => Traffic::Activation,
++    }
++}
++
+ async fn cancelable_operation<T>(
+     operation: impl Future<Output = T>,
+     close_receiver: &mut watch::Receiver<bool>,
+@@ -7314,8 +7422,11 @@
+                     debug!("Executing Deactivation-Reactivation Sequence");
+                     let mut connection_activation = activation_factory.create();
+                     let mut buf = WriteBuf::new();
++                    // Remote Manager: siehe reactivation_step_read
++                    let mut deferred = Vec::new();
+                     'activation_seq: loop {
+-                        let step = single_sequence_step_read(&mut reader, &mut connection_activation, &mut buf);
++                        let step =
++                            reactivation_step_read(&mut reader, &mut connection_activation, &mut buf, &mut deferred);
+                         let written = if let Some(in_flight) = resize_queue.in_flight.as_ref() {
+                             match cancelable_operation(
+                                 tokio::time::timeout_at(in_flight.deadline, step),
+@@ -7481,6 +7592,11 @@
+                             }
+                             refresh_rect_support = reactivated_refresh_rect_support;
+                             suppress_output_support = reactivated_suppress_output_support;
++                            // Remote Manager: Zurückgestelltes jetzt in der alten Reihenfolge verarbeiten
++                            let (_, rest) = reader.get_inner_mut();
++                            let later = rest.split();
++                            rest.extend_from_slice(&deferred);
++                            rest.extend_from_slice(&later);
+                             break 'activation_seq;
+                         }
+                     }

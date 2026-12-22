@@ -7,7 +7,7 @@ use crate::model::{Connection, Credential};
 use crate::model::{CLEANUP_AFTER_60, CLEANUP_KEEP, LAUNCH_FILE};
 use crate::options::Resolved;
 use crate::sshpkg::SshPackage;
-use crate::{cmdline, paths, rdp, rustdesk};
+use crate::{cmdline, freerdp, paths, rdp, rdpsession, rustdesk, session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,8 +20,29 @@ use std::time::Duration;
 pub enum Msg {
     Status(String),
     Error(String),
+    /// Rückfrage; danach mit der Antwort noch einmal starten (nur RDP unter Linux)
+    Ask(Box<Ask>),
 }
 
+/// Warum RDP nicht gestartet ist
+enum RdpError {
+    /// Das Programm des Systems ließ sich nicht aufrufen – IronRDP kann einspringen
+    NoProgram(String),
+    Other(String),
+}
+
+impl From<String> for RdpError {
+    fn from(e: String) -> Self {
+        RdpError::Other(e)
+    }
+}
+
+pub struct Ask {
+    pub job: Job,
+    pub what: freerdp::Question,
+}
+
+#[derive(Clone)]
 pub struct Job {
     pub conn: Connection,
     pub cred: Option<Credential>,
@@ -30,6 +51,8 @@ pub struct Job {
     pub launch_mode: String,
     /// nur RustDesk: Fernsteuerung, Dateiübertragung oder Terminal
     pub action: rustdesk::Action,
+    /// Server für die eingebaute RustDesk-Sitzung
+    pub session: session::SessionServer,
 }
 
 /// Weckt die Oberfläche, sobald eine Meldung im Kanal liegt (statt regelmäßig nachzusehen)
@@ -93,12 +116,22 @@ pub fn ssh_keygen_exe() -> String {
     "ssh-keygen".into()
 }
 
-/// FreeRDP-Programm und Hauptversion (Linux)
-pub fn freerdp() -> Option<(PathBuf, u32)> {
+/// Windows-Remotedesktop
+#[cfg(windows)]
+pub fn mstsc() -> PathBuf {
+    PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32\\mstsc.exe")
+}
+
+/// FreeRDP-Programm und Hauptversion (Linux). Was da ist, sich aber nicht aufrufen lässt, zählt nicht.
+pub fn find_freerdp() -> Option<(PathBuf, u32)> {
     for name in ["xfreerdp3", "xfreerdp", "sdl-freerdp3", "sdl-freerdp", "wlfreerdp3", "wlfreerdp"] {
         if let Some(p) = find_in_path(name) {
-            let out = Command::new(&p).arg("--version").output().ok();
-            let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default();
+            let Ok(out) = Command::new(&p).arg("--version").output() else { continue };
+            // 126/127: nicht ausführbar bzw. Bibliothek fehlt
+            if matches!(out.status.code(), Some(126 | 127)) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
             let major = text
                 .split("version ")
                 .nth(1)
@@ -208,15 +241,36 @@ impl Launcher {
                 rustdesk::Action::Control => job.conn.kind.clone(),
                 other => format!("{}-{}", job.conn.kind, other.label()),
             };
-            let res = if job.conn.is_rdp() {
-                me.start_rdp(job)
+            // eingestellt war das Programm des Systems, es läuft aber IronRDP: in der Statuszeile sagen, warum
+            let mut instead = String::new();
+            let mut builtin = |job: &Job| {
+                if job.opts.get(crate::options::RDP_CLIENT) != "builtin" {
+                    instead = format!(" mit IronRDP, weil {} hier nicht verfügbar ist", rdpsession::SYSTEM_NAME);
+                }
+                rdpsession::Params::new(&job.conn, job.cred.as_ref(), &job.opts).and_then(|p| rdpsession::start(&p))
+            };
+            let res = if job.conn.is_rdp() && rdpsession::wanted(&job.opts) {
+                builtin(&job)
+            } else if job.conn.is_rdp() {
+                #[cfg(not(windows))]
+                if rdp::freerdp_needs_login(&job.opts) && !job.cred.as_ref().is_some_and(|c| !c.user_name.is_empty() && !c.password.is_empty()) {
+                    me.send(Msg::Status(format!("Anmeldung für „{name}“ eingeben")));
+                    return me.send(Msg::Ask(Box::new(Ask { job, what: freerdp::Question::Login { error: String::new() } })));
+                }
+                match me.start_rdp(job.clone()) {
+                    Err(RdpError::NoProgram(_)) if session::available() => builtin(&job),
+                    Err(RdpError::NoProgram(e) | RdpError::Other(e)) => Err(e),
+                    Ok(()) => Ok(()),
+                }
+            } else if job.conn.is_rustdesk() && job.action == rustdesk::Action::Control && session::available() {
+                session::start(&session::Params { id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone() })
             } else if job.conn.is_rustdesk() {
                 rustdesk::start(&job.conn.host, job.action)
             } else {
                 me.start_ssh(job)
             };
             me.send(match res {
-                Ok(()) => Msg::Status(format!("{kind} gestartet: {name}  ({})", chrono::Local::now().format("%H:%M:%S"))),
+                Ok(()) => Msg::Status(format!("{kind} gestartet{instead}: {name}  ({})", chrono::Local::now().format("%H:%M:%S"))),
                 Err(e) => Msg::Error(format!("{kind}-Verbindung „{name}“ konnte nicht gestartet werden:\n\n{e}")),
             });
         });
@@ -225,12 +279,12 @@ impl Launcher {
     // ---------------- RDP: Windows ----------------
 
     #[cfg(windows)]
-    fn start_rdp(&self, job: Job) -> Result<(), String> {
+    fn start_rdp(&self, job: Job) -> Result<(), RdpError> {
         use crate::platform::*;
         use std::os::windows::process::CommandExt;
         let c = &job.conn;
         if let Some(p) = crate::model::host_problem(&c.host) {
-            return Err(p);
+            return Err(p.into());
         }
         let o = &job.opts;
         let target = format!("TERMSRV/{}", c.host.trim());
@@ -259,7 +313,7 @@ impl Launcher {
         };
         let lines = rdp::build_lines(c, job.cred.as_ref(), o);
         let switches = rdp::mstsc_switches(o);
-        let mstsc = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32\\mstsc.exe");
+        let mstsc = mstsc();
 
         let mut temp_file = None;
         let child = if job.launch_mode == LAUNCH_FILE {
@@ -275,7 +329,7 @@ impl Launcher {
         };
         let mut child = match child {
             Ok(ch) => ch,
-            Err(e) => return Err(give_up(format!("mstsc konnte nicht gestartet werden: {e}"))),
+            Err(e) => return Err(RdpError::NoProgram(give_up(format!("mstsc konnte nicht gestartet werden: {e}")))),
         };
 
         let active = self.active.clone();
@@ -302,15 +356,15 @@ impl Launcher {
     // ---------------- RDP: Linux (FreeRDP) ----------------
 
     #[cfg(not(windows))]
-    fn start_rdp(&self, job: Job) -> Result<(), String> {
-        use std::io::{Read, Write};
+    fn start_rdp(&self, job: Job) -> Result<(), RdpError> {
+        use std::io::{BufRead, Write};
         let c = &job.conn;
         if let Some(p) = crate::model::host_problem(&c.host) {
-            return Err(p);
+            return Err(p.into());
         }
-        let (exe, major) = freerdp().ok_or("FreeRDP wurde nicht gefunden. Bitte installieren, z. B.\n  sudo apt install freerdp3-x11   (Debian/Ubuntu/Kubuntu)\n  sudo dnf install freerdp        (Fedora)\n  sudo pacman -S freerdp          (Arch)")?;
+        let (exe, major) = find_freerdp().ok_or_else(|| RdpError::NoProgram("FreeRDP wurde nicht gefunden. Bitte installieren, z. B.\n  sudo apt install freerdp3-x11   (Debian/Ubuntu/Kubuntu)\n  sudo dnf install freerdp        (Fedora)\n  sudo pacman -S freerdp          (Arch)".into()))?;
         let pw = job.cred.as_ref().map(|cr| cr.password.clone()).unwrap_or_default();
-        let with_pw = !pw.is_empty() && job.opts.get("logon") == "normal";
+        let with_pw = rdp::freerdp_needs_login(&job.opts);
         let args = rdp::freerdp_args(c, job.cred.as_ref(), &job.opts, major, with_pw);
         let mut child = Command::new(&exe)
             .args(&args)
@@ -318,26 +372,38 @@ impl Launcher {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("{} konnte nicht gestartet werden: {e}", exe.display()))?;
+            .map_err(|e| RdpError::NoProgram(format!("{} konnte nicht gestartet werden: {e}", exe.display())))?;
         if let Some(mut stdin) = child.stdin.take() {
             if with_pw {
                 let _ = stdin.write_all(format!("{pw}\n").as_bytes());
             }
         }
         let me = self.clone();
-        let name = c.name.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = e.read_to_string(&mut err);
+            // eine Sitzung kann Tage laufen: nur die letzten Zeilen aufheben
+            let mut last = std::collections::VecDeque::new();
+            if let Some(e) = child.stderr.take() {
+                for line in std::io::BufReader::new(e).split(b'\n').map_while(Result::ok) {
+                    if last.len() == 60 {
+                        last.pop_front();
+                    }
+                    let line = String::from_utf8_lossy(&line).into_owned();
+                    let give_up = started.elapsed() < Duration::from_secs(20) && freerdp::microphone_failed(&line);
+                    last.push_back(line);
+                    if give_up {
+                        let _ = child.kill();
+                        break;
+                    }
+                }
             }
-            let status = child.wait();
-            let code = status.ok().and_then(|s| s.code()).unwrap_or(0);
-            if code != 0 && started.elapsed() < Duration::from_secs(20) {
-                let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).rev().take(6).collect();
-                let tail: Vec<&str> = tail.into_iter().rev().collect();
-                me.send(Msg::Error(format!("FreeRDP „{name}“ beendet mit Code {code}:\n\n{}", tail.join("\n"))));
+            let code = child.wait().ok().and_then(|s| s.code());
+            let err = Vec::from(last).join("\n");
+            let how = freerdp::Started { nla: with_pw, tofu: job.opts.get("authlevel") == "2", seconds: started.elapsed().as_secs() };
+            match freerdp::end(code, &err, &how) {
+                freerdp::End::Quiet => {}
+                freerdp::End::Ask(what) => me.send(Msg::Ask(Box::new(Ask { job, what }))),
+                freerdp::End::Error(e) => me.send(Msg::Error(format!("RDP-Verbindung „{}“:\n\n{e}", job.conn.name))),
             }
         });
         Ok(())
@@ -350,7 +416,7 @@ impl Launcher {
         if let Some(p) = crate::model::host_problem(&c.host) {
             return Err(p);
         }
-        let helper = paths::sibling_exe("remote-manager-rustdesk-ssh");
+        let helper = paths::sibling_exe("remote-manager-integriert-ssh");
         if !helper.exists() {
             return Err(format!("{} fehlt neben dem Programm.", helper.display()));
         }
@@ -489,7 +555,7 @@ fn start_via_default_rdp(mstsc: &Path, c: &Connection, lines: &[rdp::Line], swit
 /// ebenfalls in der Windows-Anmeldeinformationsverwaltung. Nur im Speicher gemerkt, wäre er verloren, wenn der Remote
 /// Manager vor der RDP-Sitzung beendet wird.
 #[cfg(windows)]
-const BACKUP_PREFIX: &str = "RemoteManagerRustDesk-Sicherung:";
+const BACKUP_PREFIX: &str = "RemoteManagerIntegriert-Sicherung:";
 
 /// Vor dem Überschreiben: den eigenen Eintrag des Benutzers sichern. Steht dort unserer (oder nichts), bleibt eine
 /// Sicherung aus einer früheren Sitzung unangetastet.
@@ -542,7 +608,7 @@ fn open_terminal(helper: &Path, pkg: &Path, title: &str, mode: &str) -> Result<(
     let pkg_s = pkg.to_string_lossy().to_string();
     if mode != "console" {
         if let Some(wt) = windows_terminal() {
-            let w = if mode == "wt-window" { "new" } else { "RemoteManagerRustDesk" };
+            let w = if mode == "wt-window" { "new" } else { "RemoteManagerIntegriert" };
             let args = format!(
                 "-w {w} new-tab --title {} --suppressApplicationTitle -- {} run {}",
                 cmdline::quote(title),

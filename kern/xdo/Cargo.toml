@@ -1,0 +1,12 @@
+# Ersatz für libxdo-sys (künstliche Tastatur und Maus unter Linux): lädt libxdo erst, wenn jemand diesen PC steuert. Ob Feststell- und Num-Taste
+# an sind, geht ohne. RustDesk ersetzt dieses Paket ebenfalls (libs/libxdo-sys-stub).
+[package]
+name = "libxdo-sys"
+version = "0.11.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hbb_common = { path = "../rustdesk/libs/hbb_common" }
+libloading = "0.8"

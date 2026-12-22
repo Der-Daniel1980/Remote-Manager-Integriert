@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Sammelt die Lizenztexte aller einkompilierten Bibliotheken nach packaging/licenses (kommt in das Windows-Setup).
 
-Nach jeder Änderung an Cargo.lock unter Linux/WSL neu ausführen: python3 tools/licenses.py
+Nach jeder Änderung an Cargo.lock oder am Sitzungskern (kern/) unter Linux/WSL neu ausführen: python3 tools/licenses.py
+Vorher einmal ./build-windows-wsl.sh: Von dort kommen die Quellen der C-Bibliotheken ($RM_KERN_BAU/quellen).
 """
 import glob
 import json
@@ -26,6 +27,20 @@ def read(path):
     with open(path, encoding='utf-8', errors='replace') as f:
         text = f.read().replace('\r\n', '\n').replace('\f', '\n')
     return '\n'.join(line.rstrip() for line in text.split('\n')).strip('\n')
+
+
+def link(p):
+    if p['source'].startswith('git+'):
+        return p['source'][4:].split('#')[0].split('?')[0]
+    return 'https://crates.io/crates/' + p['name']
+
+
+def repository_root(crate_dir):
+    """Bei Bibliotheken aus Git liegt die Lizenz oft nur im obersten Ordner des Projekts."""
+    d = crate_dir
+    while d != os.path.dirname(d) and not os.path.exists(os.path.join(d, '.git')):
+        d = os.path.dirname(d)
+    return d
 
 
 def license_files(crate_dir, expression):
@@ -59,11 +74,29 @@ def main():
     texts, missing = {}, []  # Lizenztext -> [Bibliotheken]
     for p in crates:
         expr = re.sub(r'\s*/\s*', ' OR ', p['license'] or '')
-        files = license_files(os.path.dirname(p['manifest_path']), expr)
+        crate_dir = os.path.dirname(p['manifest_path'])
+        files = license_files(crate_dir, expr)
+        if not files and p['source'].startswith('git+'):
+            root = repository_root(crate_dir)
+            files = [os.path.join(root, f) for f in sorted(os.listdir(root)) if NAME.search(f) and os.path.isfile(os.path.join(root, f))]
         if not files:
-            missing.append(f"{p['name']} {p['version']} ({expr or 'ohne Angabe'}), {p['repository'] or 'https://crates.io/crates/' + p['name']}")
+            missing.append(f"{p['name']} {p['version']} ({expr or 'ohne Angabe'}), {p['repository'] or link(p)}")
         for f in files:
             texts.setdefault(read(f), []).append(f"{p['name']} {p['version']} ({expr})")
+
+    # Sitzungskern: Quellen aus RustDesk und die C-Bibliotheken, aus denen er gebaut wird
+    stand = dict(l.split('=', 1) for l in read(os.path.join(ROOT, 'kern', 'STAND')).split('\n') if re.match(r'^\w+=', l))
+    texts.setdefault(read(os.path.join(ROOT, 'LICENSE')), []).append(
+        f"Remote Manager Integriert (AGPL-3.0-only)\n"
+        f"RustDesk {stand['version']}, https://github.com/rustdesk/rustdesk, Commit {stand['commit']}, Copyright Purslane Ltd. und Mitwirkende\n"
+        "  (AGPL-3.0; Teile davon in kern/rustdesk, Änderungen in kern/patches)")
+    texts.setdefault(read(os.path.join(ROOT, 'kern', 'rustdesk', 'libs', 'enigo', 'LICENSE')), []).append('enigo, in RustDesk enthaltene Fassung (MIT)')
+    missing.append('scrap, in RustDesk enthaltene Fassung (MIT), Copyright Ram, https://github.com/quadrupleslap/scrap')
+    sources = os.path.join(os.environ.get('RM_KERN_BAU') or os.path.expanduser('~/.cache/rm-kern'), 'quellen')
+    for title, folder, names in (('libaom', 'aom', ('LICENSE', 'PATENTS')), ('libvpx', 'libvpx', ('LICENSE', 'PATENTS')),
+                                 ('libyuv', 'libyuv', ('LICENSE', 'PATENTS')), ('Opus', 'opus', ('COPYING',))):
+        for name in names:
+            texts.setdefault(read(os.path.join(sources, folder, name)), []).append(f'{title} (C-Bibliothek des Sitzungskerns)')
 
     # Laufzeitteile, die der Linker (zig) einbindet
     zig = os.path.dirname(os.path.realpath(shutil.which('zig') or sys.exit('zig fehlt im PATH')))
@@ -71,7 +104,7 @@ def main():
         texts.setdefault(read(os.path.join(zig, rel)), []).append(title)
 
     line = '=' * 80
-    parts = ['In Remote Manager RustDesk einkompilierte Bibliotheken und ihre Lizenztexte.\n'
+    parts = ['In Remote Manager Integriert einkompilierte Bibliotheken und ihre Lizenztexte.\n'
              'Erzeugt mit tools/licenses.py – nicht von Hand ändern.\n'
              'Rust-Standardbibliothek: siehe rust-standardbibliothek.html']
     if missing:
@@ -86,6 +119,7 @@ def main():
     write('rust-standardbibliothek.html', read(std[0]))
     print(f'{len(crates)} Bibliotheken, {len(texts)} verschiedene Lizenztexte, {len(missing)} ohne eigene Datei')
     print('\n'.join(missing))
+    print('Lizenzangaben: ' + ' | '.join(sorted({p['license'] or 'ohne' for p in crates})))
 
 
 main()

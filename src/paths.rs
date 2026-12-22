@@ -1,13 +1,13 @@
-//! Ablageorte, getrennt von denen des Remote Managers ohne RustDesk.
-//! Windows: %APPDATA%\RemoteManagerRustDesk, %LOCALAPPDATA%\RemoteManagerRustDesk.
-//! Linux: ~/.config/remote-manager-rustdesk, ~/.local/share/remote-manager-rustdesk, Laufzeitdaten in $XDG_RUNTIME_DIR (tmpfs).
+//! Ablageorte, getrennt von denen der beiden anderen Fassungen.
+//! Windows: %APPDATA%\RemoteManagerIntegriert, %LOCALAPPDATA%\RemoteManagerIntegriert.
+//! Linux: ~/.config/remote-manager-integriert, ~/.local/share/remote-manager-integriert, Laufzeitdaten in $XDG_RUNTIME_DIR (tmpfs).
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-const APP: &str = "RemoteManagerRustDesk";
+const APP: &str = "RemoteManagerIntegriert";
 #[cfg(not(windows))]
-const APP: &str = "remote-manager-rustdesk";
+const APP: &str = "remote-manager-integriert";
 
 fn ensure(p: PathBuf) -> PathBuf {
     if !p.exists() {

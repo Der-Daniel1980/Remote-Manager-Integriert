@@ -6,8 +6,8 @@ use rmcore::model::*;
 use rmcore::options::{self, Kind, OptDef};
 
 /// Name des Programms in Titeln und Meldungen
-pub const APP_NAME: &str = "Remote Manager RustDesk";
-pub const WINDOW_TITLE: &str = "Remote Manager RustDesk – RDP, SSH & RustDesk";
+pub const APP_NAME: &str = "Remote Manager Integriert";
+pub const WINDOW_TITLE: &str = "Remote Manager Integriert – RDP, SSH & RustDesk";
 
 // ---------------- Farbschema ----------------
 
@@ -167,6 +167,15 @@ pub fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
 
 // ---------------- Darstellung (hell/dunkel, Schriftgröße) ----------------
 
+#[cfg(windows)]
+fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as _),
+        _ => None,
+    }
+}
+
 /// Darstellung – gilt nur für diesen Rechner (nicht im Tresor): Hell/Dunkel/wie das System und Schriftgröße,
 /// gespeichert in `<lokaler Ordner>/darstellung.txt`
 #[derive(Clone, Copy, PartialEq)]
@@ -212,6 +221,21 @@ impl Look {
     pub fn apply(&self, ctx: &egui::Context) {
         ctx.set_theme(self.theme);
         ctx.set_zoom_factor(self.zoom);
+    }
+
+    /// Beim Erzeugen eines Fensters aufrufen: `apply` und unter Windows gleich der passende Rahmen. eframe zeigt das Fenster erst
+    /// nach dem ersten Bild. Kommt Hell/Dunkel später, behält Windows manchmal die alte Leiste mit der neuen Schriftfarbe.
+    pub fn apply_to_window(&self, cc: &eframe::CreationContext<'_>) {
+        self.apply(&cc.egui_ctx);
+        #[cfg(windows)]
+        if self.theme != egui::ThemePreference::System
+            && let Some(hwnd) = hwnd(cc)
+        {
+            use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+            let dark = i32::from(self.theme == egui::ThemePreference::Dark);
+            // SAFETY: eigenes Fenster, die Angabe ist ein BOOL (4 Bytes)
+            unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const dark).cast(), 4) };
+        }
     }
 
     /// Hell/Dunkel für den Fensterrahmen
@@ -522,6 +546,14 @@ pub enum Icon {
     Eye,
     Folder,
     Sort,
+    Clipboard,
+    /// vier Ecken nach außen: Vollbild
+    Fullscreen,
+    /// zwei versetzte Fenster: Vollbild beenden
+    Window,
+    Minimize,
+    /// Kopf und Schultern: dieser PC für andere
+    Person,
 }
 
 /// Symbol (etwa 16×16) mittig um `c`
@@ -633,6 +665,26 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: Icon, color: Col
             path(&[(3.5, -5.5), (3.5, 5.0)], false);
             path(&[(1.0, 2.6), (3.5, 5.2), (6.0, 2.6)], false);
         }
+        Icon::Clipboard => {
+            painter.rect_stroke(rect(-5.2, -5.5, 5.2, 6.8), 2, line, egui::StrokeKind::Middle);
+            painter.rect_filled(rect(-2.8, -7.4, 2.8, -3.8), 1, color);
+            path(&[(-2.4, 0.0), (2.4, 0.0)], false);
+            path(&[(-2.4, 3.2), (2.4, 3.2)], false);
+        }
+        Icon::Fullscreen => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                path(&[(x * 2.4, y * 6.0), (x * 6.5, y * 6.0), (x * 6.5, y * 2.0)], false);
+            }
+        }
+        Icon::Window => {
+            painter.rect_stroke(rect(-6.5, -2.8, 3.4, 6.2), 1, line, egui::StrokeKind::Middle);
+            path(&[(-2.8, -6.0), (6.5, -6.0), (6.5, 2.6)], false);
+        }
+        Icon::Minimize => path(&[(-5.5, 4.5), (5.5, 4.5)], false),
+        Icon::Person => {
+            painter.circle_stroke(c + egui::vec2(0.0, -3.2), 3.0, line);
+            path(&[(-5.8, 6.2), (-5.2, 3.6), (-3.0, 2.3), (3.0, 2.3), (5.2, 3.6), (5.8, 6.2)], false);
+        }
     }
 }
 
@@ -646,6 +698,23 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Respon
     paint_icon(ui.painter(), rect.center(), icon, if r.hovered() { p.text } else { p.muted });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     r.on_hover_text(tooltip)
+}
+
+/// Symbolknopf mit zwei Zuständen: eingeschaltet in Akzentfarbe, ausgeschaltet durchgestrichen
+pub fn icon_toggle(ui: &mut egui::Ui, icon: Icon, on: bool, tooltip: &str) -> egui::Response {
+    let p = palette(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(32.0, 30.0), egui::Sense::click());
+    if r.hovered() || on {
+        ui.painter().rect_filled(rect, 6, if r.hovered() { p.hover } else { p.select });
+    }
+    let color = if !ui.is_enabled() { p.muted.gamma_multiply(0.5) } else if on { p.accent_text } else { p.muted };
+    paint_icon(ui.painter(), rect.center(), icon, color);
+    if !on {
+        let c = rect.center();
+        ui.painter().line_segment([c + egui::vec2(-7.5, 7.0), c + egui::vec2(7.5, -7.0)], Stroke::new(1.8, color));
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    r.on_hover_text(tooltip).on_disabled_hover_text(tooltip)
 }
 
 /// Schaltfläche mit Symbol und Text; `primary` in Akzentfarbe. `width` = 0: so breit wie nötig
@@ -803,6 +872,31 @@ pub fn list_row(ui: &mut egui::Ui, selected: bool, text: &str, sub: &str) -> egu
     r
 }
 
+// ---------------- RDP öffnen mit ----------------
+
+/// Auswahl mstsc/FreeRDP oder IronRDP; `system`: siehe [`rmcore::rdpsession::system_client`]. true = geändert
+pub fn rdp_client_choice(ui: &mut egui::Ui, defaults: &mut Vec<Setting>, system: Option<&str>) -> bool {
+    let Some(d) = options::find(RDP, options::RDP_CLIENT) else { return false };
+    let now = get_setting(defaults, d.key).unwrap_or(d.factory).to_string();
+    let mut changed = false;
+    for ((value, label), aid) in d.values.iter().zip(d.labels).zip(["optRdpSystem", "optRdpBuiltin"]) {
+        let text = if *value == "system" && system.is_none() { format!("{label} – hier nicht verfügbar") } else { label.to_string() };
+        if ui.radio(now == *value, text).aid(aid).clicked() && now != *value {
+            set_setting(defaults, d.key, Some(value));
+            changed = true;
+        }
+    }
+    if system.is_none() && now != "builtin" {
+        hint(ui, "Auf diesem Rechner läuft RDP deshalb automatisch mit IronRDP.");
+    }
+    changed
+}
+
+/// Womit RDP auf diesem Rechner gerade geöffnet wird, z. B. „mstsc“
+pub fn rdp_client_name(defaults: &[Setting], system: bool) -> &'static str {
+    if !system || get_setting(defaults, options::RDP_CLIENT) == Some("builtin") { "IronRDP" } else { rmcore::rdpsession::SYSTEM_NAME }
+}
+
 // ---------------- Optionsliste ----------------
 
 /// Liste der Optionen. per_connection: zusätzlich „Standard (…)“, gespeichert werden nur Abweichungen.
@@ -943,5 +1037,88 @@ mod tests {
                 assert!(c >= 4.5, "{name}: {what} hat nur {c:.2}:1");
             }
         }
+    }
+}
+
+/// Titelleiste beim Start: öffnet ein Fenster im Gegenteil der Windows-Einstellung und liest seine Farbe vom Bildschirm.
+/// `RM_TITEL=alt` lässt die Vorgabe vor dem Anzeigen weg, `RM_TITEL_WARTEN=<ms>` verzögert den Start.
+///  cargo test --bin remote-manager-integriert title_bar_live -- --ignored --nocapture
+#[cfg(all(test, windows))]
+mod title_bar {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+
+    struct Probe {
+        look: Look,
+        hwnd: HWND,
+        refreshed: bool,
+        shown: Option<Instant>,
+        seen: Vec<(u128, u32)>,
+        done: std::sync::Arc<std::sync::Mutex<Vec<(u128, u32)>>>,
+    }
+
+    /// Helligkeit (0–255) der Leiste zwischen Titel und Knöpfen
+    fn brightness(hwnd: HWND) -> u32 {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        // SAFETY: nur lesende Aufrufe für das eigene Fenster
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let dc = GetDC(std::ptr::null_mut());
+            let c = GetPixel(dc, (r.left + r.right) / 2, r.top + 12);
+            ReleaseDC(std::ptr::null_mut(), dc);
+            ((c & 255) + (c >> 8 & 255) + (c >> 16 & 255)) / 3
+        }
+    }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            let ctx = ui.ctx().clone();
+            if !self.refreshed && ctx.input(|i| i.viewport().focused == Some(true)) {
+                self.refreshed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(self.look.window_theme()));
+            }
+            let t = self.shown.get_or_insert_with(Instant::now).elapsed().as_millis();
+            self.seen.push((t, brightness(self.hwnd)));
+            if t > 1500 && self.done.lock().unwrap().is_empty() {
+                *self.done.lock().unwrap() = self.seen.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    #[ignore = "öffnet kurz ein Fenster"]
+    fn title_bar_live() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let look = Look { theme: if var("RM_TITEL_HELL").is_empty() { egui::ThemePreference::Dark } else { egui::ThemePreference::Light }, zoom: 1.0 };
+        let seen = std::sync::Arc::<std::sync::Mutex<Vec<(u128, u32)>>>::default();
+        let done = seen.clone();
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_title("Titelleiste – Test").with_inner_size([900.0, 300.0]).with_always_on_top(),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        };
+        let (old, wait) = (var("RM_TITEL") == "alt", var("RM_TITEL_WARTEN").parse().unwrap_or(0));
+        eframe::run_native(
+            "titelleiste",
+            options,
+            Box::new(move |cc| {
+                if old { look.apply(&cc.egui_ctx) } else { look.apply_to_window(cc) }
+                std::thread::sleep(Duration::from_millis(wait));
+                Ok(Box::new(Probe { look, hwnd: hwnd(cc).unwrap(), refreshed: false, shown: None, seen: Vec::new(), done }))
+            }),
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        println!("Helligkeit nach ms: {:?}", seen.iter().step_by(3).collect::<Vec<_>>());
+        let end = seen.last().unwrap().1;
+        assert_eq!(end < 128, look.theme == egui::ThemePreference::Dark, "Titelleiste passt nicht zum Fenster: {end}");
     }
 }

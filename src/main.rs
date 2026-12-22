@@ -1,12 +1,23 @@
-// Remote Manager RustDesk – RDP, SSH & RustDesk (Windows + Linux/KDE)
+// Remote Manager Integriert – RDP, SSH & RustDesk (Windows + Linux/KDE)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod askpass;
 mod dialogs;
 mod pmui;
+mod rdpui;
 mod rdui;
 mod icon;
+#[cfg(sitzungskern)]
+mod fernbild;
+#[cfg(sitzungskern)]
+mod hostrun;
+#[cfg(sitzungskern)]
+mod hostwin;
+#[cfg(sitzungskern)]
+mod rdpwin;
+#[cfg(sitzungskern)]
+mod sessionui;
 mod widgets;
 
 use std::path::PathBuf;
@@ -17,6 +28,25 @@ fn main() {
     // Von ssh als SSH_ASKPASS aufgerufen
     if std::env::var_os("RM_ASKPASS_PORT").is_some() && args.len() >= 2 && args[1] != "--vault" {
         std::process::exit(askpass::run(&args[1..].join(" ")));
+    }
+
+    // Fenster einer eingebauten RustDesk-Sitzung: eigener Prozess, ohne Tresor
+    #[cfg(sitzungskern)]
+    if args.get(1).is_some_and(|a| a == rmcore::session::SWITCH) {
+        return sessionui::run();
+    }
+    #[cfg(sitzungskern)]
+    if args.get(1).is_some_and(|a| a == rmcore::rdpsession::SWITCH) {
+        return rdpwin::run();
+    }
+    // Diesen PC freigeben: der Prozess dafür und seine Fenster
+    #[cfg(sitzungskern)]
+    if args.get(1).is_some_and(|a| a == rmcore::host::SWITCH) {
+        return hostrun::run();
+    }
+    #[cfg(sitzungskern)]
+    if args.get(1).is_some_and(|a| a == rmcore::host::WINDOW_SWITCH) {
+        return hostwin::run();
     }
 
     let mut vault_path = rmcore::paths::default_vault();
@@ -46,7 +76,7 @@ fn main() {
         Ok(_) => {}
     }
     let Some(_lock) = lock else {
-        info("Remote Manager RustDesk läuft für diesen Tresor bereits.");
+        info("Remote Manager Integriert läuft für diesen Tresor bereits.");
         return;
     };
 
@@ -55,13 +85,13 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(widgets::WINDOW_TITLE)
-            .with_app_id("remote-manager-rustdesk")
+            .with_app_id("remote-manager-integriert")
             .with_inner_size(widgets::START_SIZE)
             .with_min_inner_size(widgets::MIN_SIZE)
             .with_icon(widgets::app_icon()),
         ..Default::default()
     };
-    let _ = eframe::run_native("remote-manager-rustdesk", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, vault_path)))));
+    let _ = eframe::run_native("remote-manager-integriert", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, vault_path)))));
 }
 
 fn info(text: &str) {

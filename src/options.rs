@@ -42,6 +42,10 @@ impl OptDef {
     }
 
     pub fn visible_here(&self) -> bool {
+        // hat in den Einstellungen und auf der Hauptseite ein eigenes Feld
+        if self.key == RDP_CLIENT {
+            return false;
+        }
         match self.scope {
             Scope::All => true,
             Scope::WindowsOnly => cfg!(windows),
@@ -49,6 +53,9 @@ impl OptDef {
         }
     }
 }
+
+/// Womit alle RDP-Verbindungen geöffnet werden. Gilt nur zentral: Abweichungen an einer Verbindung zählen nicht.
+pub const RDP_CLIENT: &str = "client";
 
 const ON_OFF: &[&str] = &["1", "0"];
 const ON_OFF_L: &[&str] = &["Ein", "Aus"];
@@ -70,11 +77,23 @@ macro_rules! t {
 }
 
 use Scope::*;
+/// mstsc handelt NLA selbst aus; dort wirkt die Einstellung nur im eingebauten Fenster
+const NLA_LABEL: &str = if cfg!(windows) { "Anmeldung auf Netzwerkebene (NLA), nur eingebautes Fenster" } else { "Anmeldung auf Netzwerkebene (NLA)" };
+const NLA_SCOPE: Scope = if crate::session::available() { All } else { LinuxOnly };
 const LR: &str = "Lokale Ressourcen";
 const AZ: &str = "Anzeige";
 const VB: &str = "Verbindung";
 const ER: &str = "Erweitert";
 const TE: &str = "Terminal";
+
+#[cfg(windows)]
+const CLIENT_LABELS: &[&str] = &["Windows-Remotedesktop (mstsc)", "IronRDP (eingebaut)"];
+#[cfg(windows)]
+const CLIENT_DESC: &str = "IronRDP kann nicht: alle Monitore gleichzeitig, Remote Credential Guard, WebAuthn, Kameras und Standort.";
+#[cfg(not(windows))]
+const CLIENT_LABELS: &[&str] = &["FreeRDP", "IronRDP (eingebaut)"];
+#[cfg(not(windows))]
+const CLIENT_DESC: &str = "IronRDP kann nicht: alle Monitore gleichzeitig, Remote Credential Guard und Smartcards.";
 
 pub static RDP_OPTIONS: &[OptDef] = &[
     b!(LR, "clipboard", "Zwischenablage", "1", "Zwischenablage zwischen lokalem PC und Server teilen.", All),
@@ -99,12 +118,15 @@ pub static RDP_OPTIONS: &[OptDef] = &[
     b!(AZ, "multimon", "Alle Monitore verwenden", "0", "Sitzung über alle lokalen Monitore.", All),
     b!(AZ, "dynres", "Auflösung bei Fenstergröße anpassen", "1", "Sitzung passt sich der Fenstergröße an.", All),
     b!(AZ, "smartsizing", "Inhalt skalieren (Smart Sizing)", "0", "Inhalt ins Fenster einpassen.", All),
-    b!(AZ, "connbar", "Verbindungsleiste im Vollbild", "1", "Leiste oben im Vollbildmodus anzeigen.", WindowsOnly),
+    b!(AZ, "connbar", "Verbindungsleiste im Vollbild", "1", "Leiste oben im Vollbildmodus anzeigen.", All),
     c!(AZ, "bpp", "Farbtiefe", "32", "Farbtiefe der Sitzung.", All, &["32", "24", "16", "15"], &["32 Bit", "24 Bit", "16 Bit", "15 Bit"]),
+    c!(VB, RDP_CLIENT, "RDP öffnen mit", "system", CLIENT_DESC, All, &["system", "builtin"], CLIENT_LABELS),
     b!(VB, "admin", "Administratorsitzung (/admin)", "0", "Mit der Administrator-/Konsolensitzung verbinden.", All),
     c!(VB, "logon", "Anmeldeverfahren", "normal",
        "Normal: Zugangsdaten werden übergeben. Restricted Admin / Remote Credential Guard: Anmeldung ohne Kennwortübergabe.", All,
        &["normal", "restricted", "remoteguard"], &["Normal (Zugangsdaten übergeben)", "Restricted Admin", "Remote Credential Guard"]),
+    b!(VB, "nla", NLA_LABEL, "1",
+       "Aus nur für Server ohne NLA, z. B. Linux mit xrdp: Das Kennwort wird dann nicht übergeben, die Anmeldung erfolgt auf dem Bildschirm des Servers.", NLA_SCOPE),
     c!(VB, "authlevel", "Wenn die Serverauthentifizierung fehlschlägt", "2",
        "Unbekanntes Serverzertifikat. Unter Linux: Warnen = beim ersten Mal annehmen (TOFU).", All,
        &["2", "1", "0"], &["Warnen", "Nicht verbinden", "Ohne Warnung verbinden"]),
@@ -179,8 +201,8 @@ pub fn default_value(d: &VaultData, kind: &str, key: &str) -> String {
 
 pub fn effective(d: &VaultData, c: &Connection, key: &str) -> String {
     match get_setting(&c.options, key) {
-        Some(v) => v.to_string(),
-        None => default_value(d, &c.kind, key),
+        Some(v) if key != RDP_CLIENT => v.to_string(),
+        _ => default_value(d, &c.kind, key),
     }
 }
 
@@ -201,5 +223,11 @@ impl Resolved {
 
     pub fn get(&self, key: &str) -> &str {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("")
+    }
+
+    /// Wert nur für diesen Start ändern
+    pub fn set(&mut self, key: &str, value: &str) {
+        self.0.retain(|(k, _)| k != key);
+        self.0.push((key.into(), value.into()));
     }
 }

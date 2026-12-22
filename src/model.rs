@@ -373,6 +373,10 @@ pub struct VaultData {
     pub rustdesk_token: String,
     /// Der Benutzer hat unverschlüsseltes http zu `rustdesk_server` ausdrücklich erlaubt
     pub rustdesk_allow_http: bool,
+    /// „RustDesk verwenden“ ist abgewählt: alles dazu ist ausgeblendet, Verbindungen und Angaben bleiben im Tresor
+    pub rustdesk_off: bool,
+    /// ID-Server, Relay-Server und Schlüssel für eingebaute Sitzungen
+    pub rustdesk_session: crate::session::SessionServer,
 }
 
 impl Default for VaultData {
@@ -393,11 +397,22 @@ impl Default for VaultData {
             rustdesk_server: String::new(),
             rustdesk_token: String::new(),
             rustdesk_allow_http: false,
+            rustdesk_off: false,
+            rustdesk_session: Default::default(),
         }
     }
 }
 
 impl VaultData {
+    /// Wird diese Verbindung angezeigt? (RustDesk lässt sich abschalten)
+    pub fn shows(&self, c: &Connection) -> bool {
+        !(self.rustdesk_off && c.is_rustdesk())
+    }
+
+    pub fn visible(&self) -> impl Iterator<Item = &Connection> {
+        self.connections.iter().filter(|c| self.shows(c))
+    }
+
     pub fn find_credential(&self, id: &str) -> Option<&Credential> {
         if id.is_empty() || id == CRED_NONE {
             return None;
@@ -550,7 +565,9 @@ impl VaultData {
         let p = normalize_folder(path);
         let n = self.connections.iter().filter(|c| in_folder(&normalize_folder(&c.group), &p)).count();
         if n > 0 {
-            return Err(format!("Der Ordner enthält noch {n} Verbindung(en). Bitte zuerst verschieben oder löschen."));
+            let hidden = self.connections.iter().filter(|c| !self.shows(c) && in_folder(&normalize_folder(&c.group), &p)).count();
+            let note = if hidden > 0 { format!(" Davon sind {hidden} gerade ausgeblendet, weil RustDesk ausgeschaltet ist.") } else { String::new() };
+            return Err(format!("Der Ordner enthält noch {n} Verbindung(en). Bitte zuerst verschieben oder löschen.{note}"));
         }
         let affected: Vec<String> = self.all_folders().into_iter().filter(|f| in_folder(f, &p)).collect();
         self.folders.retain(|f| !in_folder(&normalize_folder(f), &p));
@@ -580,6 +597,24 @@ impl VaultData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rustdesk_can_be_hidden() {
+        let mut d = VaultData::default();
+        for (kind, group) in [(RUSTDESK, "Werk"), (SSH, "Büro")] {
+            let mut c = Connection::new(kind);
+            c.group = group.into();
+            d.add_folder(group);
+            d.connections.push(c);
+        }
+        assert_eq!(d.visible().count(), 2);
+        assert!(!d.delete_folder("Werk").unwrap_err().contains("ausgeblendet"));
+        d.rustdesk_off = true;
+        assert!(d.visible().all(|c| c.kind == SSH) && d.visible().count() == 1);
+        // der Ordner sieht leer aus, ist es aber nicht
+        assert!(d.delete_folder("Werk").unwrap_err().contains("1 gerade ausgeblendet"));
+        assert!(!d.delete_folder("Büro").unwrap_err().contains("ausgeblendet"));
+    }
 
     #[test]
     fn rustdesk_ids() {

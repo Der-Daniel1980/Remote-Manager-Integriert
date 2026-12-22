@@ -108,7 +108,7 @@ fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
     let mut cfg = String::new();
     cfg += &format!("url = {}\nrequest = {}\n", q(r.url)?, q(r.method)?);
     // globoff: Klammern in Adressen (IPv6, vorab signierte Download-Adressen) wörtlich nehmen
-    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nuser-agent = \"RemoteManagerRustDesk\"\n";
+    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nproto = \"=https,http\"\nuser-agent = \"RemoteManagerIntegriert\"\n";
     // wie curl: die kleingeschriebene Variable hat Vorrang, eine leere zählt nicht
     let no_proxy = ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
     cfg += &format!("noproxy = {}\n", q(&no_proxy_list(no_proxy.as_deref()))?);

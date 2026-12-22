@@ -2,6 +2,7 @@
 //! Passwort ändern, Rückfragen. Die Dialoge der Passwortmanager stehen in pmui.rs.
 
 use crate::pmui::{PmNext, PmPicker, PmSettings, PmUnlock};
+use crate::rdpui::RdpAsk;
 use crate::rdui::{DeviceDlg, TakeoverDlg};
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
@@ -55,6 +56,8 @@ pub enum Outcome {
     ChangePassword { current: String, new: String },
     Confirmed(Action),
     WinCredChoice { remove: bool },
+    /// Rückfrage beim Verbinden per RDP beantwortet: Antwort liegt im Dialog selbst (oberster Dialog)
+    RdpAnswer,
     /// Nextcloud verbunden (Tresor entsperrt): Master-Passwort wird noch von der App geprüft
     NcConnected { cfg: rmcore::nextcloud::Config, app_password: String, master_password: String, import_keys: bool },
     /// Neuer Rechner: Tresor aus der Nextcloud laden
@@ -108,6 +111,7 @@ pub enum Dialog {
     ChangePassword { current: String, pw: String, pw2: String, error: String },
     #[cfg_attr(not(windows), allow(dead_code))]
     WinCredConflict { host: String, user: String },
+    RdpAsk(Box<RdpAsk>),
     NcConnect(Box<NcConnect>),
     OdConnect(Box<OdConnect>),
     SyncPassword { cloud: Cloud, pw: String, error: String },
@@ -129,6 +133,7 @@ impl Dialog {
             Dialog::PmSettings(d) => d.error = text,
             Dialog::PmUnlock(d) => d.error = text,
             Dialog::Defaults(d) => d.error = text,
+            Dialog::RdpAsk(d) => d.error = text,
             Dialog::Takeover(d) => d.error = text,
             _ => {}
         }
@@ -165,6 +170,9 @@ fn dialog_aid(id: &str) -> &'static str {
         "msg" => "dlgMessage",
         "confirm" => "dlgConfirm",
         "wincred" => "dlgWinCredential",
+        "rdplogin" => "dlgRdpLogin",
+        "rdpcert" => "dlgRdpCertificate",
+        "rdpnonla" => "dlgRdpNoNla",
         "conn" => "dlgConnection",
         "creds" => "dlgCredentials",
         "defaults" => "dlgDefaults",
@@ -194,10 +202,11 @@ pub(crate) fn error_line(ui: &mut egui::Ui, error: &str) {
     }
 }
 
-/// Eingabefeld, das den Fokus bekommt, solange nichts anderes ihn hat
+/// Eingabefeld, das den Fokus bekommt, solange nichts anderes ihn hat. Im Bild mit gedrücktem Enter nicht: Sonst meldete
+/// `lost_focus()` nichts, und Enter schickte den Dialog nicht ab.
 pub(crate) fn focused_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
     let r = ui.add(edit);
-    if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
+    if !r.has_focus() && ui.memory(|m| m.focused().is_none()) && !ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         r.request_focus();
     }
     r
@@ -250,6 +259,7 @@ impl Dialog {
                 });
                 out
             }),
+            Dialog::RdpAsk(e) => e.show(ctx),
             Dialog::Connection(e) => e.show(ctx, data),
             Dialog::Credentials(e) => e.show(ctx, data),
             Dialog::Defaults(e) => e.show(ctx, data),
@@ -405,7 +415,7 @@ impl ConnEditor {
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         let title = if self.is_new { "Neue Verbindung".to_string() } else { format!("Verbindung bearbeiten – {}", self.conn.name) };
         modal(ctx, "conn", 680.0, &title, |ui| {
-            // für RustDesk gibt es keine eigenen Einstellungen – sie stehen im RustDesk-Client
+            // für RustDesk gibt es keine eigenen Einstellungen
             if self.conn.is_rustdesk() {
                 self.tab = 0;
             }
@@ -453,13 +463,17 @@ impl ConnEditor {
         ui.add_space(2.0);
         let before = self.conn.kind.clone();
         ui.horizontal(|ui| {
-            let third = (w - 2.0 * gap) / 3.0;
-            for (kind, title, sub, aid) in [
+            let kinds: Vec<_> = [
                 (RDP, "Windows-Rechner", "Remotedesktop (RDP)", "optConnRdp"),
                 (SSH, "Linux-Konsole", "SSH", "optConnSsh"),
                 (RUSTDESK, "RustDesk-Gerät", "Fernwartung per ID", "optConnRustDesk"),
-            ] {
-                if kind_card(ui, kind, self.conn.kind == kind, title, sub, third).aid(aid).clicked() {
+            ]
+            .into_iter()
+            .filter(|k| k.0 != RUSTDESK || !data.rustdesk_off)
+            .collect();
+            let n = kinds.len() as f32;
+            for (kind, title, sub, aid) in kinds {
+                if kind_card(ui, kind, self.conn.kind == kind, title, sub, (w - (n - 1.0) * gap) / n).aid(aid).clicked() {
                     self.conn.kind = kind.to_string();
                 }
             }
@@ -510,7 +524,7 @@ impl ConnEditor {
         });
         labeled(ui, "Anmeldung", w, |ui| {
             if rustdesk {
-                ui.label("Nach dem Kennwort fragt RustDesk selbst – oder die Verbindung wird am Gerät bestätigt.");
+                ui.label("Das Kennwort wird beim Verbinden abgefragt und nicht gespeichert – oder die Verbindung wird am Gerät bestätigt.");
                 return;
             }
             ui.horizontal(|ui| {
@@ -984,6 +998,8 @@ pub struct DefaultValues {
     pub rustdesk_server: String,
     pub rustdesk_token: String,
     pub rustdesk_allow_http: bool,
+    pub rustdesk_off: bool,
+    pub rustdesk_session: rmcore::session::SessionServer,
 }
 
 impl DefaultValues {
@@ -998,7 +1014,163 @@ impl DefaultValues {
             rustdesk_server: d.rustdesk_server.clone(),
             rustdesk_token: d.rustdesk_token.clone(),
             rustdesk_allow_http: d.rustdesk_allow_http,
+            rustdesk_off: d.rustdesk_off,
+            rustdesk_session: d.rustdesk_session.clone(),
         }
+    }
+}
+
+/// Was die Anmeldung am RustDesk-Server ergab
+enum RdStep {
+    /// mehrere Anmeldedienste: der Benutzer wählt
+    Choose(Vec<String>),
+    Done(rdserver::LoginResult),
+}
+
+/// Wie sich der Benutzer anmeldet
+enum RdHow {
+    /// im Browser, wenn schon gewählt mit diesem Anmeldedienst
+    Browser(Option<String>),
+    Password(String, Zeroizing<String>),
+}
+
+/// Anmeldung am RustDesk-Server. Wird sie verworfen (Dialog zu, andere Adresse), endet auch der Hintergrundauftrag.
+#[derive(Default)]
+struct RdLogin {
+    running: Option<Arc<Mutex<Option<Result<RdStep, String>>>>>,
+    cancel: Arc<AtomicBool>,
+    choices: Vec<String>,
+    /// Anmeldung im Browser läuft (sonst mit Kennwort)
+    browser: bool,
+    /// Felder für Benutzername und Kennwort sind aufgeklappt
+    form: bool,
+    user: String,
+    password: Zeroizing<String>,
+    /// Ergebnis: Erfolg?, Text
+    note: Option<(bool, String)>,
+}
+
+impl Drop for RdLogin {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+impl RdLogin {
+    fn start(ctx: &egui::Context, server: String, how: RdHow) -> Self {
+        let mut l = RdLogin::default();
+        l.browser = matches!(how, RdHow::Browser(_));
+        // nach einem Fehlversuch steht der Name noch da, das Kennwort nicht
+        if let RdHow::Password(user, _) = &how {
+            (l.form, l.user) = (true, user.clone());
+        }
+        let slot: Arc<Mutex<Option<Result<RdStep, String>>>> = Arc::default();
+        l.running = Some(slot.clone());
+        let (cancel, ctx) = (l.cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = (|| {
+                let provider = match how {
+                    RdHow::Password(user, password) => return rdserver::login_password(&server, &user, &password).map(RdStep::Done),
+                    RdHow::Browser(p) => p,
+                };
+                let provider = match provider {
+                    Some(p) => p,
+                    None => {
+                        let mut all = rdserver::login_providers(&server)?;
+                        match all.len() {
+                            0 => return Err("Dieser RustDesk-Server bietet keine Anmeldung im Browser an. Bitte mit Benutzername und Kennwort anmelden.".into()),
+                            1 => all.remove(0),
+                            _ => return Ok(RdStep::Choose(all)),
+                        }
+                    }
+                };
+                let login = rdserver::login_start(&server, &provider)?;
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("abgebrochen".into());
+                }
+                rmcore::http::open_browser(&login.url)?;
+                for _ in 0..300 {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err("abgebrochen".into());
+                    }
+                    if let Some(r) = rdserver::login_poll(&login)? {
+                        return Ok(RdStep::Done(r));
+                    }
+                }
+                Err("Keine Anmeldung innerhalb von 10 Minuten.".to_string())
+            })();
+            *slot.lock().unwrap() = Some(res);
+            ctx.request_repaint();
+        });
+        l
+    }
+
+    /// Ergebnis abholen; bei Erfolg das Token
+    fn take(&mut self) -> Option<String> {
+        let r = self.running.as_ref()?.lock().unwrap().take()?;
+        self.running = None;
+        match r {
+            Ok(RdStep::Choose(c)) => self.choices = c,
+            Ok(RdStep::Done(l)) => {
+                self.form = false;
+                self.note = Some((true, format!("Angemeldet als „{}“. Bitte noch „Übernehmen“ drücken.", l.user)));
+                return Some(l.token);
+            }
+            Err(e) => self.note = Some((false, e)),
+        }
+        None
+    }
+
+    /// Schaltflächen und Zustand. Ergebnis: Anmeldung starten
+    fn show(&mut self, ui: &mut egui::Ui, ready: bool, w: f32) -> Option<RdHow> {
+        let mut start = None;
+        if self.running.is_some() {
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.browser { "Bitte im geöffneten Browserfenster anmelden …" } else { "Anmeldung läuft …" });
+                stop = ui.button("Abbrechen").aid("btnRustDeskLoginCancel").clicked();
+            });
+            if self.browser {
+                hint(ui, "Der Browser zeigt am Ende nur „OK“. Geht es hier trotzdem nicht weiter, ist dein Konto auf dem Server vermutlich noch nicht freigeschaltet.");
+            }
+            if stop {
+                *self = RdLogin::default();
+            }
+            return None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.choices.is_empty() {
+                if ui.add_enabled(ready, egui::Button::new("Im Browser anmelden")).aid("btnRustDeskLogin").clicked() {
+                    start = Some(RdHow::Browser(None));
+                }
+            } else {
+                ui.label("Anmelden mit");
+                for c in &self.choices {
+                    if ui.button(c.as_str()).aid(&format!("btnRustDeskLogin:{c}")).clicked() {
+                        start = Some(RdHow::Browser(Some(c.clone())));
+                    }
+                }
+            }
+            if ui.selectable_label(self.form, "Mit Benutzername und Kennwort").aid("btnRustDeskLoginForm").clicked() {
+                self.form = !self.form;
+            }
+        });
+        if self.form {
+            labeled(ui, "Benutzername", w, |ui| ui.add(line_edit(&mut self.user)).aid("txtRustDeskUser"));
+            let field = labeled(ui, "Kennwort", w, |ui| ui.add(line_edit(&mut self.password).password(true)).aid("txtRustDeskPassword"));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let filled = ready && !self.user.trim().is_empty() && !self.password.is_empty();
+            if (ui.add_enabled(filled, egui::Button::new("Anmelden")).aid("btnRustDeskPasswordLogin").clicked() || enter) && filled {
+                start = Some(RdHow::Password(self.user.trim().into(), std::mem::take(&mut self.password)));
+            }
+            hint(ui, "Konto auf dem RustDesk-Server. Das Kennwort wird nur für diese Anmeldung benutzt und nicht gespeichert.");
+        }
+        if let Some((good, text)) = &self.note {
+            ui.colored_label(if *good { ok_color(ui) } else { err_color(ui) }, text).aid("lblRustDeskLogin");
+        }
+        start
     }
 }
 
@@ -1011,7 +1183,15 @@ pub struct DefaultsEditor {
     pub client: String,
     client_original: String,
     client_found: Option<PathBuf>,
+    /// mstsc bzw. FreeRDP auf diesem Rechner
+    rdp_system: Option<String>,
+    login: RdLogin,
     pub error: String,
+}
+
+/// Wie viele RustDesk-Verbindungen gerade nicht zu sehen sind
+pub fn hidden_text(n: usize) -> String {
+    if n == 1 { "Eine RustDesk-Verbindung ist ausgeblendet".into() } else { format!("{n} RustDesk-Verbindungen sind ausgeblendet") }
 }
 
 /// Reiter „RustDesk“
@@ -1020,7 +1200,7 @@ pub const TAB_RUSTDESK: u8 = 2;
 impl DefaultsEditor {
     pub fn new(d: &VaultData) -> Self {
         let client = rustdesk::configured_path();
-        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: rustdesk::detect(), error: String::new() }
+        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: rustdesk::detect(), rdp_system: rmcore::rdpsession::system_client(), login: RdLogin::default(), error: String::new() }
     }
 
     pub fn on_tab(mut self, tab: u8) -> Self {
@@ -1036,6 +1216,15 @@ impl DefaultsEditor {
     /// Angaben zu RustDesk prüfen und vereinheitlichen
     fn check_rustdesk(&mut self) -> Result<(), String> {
         let v = &mut self.values;
+        if v.rustdesk_off {
+            // die Felder sind nicht zu sehen: nichts Halbfertiges daraus speichern und nicht daran scheitern
+            let o = &self.original;
+            (v.rustdesk_session, v.rustdesk_server) = (o.rustdesk_session.clone(), o.rustdesk_server.clone());
+            (v.rustdesk_token, v.rustdesk_allow_http) = (o.rustdesk_token.clone(), o.rustdesk_allow_http);
+            self.client = self.client_original.clone();
+            return Ok(());
+        }
+        v.rustdesk_session = v.rustdesk_session.check()?;
         v.rustdesk_server = v.rustdesk_server.trim().to_string();
         v.rustdesk_token = v.rustdesk_token.trim().to_string();
         if !v.rustdesk_server.is_empty() {
@@ -1051,27 +1240,64 @@ impl DefaultsEditor {
         Ok(())
     }
 
-    fn rustdesk_tab(&mut self, ui: &mut egui::Ui) {
+    fn rustdesk_tab(&mut self, ui: &mut egui::Ui, connections: usize, height: f32) {
         let v = &mut self.values;
         let w = ui.available_width() - 10.0;
-        header(ui, "RustDesk-Server");
-        hint(ui, "Für die Geräteliste und die Adressbücher (Server Pro). Der Remote Manager liest dort nur; er ändert nichts.");
+        ui.add_space(4.0);
+        let mut on = !v.rustdesk_off;
+        if ui.checkbox(&mut on, RichText::new("RustDesk verwenden").family(semibold())).aid("chkUseRustDesk").changed() {
+            v.rustdesk_off = !on;
+        }
+        if v.rustdesk_off {
+            // gleich hoch wie mit allen Feldern: sonst springt der Haken beim Anklicken unter der Maus weg
+            ui.set_min_height((height - (ui.cursor().top() - ui.min_rect().top())).max(0.0));
+            hint(ui, "Alles zu RustDesk ist ausgeblendet. Verbindungen und Serverangaben bleiben im Tresor und sind nach dem Einschalten wieder da.");
+            if connections > 0 {
+                hint(ui, &format!("{}.", hidden_text(connections)));
+            }
+            return;
+        }
+        if rmcore::session::available() {
+            header(ui, "Fernsteuerung im eigenen Fenster");
+            hint(ui, "Der eigene RustDesk-Server, bei dem die Geräte angemeldet sind. Die öffentlichen RustDesk-Server werden nie verwendet.");
+            let s = &mut v.rustdesk_session;
+            labeled(ui, "ID-Server", w, |ui| ui.add(line_edit(&mut s.address).hint_text("rustdesk.firma.example")).aid("txtRustDeskIdServer"));
+            labeled(ui, "Relay-Server", w, |ui| ui.add(line_edit(&mut s.relay).hint_text("leer = wie vom ID-Server genannt")).aid("txtRustDeskRelay"));
+            labeled(ui, "Öffentlicher Schlüssel des Servers", w, |ui| ui.add(line_edit(&mut s.key).hint_text("Inhalt von id_ed25519.pub")).aid("txtRustDeskKey"));
+            ui.checkbox(&mut s.always_relay, "Immer über den Relay-Server verbinden").aid("chkRustDeskRelay");
+            hint(ui, "Über denselben Server lässt sich auch dieser PC freigeben: in der Seitenleiste unter „Diesen PC freigeben“.");
+        }
+        header(ui, "Geräteliste vom Server (API)");
+        hint(ui, "Für die Geräteliste und die Adressbücher, mit RustDesk Server Pro oder dem freien sctgdesk-server. Der Remote Manager liest dort nur.");
         labeled(ui, "Adresse", w, |ui| {
             let r = ui.add(line_edit(&mut v.rustdesk_server).hint_text("https://rustdesk.firma.example")).aid("txtRustDeskServer");
             // die Erlaubnis gilt nur für die Adresse, für die sie gegeben wurde
             if r.changed() {
                 v.rustdesk_allow_http = false;
+                self.login = RdLogin::default();
             }
         });
         if rdserver::is_unencrypted(&v.rustdesk_server) {
             ui.checkbox(&mut v.rustdesk_allow_http, "Unverschlüsselte Verbindung erlauben").aid("chkRustDeskHttp");
             hint(ui, "Token und Geräteliste sind dann unterwegs lesbar – nur im eigenen Netz oder über VPN verwenden.");
         }
+        if let Some(token) = self.login.take() {
+            v.rustdesk_token = token;
+        }
+        if let Some(how) = self.login.show(ui, !v.rustdesk_server.trim().is_empty(), w) {
+            match rdserver::check_server(&v.rustdesk_server, v.rustdesk_allow_http) {
+                Ok(server) => self.login = RdLogin::start(ui.ctx(), server, how),
+                Err(e) => self.login.note = Some((false, e)),
+            }
+        }
         labeled(ui, "API-Token", w, |ui| {
             ui.add(line_edit(&mut v.rustdesk_token).password(true)).aid("txtRustDeskToken");
         });
-        hint(ui, "In der Web-Konsole unter „Tokens“ anlegen; Leserechte für Geräte und Adressbuch genügen. Das Token liegt nur verschlüsselt im Tresor.");
+        hint(ui, "Nach der Anmeldung trägt es sich selbst ein, von Hand ist hier nichts nötig. Nur bei Server Pro geht stattdessen ein Token aus der Web-Konsole („Tokens“, Leserechte genügen). Es liegt nur verschlüsselt im Tresor.");
         header(ui, "RustDesk-Client auf diesem Rechner");
+        if rmcore::session::available() {
+            hint(ui, "Wird noch für Dateiübertragung und Terminal gebraucht.");
+        }
         labeled(ui, "Programm", w, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1103,10 +1329,16 @@ impl DefaultsEditor {
             tabs(ui, &mut self.tab, &["RDP", "SSH", "RustDesk", "Allgemein"]);
             let max_h = (ctx.content_rect().height() - if self.error.is_empty() { 240.0 } else { 300.0 }).max(120.0);
             egui::ScrollArea::vertical().id_salt(self.tab).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match self.tab {
-                TAB_RUSTDESK => self.rustdesk_tab(ui),
+                TAB_RUSTDESK => self.rustdesk_tab(ui, data.connections.iter().filter(|c| c.is_rustdesk()).count(), max_h),
                 0 | 1 => {
                     let v = &mut self.values;
                     let kind = if self.tab == 0 { RDP } else { SSH };
+                    if self.tab == 0 && rmcore::session::available() {
+                        header(ui, "Alle RDP-Verbindungen öffnen mit");
+                        rdp_client_choice(ui, &mut v.rdp, self.rdp_system.as_deref());
+                        hint(ui, options::find(RDP, options::RDP_CLIENT).map(|o| o.desc).unwrap_or_default());
+                        header(ui, "Anmeldung");
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Standard-Zugangsdaten");
                         let cred = if self.tab == 0 { &mut v.rdp_cred } else { &mut v.ssh_cred };
@@ -1148,12 +1380,16 @@ impl DefaultsEditor {
                         hint(ui, "Windows zeigt bei nicht signierten .rdp-Dateien „Unbekannte Remoteverbindung“ und wählt Zwischenablage, Drucker usw. ab. Mit /v:Host liest mstsc die eigene Default.rdp – ohne Warnung.");
                     } else {
                         header(ui, "Programme");
-                        match rmcore::launch::freerdp() {
-                            Some((p, ver)) => {
-                                ui.label(format!("RDP: {} (FreeRDP {ver})", p.display()));
+                        match &self.rdp_system {
+                            Some(program) => {
+                                ui.label(format!("RDP: {program}"));
                             }
                             None => {
-                                ui.colored_label(err_color(ui), "FreeRDP nicht gefunden – z. B. „sudo apt install freerdp3-x11“ bzw. „sudo dnf install freerdp“.");
+                                if rmcore::session::available() {
+                                    ui.label("RDP: IronRDP (FreeRDP ist nicht verfügbar)");
+                                } else {
+                                    ui.colored_label(err_color(ui), "FreeRDP nicht gefunden – z. B. „sudo apt install freerdp3-x11“ bzw. „sudo dnf install freerdp“.");
+                                }
                             }
                         }
                         ui.label(format!("SSH: {}", rmcore::launch::find_in_path("ssh").map(|p| p.display().to_string()).unwrap_or_else(|| "nicht gefunden".into())));
@@ -1181,6 +1417,8 @@ impl DefaultsEditor {
                                 client: self.client.clone(),
                                 client_original: self.client_original.clone(),
                                 client_found: None,
+                                rdp_system: None,
+                                login: RdLogin::default(),
                                 error: String::new(),
                             }))
                         }
@@ -1468,7 +1706,7 @@ impl NcConnect {
                     if go {
                         let path = self.remote_path.trim().trim_matches('/').to_string();
                         if path.is_empty() || path.contains("..") || path.chars().any(|c| c.is_control()) {
-                            self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManagerRustDesk/vault-rustdesk.rmv".into();
+                            self.error = "Bitte einen gültigen Dateipfad angeben, z. B. RemoteManagerIntegriert/vault-integriert.rmv".into();
                         } else {
                             let cfg = rmcore::nextcloud::Config { server: l.server.clone(), user: l.user.clone(), remote_path: path, etag: String::new(), pending: false };
                             out = if self.download {
@@ -1608,7 +1846,7 @@ impl OdConnect {
                     egui::Grid::new("od-folder").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                         ui.label("Datei im OneDrive-Ordner");
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(field - 46.0).hint_text("…/OneDrive/RemoteManagerRustDesk/vault-rustdesk.rmv"));
+                            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(field - 46.0).hint_text("…/OneDrive/RemoteManagerIntegriert/vault-integriert.rmv"));
                             if ui.button("…").on_hover_text("Datei wählen").clicked() {
                                 let mut dlg = rfd::FileDialog::new().set_title("Abgleichsdatei im OneDrive-Ordner").add_filter("Tresor", &["rmv"]).set_file_name("vault.rmv");
                                 if let Some(root) = onedrive::onedrive_root() {
@@ -1785,6 +2023,20 @@ mod tests {
         with_server.rustdesk_token = "x".into();
         let mut rustdesk_defaults = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
         rustdesk_defaults.error = "Die Adresse beginnt mit http:// – Token und Geräteliste gingen unverschlüsselt durchs Netz. Bitte eine https-Adresse verwenden oder „Unverschlüsselte Verbindung erlauben“ ankreuzen (nur im eigenen Netz oder über VPN).".into();
+        let mut login_form = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
+        login_form.login.form = true;
+        login_form.login.note = Some((false, "Benutzername oder Kennwort ist falsch, oder das Konto ist nicht freigeschaltet.".into()));
+        // läuft, ohne je fertig zu werden
+        let mut login_waits = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
+        (login_waits.login.running, login_waits.login.browser) = (Some(Default::default()), true);
+        let mut login_choice = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
+        login_choice.login.choices = (1..=5).map(|i| format!("anmeldedienst-{i}")).collect();
+        let mut without = with_server.clone();
+        without.rustdesk_off = true;
+        // halbfertige Angaben in ausgeblendeten Feldern werden weder gespeichert noch bemängelt
+        let mut off = DefaultsEditor::new(&with_server).on_tab(TAB_RUSTDESK);
+        (off.values.rustdesk_off, off.values.rustdesk_server) = (true, "kaputt".into());
+        assert!(off.check_rustdesk().is_ok() && off.values.rustdesk_server == with_server.rustdesk_server && off.changed());
         let devices: Vec<rdserver::Device> = (0..60)
             .map(|i| rdserver::Device { id: format!("{}", 100_000_000 + i), alias: format!("Gerät {i}"), host_name: format!("PC-{i:03}"), user: "eva".into(), group: "Büro".into(), ..Default::default() })
             .collect();
@@ -1820,7 +2072,17 @@ mod tests {
         let mut with_pm = data.clone();
         with_pm.credentials.insert(0, Credential { name: "Privat NAS".into(), user_name: "anna".into(), source: SOURCE_BITWARDEN.into(), source_id: "11111111-2222-4333-8444-555555555555".into(), ..Credential::new() });
         let pm_cred = CredEditor::new(&with_pm, Some(&with_pm.credentials[0].id.clone()), false);
+        let rdp_ask = |what: rmcore::freerdp::Question| {
+            let conn = data.connections[0].clone();
+            let opts = options::Resolved::new(&data, &conn);
+            let job = rmcore::launch::Job { conn, cred: None, opts, cleanup: String::new(), launch_mode: String::new(), action: Default::default(), session: Default::default() };
+            Dialog::RdpAsk(Box::new(RdpAsk::new(rmcore::launch::Ask { job, what })))
+        };
+        let changed = rmcore::freerdp::Question::Certificate { fingerprint: vec!["a8"; 32].join(":"), store: PathBuf::new() };
         let mut cases: Vec<(&str, &str, Dialog, &VaultData)> = vec![
+            ("RDP-Anmeldung", "rdplogin", rdp_ask(rmcore::freerdp::Question::Login { error: "Benutzername oder Kennwort ist falsch.".into() }), &data),
+            ("RDP-Zertifikat", "rdpcert", rdp_ask(changed), &data),
+            ("RDP ohne NLA", "rdpnonla", rdp_ask(rmcore::freerdp::Question::NoNla), &data),
             ("Passwortmanager Bitwarden", "pm", Dialog::PmSettings(Box::new(crate::pmui::PmSettings::new(nowhere, [true, false]))), &data),
             ("Passwortmanager Passbolt", "pm", Dialog::PmSettings(Box::new(pm_passbolt)), &data),
             ("Passwortmanager entsperren", "pmunlock", Dialog::PmUnlock(Box::new(pm_unlock)), &data),
@@ -1835,6 +2097,11 @@ mod tests {
             ("Standard SSH", "defaults", Dialog::Defaults(Box::new(ssh_defaults)), &data),
             ("Verbindung RustDesk", "conn", Dialog::Connection(Box::new(ConnEditor::new(Connection::new(RUSTDESK), true))), &data),
             ("Standard RustDesk", "defaults", Dialog::Defaults(Box::new(rustdesk_defaults)), &with_server),
+            ("Anmeldung mit Kennwort", "defaults", Dialog::Defaults(Box::new(login_form)), &with_server),
+            ("Anmeldung im Browser läuft", "defaults", Dialog::Defaults(Box::new(login_waits)), &with_server),
+            ("Anmeldedienst wählen", "defaults", Dialog::Defaults(Box::new(login_choice)), &with_server),
+            ("Standard ohne RustDesk", "defaults", Dialog::Defaults(Box::new(DefaultsEditor::new(&without).on_tab(TAB_RUSTDESK))), &without),
+            ("Verbindung ohne RustDesk", "conn", Dialog::Connection(Box::new(ConnEditor::new(Connection::new(SSH), true))), &without),
             ("RustDesk-Geräte", "devices", Dialog::Devices(Box::new(DeviceDlg::with(Ok(listing)))), &with_server),
             ("RustDesk-Geräte Fehler", "devices", Dialog::Devices(Box::new(DeviceDlg::with(Err("Der RustDesk-Server lehnt das API-Token ab (ungültig oder abgelaufen).".into())))), &with_server),
             ("RustDesk-Geräte ohne Server", "devices", Dialog::Devices(Box::new(DeviceDlg::new())), &data),
@@ -1867,6 +2134,45 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Tippen und Enter schickt eine Eingabe ab (das Feld hat von allein den Fokus)
+    /// Anmeldung am RustDesk-Server mit allem, was dazugehört, gegen einen Testserver auf diesem Rechner (siehe `free_server_live` in tests/rustdesk.rs).
+    /// Es öffnet sich der Standardbrowser.
+    #[test]
+    #[ignore]
+    fn rustdesk_login_live() {
+        let url = rdserver::check_server(&std::env::var("RM_SCTG").expect("RM_SCTG"), false).unwrap();
+        assert!(rmcore::http::is_local_http(&url), "nur ein Testserver auf diesem Rechner");
+        let mut login = RdLogin::start(&egui::Context::default(), url, RdHow::Browser(None));
+        for _ in 0..100 {
+            if let Some(token) = login.take() {
+                assert!(!token.is_empty() && login.running.is_none() && login.note.as_ref().is_some_and(|n| n.0));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("nicht angemeldet: {:?}", login.note);
+    }
+
+    #[test]
+    fn enter_submits_input() {
+        let ctx = egui::Context::default();
+        let data = VaultData::default();
+        let mut d = Dialog::Input { title: "Neuer Ordner".into(), label: "Name".into(), value: String::new(), kind: InputKind::NewFolder { parent: String::new() }, error: String::new() };
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let mut sent = 0;
+        for (i, events) in [vec![], vec![], vec![egui::Event::Text("Lager".into())], vec![key(true)], vec![key(false)]].into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 560.0))), time: Some(i as f64 * 0.1), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                if !matches!(d.show(ui.ctx(), &data, ""), Outcome::Keep) {
+                    sent += 1;
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(sent, 1);
+        assert!(matches!(d, Dialog::Input { value, .. } if value == "Lager"));
     }
 
     // je Bildschirm ein Test, damit sie nebeneinander laufen

@@ -124,11 +124,18 @@ pub fn to_bytes(lines: &[Line]) -> Vec<u8> {
     b
 }
 
+/// Braucht FreeRDP Benutzer und Kennwort zum Verbinden? Remote Credential Guard nimmt das Kerberos-Ticket, und ohne NLA
+/// meldet man sich erst auf dem Bildschirm des Servers an. Restricted Admin meldet sich auch mit dem Kennwort an, gibt es
+/// aber nicht an den Server weiter.
+pub fn freerdp_needs_login(o: &Resolved) -> bool {
+    o.get("logon") != "remoteguard" && o.get("nla") != "0"
+}
+
 /// Parameter für FreeRDP (xfreerdp 2.x und 3.x). Das Kennwort wird NICHT hier übergeben, sondern per /from-stdin.
 pub fn freerdp_args(c: &Connection, cred: Option<&Credential>, o: &Resolved, major: u32, with_password: bool) -> Vec<String> {
     let v3 = major >= 3;
     let mut a: Vec<String> = vec![format!("/v:{}", host_port(c))];
-    if o.get("logon") == "normal" {
+    if o.get("logon") != "remoteguard" {
         if let Some(cr) = cred {
             let user = &cr.user_name;
             if !user.is_empty() {
@@ -138,7 +145,10 @@ pub fn freerdp_args(c: &Connection, cred: Option<&Credential>, o: &Resolved, maj
                 a.push(format!("/d:{}", clean(&cr.domain)));
             }
         }
-        if with_password {
+        if o.get("nla") == "0" {
+            // leeres Kennwort: FreeRDP fragt sonst im Terminal danach, das es hier nicht gibt
+            a.extend(["/sec:tls".into(), "/p:".into()]);
+        } else if with_password {
             a.push("/from-stdin:force".into());
             // Kennwort nur über NLA/CredSSP senden – nie im Klartext an einen Server ohne NLA (MITM)
             a.push("/sec:nla".into());
@@ -175,6 +185,9 @@ pub fn freerdp_args(c: &Connection, cred: Option<&Credential>, o: &Resolved, maj
     let fullscreen = o.get("screenmode") == "2";
     if fullscreen {
         a.push("/f".into());
+        if o.get("connbar") == "1" {
+            a.push("/floatbar:sticky:off,default:visible,show:fullscreen".into());
+        }
     }
     if let Some((w, h)) = o.get("resolution").split_once('x') {
         a.push(format!("/size:{w}x{h}"));
@@ -182,7 +195,8 @@ pub fn freerdp_args(c: &Connection, cred: Option<&Credential>, o: &Resolved, maj
     if o.get("multimon") == "1" {
         a.push("/multimon".into());
     }
-    if o.get("dynres") == "1" && !fullscreen {
+    // FreeRDP kann nur eines von beiden und startet sonst gar nicht; Skalieren muss man selbst einschalten, also gilt das
+    if o.get("dynres") == "1" && !fullscreen && o.get("smartsizing") != "1" {
         a.push("/dynamic-resolution".into());
     }
     if o.get("smartsizing") == "1" {
@@ -276,5 +290,40 @@ mod tests {
         assert!(a.contains(&"+clipboard".to_string()) && a.contains(&"/printer".to_string()));
         assert!(a.contains(&"/cert:tofu".to_string()) && a.contains(&"/f".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("/p:")));
+    }
+
+    #[test]
+    fn freerdp_scaling_replaces_dynamic_resolution() {
+        let (d, mut c, cr) = setup();
+        set_setting(&mut c.options, "screenmode", Some("1"));
+        let has = |c: &Connection, x: &str| freerdp_args(c, Some(&cr), &Resolved::new(&d, c), 3, true).contains(&x.to_string());
+        assert!(has(&c, "/dynamic-resolution") && !has(&c, "/smart-sizing"));
+        set_setting(&mut c.options, "smartsizing", Some("1"));
+        assert!(!has(&c, "/dynamic-resolution") && has(&c, "/smart-sizing"));
+    }
+
+    #[test]
+    fn freerdp_without_nla() {
+        let (d, mut c, cr) = setup();
+        assert!(freerdp_needs_login(&Resolved::new(&d, &c)), "auch Tresore ohne diese Einstellung");
+        set_setting(&mut c.options, "nla", Some("0"));
+        let o = Resolved::new(&d, &c);
+        let a = freerdp_args(&c, Some(&cr), &o, 3, false);
+        // das gespeicherte Kennwort bleibt hier, der Server bekommt nur den Benutzer
+        assert!(!freerdp_needs_login(&o) && a.contains(&"/p:".to_string()) && a.contains(&"/sec:tls".to_string()) && a.contains(&"/u:adm".to_string()));
+        assert!(!a.iter().any(|x| x.starts_with("/from-stdin")));
+    }
+
+    #[test]
+    fn freerdp_other_logons() {
+        let (d, mut c, cr) = setup();
+        set_setting(&mut c.options, "logon", Some("restricted"));
+        let o = Resolved::new(&d, &c);
+        let a = freerdp_args(&c, Some(&cr), &o, 3, true);
+        assert!(freerdp_needs_login(&o) && a.contains(&"/restricted-admin".to_string()) && a.contains(&"/u:adm".to_string()));
+        set_setting(&mut c.options, "logon", Some("remoteguard"));
+        let o = Resolved::new(&d, &c);
+        let a = freerdp_args(&c, Some(&cr), &o, 3, false);
+        assert!(!freerdp_needs_login(&o) && a.contains(&"/remoteGuard".to_string()) && !a.iter().any(|x| x.starts_with("/u:")));
     }
 }

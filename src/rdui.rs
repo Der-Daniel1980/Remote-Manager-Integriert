@@ -5,6 +5,7 @@ use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
 use rmcore::rdserver::{self, Device, Known, Listing};
+use rmcore::takeover;
 use rmcore::vault::Vault;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -181,6 +182,10 @@ impl DeviceDlg {
                 if ui.button("Schließen").aid("btnClose").clicked() || escape_pressed(ctx) {
                     out = Outcome::Close;
                 }
+                // z. B. Anmeldung abgelaufen oder Adresse falsch
+                if !self.error.is_empty() && ui.button("Einstellungen …").aid("btnDeviceSettings").clicked() {
+                    out = Outcome::OpenRustDeskSettings;
+                }
                 let n = self.chosen.len();
                 let label = if n == 0 { "Übernehmen".to_string() } else { format!("{n} übernehmen") };
                 if primary_button_enabled(ui, n > 0 && !busy, &label).aid("btnDeviceTake").clicked() {
@@ -202,9 +207,9 @@ impl DeviceDlg {
     }
 
     fn not_configured(&mut self, ui: &mut egui::Ui) -> Outcome {
-        ui.label("Hier erscheinen die Geräte und Adressbücher deines RustDesk-Servers (Server Pro). Du kannst sie durchsuchen und als Verbindungen übernehmen.");
+        ui.label("Hier erscheinen die Geräte und Adressbücher deines RustDesk-Servers. Du kannst sie durchsuchen und als Verbindungen übernehmen.");
         ui.add_space(4.0);
-        ui.label("Dafür bitte zuerst die Adresse des Servers und ein API-Token eintragen.");
+        ui.label("Dafür bitte zuerst die Adresse des Servers eintragen und dich dort anmelden.");
         let mut out = Outcome::Keep;
         footer(ui, |ui| {
             if ui.button("Schließen").aid("btnClose").clicked() || escape_pressed(ui.ctx()) {
@@ -329,7 +334,7 @@ impl TakeoverDlg {
             hint(ui, if self.create.is_some() {
                 "Legt hier einen neuen Tresor an und füllt ihn mit Verbindungen, Zugangsdaten, Ordnern und Einstellungen des bisherigen Remote Managers. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore."
             } else {
-                "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor des Remote Managers ohne RustDesk. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore."
+                "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor einer anderen Fassung des Remote Managers (mit oder ohne RustDesk). Deren Datei wird nur gelesen; die Programme führen danach getrennte Tresore."
             });
             ui.add_space(4.0);
             let w = ui.available_width();
@@ -350,6 +355,18 @@ impl TakeoverDlg {
                             }
                         }
                     });
+                    // beide anderen Fassungen auf diesem Rechner: auswählen statt suchen
+                    let found = takeover::found_files();
+                    if found.len() > 1 {
+                        ui.horizontal(|ui| {
+                            for (name, file) in found {
+                                let file = file.to_string_lossy().to_string();
+                                if ui.selectable_label(self.path == file, name).clicked() {
+                                    self.path = file;
+                                }
+                            }
+                        });
+                    }
                 });
                 labeled(ui, "Master-Passwort dieses Tresors", w, |ui| {
                     let r = ui.add(line_edit(&mut self.password).password(true)).aid("txtTakeoverPassword");
@@ -362,7 +379,7 @@ impl TakeoverDlg {
                     hint(ui, "Der neue Tresor bekommt dasselbe Master-Passwort. Ändern lässt es sich später im Menü „Mehr“.");
                     ui.checkbox(remember, if cfg!(windows) { "Auf diesem PC automatisch entsperren" } else { "Automatisch entsperren (KWallet / Secret Service)" }).aid("chkTakeoverRemember");
                 } else {
-                    ui.checkbox(&mut self.settings, "Auch die Standard-Einstellungen für RDP und SSH übernehmen (ersetzt die hiesigen)").aid("chkTakeoverSettings");
+                    ui.checkbox(&mut self.settings, "Auch die Standard-Einstellungen übernehmen (ersetzt die hiesigen)").aid("chkTakeoverSettings");
                 }
             });
             error_line(ui, &self.error);

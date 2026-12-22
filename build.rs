@@ -7,6 +7,12 @@ mod icon;
 use std::path::PathBuf;
 
 fn main() {
+    // Sitzungskern (rm-kern) enthalten? Dieselbe Bedingung wie in Cargo.toml
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(sitzungskern)");
+    if var("CARGO_CFG_TARGET_OS") == "windows" || (var("CARGO_CFG_TARGET_OS") == "linux" && var("CARGO_CFG_TARGET_ARCH") == "x86_64") {
+        println!("cargo:rustc-cfg=sitzungskern");
+    }
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-env-changed=RM_EMBED_ICON");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

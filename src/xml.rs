@@ -157,9 +157,11 @@ fn settings_el(out: &mut String, name: &str, list: &[Setting]) {
 }
 
 /// Wurzelelement des Tresorinhalts dieses Programms
-pub const DATA_ROOT: &str = "RemoteManagerRustDeskData";
+pub const DATA_ROOT: &str = "RemoteManagerIntegriertData";
 /// Wurzelelement des Tresorinhalts beim Remote Manager ohne RustDesk (nur für die Übernahme gelesen)
 pub const REMOTE_MANAGER_DATA_ROOT: &str = "RemoteManagerData";
+/// … und beim Remote Manager RustDesk, der den installierten Client startet (nur für die Übernahme gelesen)
+pub const REMOTE_MANAGER_RUSTDESK_DATA_ROOT: &str = "RemoteManagerRustDeskData";
 
 /// Tresorinhalt in derselben Struktur wie .NET XmlSerializer, mit eigenem Wurzelelement
 pub fn write_vault_data(d: &VaultData) -> String {
@@ -227,6 +229,11 @@ pub fn write_vault_data(d: &VaultData) -> String {
     text_el(&mut o, "RustDeskServer", &d.rustdesk_server);
     text_el(&mut o, "RustDeskToken", &d.rustdesk_token);
     text_el(&mut o, "RustDeskAllowHttp", if d.rustdesk_allow_http { "1" } else { "" });
+    text_el(&mut o, "RustDeskOff", if d.rustdesk_off { "1" } else { "" });
+    text_el(&mut o, "RustDeskIdServer", &d.rustdesk_session.address);
+    text_el(&mut o, "RustDeskRelayServer", &d.rustdesk_session.relay);
+    text_el(&mut o, "RustDeskKey", &d.rustdesk_session.key);
+    text_el(&mut o, "RustDeskAlwaysRelay", if d.rustdesk_session.always_relay { "1" } else { "" });
     o.push_str(&format!("</{DATA_ROOT}>"));
     o
 }
@@ -263,6 +270,13 @@ pub fn read_vault_data_as(text: &str, root_name: &str) -> Result<VaultData, Stri
         rustdesk_server: root.child_text("RustDeskServer"),
         rustdesk_token: root.child_text("RustDeskToken"),
         rustdesk_allow_http: root.child_text("RustDeskAllowHttp").trim() == "1",
+        rustdesk_off: root.child_text("RustDeskOff").trim() == "1",
+        rustdesk_session: crate::session::SessionServer {
+            address: root.child_text("RustDeskIdServer"),
+            relay: root.child_text("RustDeskRelayServer"),
+            key: root.child_text("RustDeskKey"),
+            always_relay: root.child_text("RustDeskAlwaysRelay").trim() == "1",
+        },
         ..Default::default()
     };
     if let Some(list) = root.child("Credentials") {
@@ -361,8 +375,14 @@ mod tests {
         k.server = Some(ServerCopy { id: "123456789".into(), guid: "g-1".into(), name: "PC <1>".into(), notes: "Zeile 1\nZeile \"2\"".into() });
         d2.connections.push(k.clone());
         (d2.rustdesk_server, d2.rustdesk_token, d2.rustdesk_allow_http) = ("https://rd.example".into(), "rapi_&<x>".into(), true);
+        assert_eq!(r2.rustdesk_session, Default::default());
+        assert!(!r2.rustdesk_off, "ohne Angabe eingeschaltet");
+        d2.rustdesk_off = true;
+        d2.rustdesk_session = crate::session::SessionServer { address: "rd.example:21116".into(), relay: "relay.example".into(), key: "a&b=".into(), always_relay: true };
         let r3 = read_vault_data(&write_vault_data(&d2)).unwrap();
         assert_eq!(r3.connections[1].server, k.server);
+        assert_eq!(r3.rustdesk_session, d2.rustdesk_session);
+        assert!(r3.rustdesk_off);
         assert_eq!((r3.rustdesk_server.as_str(), r3.rustdesk_token.as_str(), r3.rustdesk_allow_http), ("https://rd.example", "rapi_&<x>", true));
         let deep = "<a>".repeat(200) + &"</a>".repeat(200);
         assert!(parse(&deep).is_err(), "Tiefenbegrenzung");
