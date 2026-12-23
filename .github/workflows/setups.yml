@@ -58,9 +58,9 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
-      # Weicht auch bei einer anderen Version von zig oder Rust ab, daher nur ein Hinweis
+      # Weicht auch bei einer anderen Version von zig oder Rust ab, daher nur ein Hinweis. Braucht die Quellen der C-Bibliotheken
       - name: Lizenzliste noch vollständig?
-        if: matrix.fassung == 'ohne'
+        if: matrix.fassung == 'mit'
         continue-on-error: true
         run: |
           python3 tools/licenses.py
