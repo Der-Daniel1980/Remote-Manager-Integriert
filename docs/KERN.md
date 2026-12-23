@@ -110,6 +110,10 @@ Werkzeuge: `git`, `perl`, `python3`, `patch`, `cmake`, `ninja`, `make`, `nasm`, 
 `RM_KERN_BAU` nennt den Ordner für die C-Bibliotheken (Vorgabe `~/.cache/rm-kern`), `CARGO_BUILD_JOBS` begrenzt die gleichzeitigen
 Aufgaben (Vorgabe 8; mit weniger als 16 GB Arbeitsspeicher kleiner wählen). Liegt `libclang` an einem unüblichen Ort, `LIBCLANG_PATH` setzen.
 
+**Auf GitHub:** Ein Push auf einen Zweig `release/…` startet `.github/workflows/setups.yml`. Der Ablauf baut beide Fassungen unter Linux, führt einen Teil der
+Tests unter Windows aus, baut dort die Setups und installiert sie einmal still. Sie liegen danach mit `SHA256SUMS.txt` als Artefakt `setups` beim Lauf;
+veröffentlicht wird nichts. Versionen von Rust, zig und `cargo-zigbuild` stehen am Anfang der Datei.
+
 **Für Linux** (x86_64): `./build-linux.sh`, mit dem Compiler des Systems, ohne zig. Fehlende Pakete nennt das Skript mit dem passenden Befehl.
 Es baut die C-Bibliotheken mit `kern/native/bauen.sh linux` in denselben Ordner. Auf anderen Prozessoren entsteht das Programm ohne Kern
 (`cfg(rustdesk_kern)` aus `build.rs`, siehe [MODULE.md](MODULE.md)); „Verbinden“ öffnet dort den installierten RustDesk-Client.

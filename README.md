@@ -374,6 +374,7 @@ Ordner lassen; `./build-windows-wsl.sh mit` bzw. `ohne` baut nur eine Fassung).
 Direkt unter Windows lässt sich diese Fassung nicht mehr bauen: Der Sitzungskern braucht C-Bibliotheken, die das Skript selbst übersetzt.
 Danach erzeugt `build-installer.ps1` unter Windows beide Setups und `dist\SHA256SUMS.txt`. Nach Änderungen an
 `Cargo.lock` vorher `python3 tools/licenses.py` ausführen (Lizenztexte der einkompilierten Bibliotheken).
+Beides zusammen erledigt auf GitHub der Ablauf `Setups` (`.github/workflows/setups.yml`) für Zweige `release/…`, siehe [docs/KERN.md](docs/KERN.md) §5.
 `build.rs` bettet das Programmsymbol als `.res` ein (liest das lld aus zig).
 
 ## Tests
