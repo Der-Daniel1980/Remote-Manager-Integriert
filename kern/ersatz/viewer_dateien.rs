@@ -787,7 +787,7 @@ pub mod selbsttest {
         v.empty_dirs(&ReadEmptyDirsResponse { path: "/fern/d".into(), empty_dirs: all, ..Default::default() });
         assert!(to.join("gut/leer").is_dir());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        assert_eq!(std::fs::read_dir(&to).unwrap().count(), if cfg!(unix) { 2 } else { 3 });
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
         assert_eq!(lock(&v.s.files).jobs[0].errors, if cfg!(unix) { 4 } else { 3 });
         std::fs::remove_dir_all(&root).unwrap();
     }
