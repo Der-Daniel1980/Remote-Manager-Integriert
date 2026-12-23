@@ -148,6 +148,8 @@ Name nicht leer.
    `credItem:<Id>`, `connItem:<Id>`, `deviceItem:<RustDesk-ID>` und `treeFolder:<Pfad>`, Reiter `tab:<Name>`. `btnConnect`, `btnEdit`,
    `btnDuplicate` und `btnDelete` stehen im Detailbereich und sind erst da, wenn eine Verbindung gewählt ist (vorher den Eintrag
    `connItem:<Id>` auswählen); `btnFiles` und `btnTerminal` nur bei RustDesk.
+5. Sitzungs-, Datei- und Terminalfenster sind eigene Prozesse mit eigenen Kennungen. Im Dateifenster enden die Ids je Seite auf `Local` oder `Remote`
+   (`rowLocal`, `rowRemote`); welcher Eintrag es ist, sagt der Name. Der Inhalt des Terminals selbst ist nicht als Text auslesbar.
 
 Die vollständige Liste der AutomationIds steht im [README](../README.md).
 

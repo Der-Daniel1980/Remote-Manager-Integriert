@@ -39,8 +39,8 @@ Die Einstellungen kommen aus denselben `.rdp`-Zeilen, die auch mstsc bekommt (`r
 ## 3. Grenzen
 
 Nicht möglich: mehrere Monitore gleichzeitig, Remote Credential Guard, WebAuthn, Kameras, Standort, Plug-&-Play-Geräte; unter Linux auch
-Smartcards und serielle Anschlüsse. Das Fenster weist darauf hin oder startet mit einer Erklärung nicht. Unter Linux gibt „Laufwerke“ den
-eigenen Ordner frei.
+Smartcards und serielle Anschlüsse. Das Fenster weist darauf hin oder startet mit einer Erklärung nicht. Unter Linux gibt „Laufwerke“ nur
+den Ordner `~/Remote-Austausch` frei, nicht den ganzen Benutzerordner.
 
 `Strg+Alt+Pause` schaltet das Vollbild um.
 

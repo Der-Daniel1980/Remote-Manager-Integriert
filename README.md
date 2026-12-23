@@ -13,7 +13,7 @@ nicht mit ihnen verbunden. Enthalten ist RustDesk 1.5.5 (genauer Stand: [`kern/S
 | RDP, wählbar | eigenes Fenster mit IronRDP ([docs/RDP.md](docs/RDP.md)) | ebenso (x86_64) |
 | Auswahl für alle RDP-Verbindungen | links unten „RDP mit …“ oder Einstellungen → RDP; ohne mstsc automatisch IronRDP | ebenso; ohne FreeRDP automatisch IronRDP |
 | SSH | OpenSSH im Windows Terminal | OpenSSH in Konsole (neuer Tab), sonst x-terminal-emulator/gnome-terminal/xterm |
-| RustDesk | eigenes Sitzungsfenster; Dateien und Terminal im installierten RustDesk-Client | ebenso (x86_64; unter Wayland über XWayland), Client auch als Flatpak |
+| RustDesk | eigene Fenster für Fernsteuerung, Dateien und Terminal, ohne installiertes RustDesk | ebenso (x86_64; Fernsteuerung unter Wayland über XWayland) |
 | Kennwort/Passphrase | SSH_ASKPASS, je höchstens einmal; bei RustDesk fragt das Sitzungsfenster | ebenso; bei RDP fragt das Programm, wenn kein Kennwort gespeichert ist |
 | Automatisch entsperren | DPAPI (Windows-Konto) | Secret Service – KWallet / GNOME Keyring (`secret-tool`) |
 | Ablage | `%APPDATA%\RemoteManagerIntegriert\vault.rmv` | `~/.config/remote-manager-integriert/vault.rmv` |
@@ -54,7 +54,7 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
 - **Diesen PC freigeben** (links unten, anfangs aus): Andere verbinden sich mit ihrem RustDesk hierher, ohne dass hier eines installiert ist. Eingeschaltet stehen dort
   eigene ID und Einmalkennwort. Wer kein Kennwort hat, fragt an: Ein Fenster bietet „Annehmen“ und „Ablehnen“, danach „Trennen“. Voraussetzung ist der eigene
   Server unter „Einstellungen → RustDesk“. Das geht, solange der Remote Manager läuft; Dateien und Terminal werden nicht freigegeben ([docs/KERN.md](docs/KERN.md)).
-- **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick.
+- **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick. Beides öffnet eigene Fenster.
 - **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
 - **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
 
@@ -93,16 +93,27 @@ Adresse, öffentlicher Schlüssel und, falls abweichend, die Relay-Adresse. Die 
   Vollbild auch beenden oder das Fenster minimieren.
 - **Zwischenablage:** Kopierter Text und kopierte Bilder stehen auf beiden Seiten bereit, solange die Sitzung offen ist – auch, was in anderen
   Programmen dieses Rechners kopiert wird. Was schon vor dem Verbinden kopiert war, geht nicht mit. Der Knopf in der Leiste schaltet das ab oder
-  wieder ein (dann geht der aktuelle Inhalt gleich mit); die Wahl gilt je Gerät. Dateien werden nicht übertragen.
+  wieder ein (dann geht der aktuelle Inhalt gleich mit); die Wahl gilt je Gerät. Dateien gehen nicht über die Zwischenablage, sondern über „Dateien“.
 - Solange der Zeiger über dem Bild steht, gehen alle Tasten an das Gerät, auch Windows-Taste und Alt+Tab. Zeiger nach oben auf die
   Leiste bewegen, um wieder lokal zu tippen.
 - Sitzungen laufen weiter, wenn das Hauptfenster geschlossen oder der Tresor gesperrt wird.
-- Eine unverschlüsselte Verbindung kommt nur nach ausdrücklicher Bestätigung zustande.
+- Eine unverschlüsselte Verbindung kommt nur nach ausdrücklicher Bestätigung zustande, und gar nicht bei einem Gerät, das sich früher schon mit Schlüssel gemeldet hat.
+- Meldet sich ein Gerät mit einem anderen Schlüssel als beim letzten Mal, zeigt das Fenster beide Fingerabdrücke und fragt nach, bevor es ein Kennwort schickt.
+- Nimmt jemand am Gerät die Verbindung an, während hier das Kennwortfeld offen ist, wartet das Fenster auf „Weiter“. So landet kein angefangenes Kennwort auf dem Gerät.
 
-Noch nicht dabei: mehrere Bildschirme gleichzeitig, Dateiübertragung, Ton und Terminal.
+**Dateien:** links dieser PC, rechts das Gerät. Dateien und Ordner wählen (Strg- und Umschalt-Klick) und in die andere Richtung übertragen; unten stehen Fortschritt und „Abbrechen“.
+- Gibt es eine Datei am Ziel schon, fragt das Fenster: ersetzen oder behalten, auf Wunsch für alle weiteren in dieser Richtung.
+- Neuer Ordner, Umbenennen (F2) und Löschen (Entf) gehen auf beiden Seiten. Gelöscht wird erst nach Rückfrage, dann endgültig und ohne Papierkorb.
+- Bricht eine Übertragung ab, bleibt keine halbe Datei liegen. Verknüpfungen innerhalb von Ordnern werden ausgelassen.
 
-**Installierter Client:** „Dateien“ und „Terminal“ (ab Client 1.4.3) starten den installierten RustDesk-Client, ebenso „Im installierten
-RustDesk öffnen“ im Rechtsklick-Menü. Er wird an den üblichen Orten gesucht; sonst unter
+**Terminal:** eine Shell auf dem Gerät. Strg+C kopiert, wenn etwas markiert ist, sonst bricht es ab; Strg+V fügt ein, bei mehreren Zeilen erst nach Rückfrage.
+Ausgaben des Geräts können die Zwischenablage nicht ändern und keine Links öffnen. Die Maus wird nicht an Programme im Terminal gemeldet; Zeichen ohne passende
+Schrift (z. B. chinesische) erscheinen als Kästchen.
+
+Noch nicht dabei: mehrere Bildschirme gleichzeitig und Ton.
+
+**Installierter Client:** wird nur noch auf Wunsch gebraucht („Im installierten RustDesk öffnen“ im Rechtsklick-Menü) und für „Dateien“ und „Terminal“ bei Geräten,
+die mit IP-Adresse oder als `ID@Server` eingetragen sind (Terminal ab Client 1.4.3). Er wird an den üblichen Orten gesucht; sonst unter
 „Einstellungen → RustDesk“ den Pfad angeben (gilt nur für diesen Rechner). Er nimmt ein Kennwort nur über die Befehlszeile an, und die ist
 für andere Programme sichtbar. Der Remote Manager übergibt deshalb keins, der Client fragt selbst.
 
@@ -120,8 +131,8 @@ Adressbücher:
 Der Server wird nur gelesen. Das Token liegt nur im verschlüsselten Tresor. Kennwörter aus den Adressbüchern werden nicht
 übernommen. Ohne https verlangt das Programm eine ausdrückliche Bestätigung.
 
-**Stand 22.12.2026:** Sitzungen sind gegen einen eigenen Testserver (`hbbs`/`hbbr`) und eine Gegenstelle mit RustDesk für Linux geprüft, Anmeldung,
-Geräteliste und Adressbücher gegen einen eigenen sctgdesk-server mit nachgestelltem Anmeldedienst. Noch nicht geprüft: eine Gegenstelle mit Windows, ein
+**Stand 23.12.2026:** Fernsteuerung, Dateien und Terminal sind unter Linux gegen einen eigenen Testserver (`hbbs`/`hbbr`) und eine Gegenstelle mit RustDesk 1.5.5 für Linux geprüft, Anmeldung,
+Geräteliste und Adressbücher gegen einen eigenen sctgdesk-server mit nachgestelltem Anmeldedienst. Noch nicht geprüft: Dateien und Terminal unter Windows, eine Gegenstelle mit Windows, ein
 echtes Keycloak und ein RustDesk-Server Pro (nur gegen den mitgelieferten Simulator).
 Einzelheiten: [docs/KERN.md](docs/KERN.md) (eingebaute Sitzung), [docs/RUSTDESK.md](docs/RUSTDESK.md) (Tresor, Server, Client).
 
@@ -283,7 +294,9 @@ Knöpfe „Ja“ und „Nein“.
 | Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Einstellungen, Reiter RDP | `optRdpSystem`, `optRdpBuiltin`, `cmbDefaultCredentialRdp`, `btnApply` |
 | Einstellungen, Reiter RustDesk | `chkUseRustDesk` (ausgeschaltet gibt es die übrigen Felder nicht), `txtRustDeskServer`, `chkRustDeskHttp`, `btnRustDeskLogin` (bei mehreren Anmeldediensten `btnRustDeskLogin:<Dienst>`), `btnRustDeskLoginCancel`, `btnRustDeskLoginForm`, `txtRustDeskUser`, `txtRustDeskPassword`, `btnRustDeskPasswordLogin`, `lblRustDeskLogin`, `txtRustDeskToken`, `txtRustDeskIdServer`, `txtRustDeskRelay`, `txtRustDeskKey`, `chkRustDeskRelay`, `txtRustDeskClient`, `btnApply` |
-| Sitzungsfenster (eigener Prozess) | `lblSessionState`, `cmbZoom`, `optDisplay1` … `optDisplay4` (ab fünf Bildschirmen `cmbDisplay`), `btnCtrlAltDel`, `chkClipboard`, `btnFullscreen`, `btnDisconnect`; im Vollbild zusätzlich `btnMinimize` und bei eingeklappter Leiste `btnShowBar`; Anmeldung: `txtRemotePassword` bzw. `txtRemoteCode`, `btnLogin`, `btnCancel`; Fehler: `btnReconnect`, `btnRelay`, `btnClose`; unverschlüsselt: `btnInsecure`, `btnCancel` |
+| Sitzungsfenster (eigener Prozess) | `lblSessionState`, `cmbZoom`, `optDisplay1` … `optDisplay4` (ab fünf Bildschirmen `cmbDisplay`), `btnCtrlAltDel`, `chkClipboard`, `btnFullscreen`, `btnDisconnect`; im Vollbild zusätzlich `btnMinimize` und bei eingeklappter Leiste `btnShowBar`; Anmeldung: `txtRemotePassword` bzw. `txtRemoteCode`, `btnLogin`, `btnCancel`; Fehler: `btnReconnect`, `btnRelay`, `btnClose`; unverschlüsselt: `btnInsecure`, `btnCancel`; anderer Schlüssel: `lblOldKey`, `lblNewKey`, `btnTrustKey`, `btnCancel`; am Gerät angenommen: `btnContinue`; Windows-Sitzung wählen: `optSession<Nummer>`, `btnCancel`. Anmeldung und Rückfragen sind in den beiden folgenden Fenstern dieselben |
+| Dateifenster (eigener Prozess) | `lblSessionState`, `chkHidden`, `btnDisconnect`; je Seite mit der Endung `Local` (dieser PC) oder `Remote` (Gerät): `txtPath…`, `btnUp…`, `btnHome…`, `btnNewFolder…`, `btnReload…`, `row…` (je Eintrag), `lblCount…`; `btnUpload`, `btnDownload`; Aufträge: `lblJobs`, `rowJob`, `btnCancelJob`, `btnClearJobs`; vorhandene Datei: `lblOverwritePath`, `chkOverwriteAll`, `btnReplace`, `btnSkip`, `btnCancelJob`; Löschen: `lblDeletePlace`, `lblDeleteNames`, `btnConfirmDelete`, `btnCancel`; Name: `txtName`, `btnOk`, `btnCancel`; Schließen während einer Übertragung: `btnLeave`, `btnCancel` |
+| Terminalfenster (eigener Prozess) | `lblSessionState`, `paneTerminal`, `lblShellTitle`, `lblNotice`, `btnPaste`, `btnCopy`, `btnDisconnect`; mehrere Zeilen einfügen: `btnConfirmPaste`, `btnCancel`; Shell beendet: `lblMessageText`, `btnNewShell`, `btnClose` |
 | Annahmefenster der Freigabe (eigener Prozess) | `lblHostPeer`, `lblHostPeerId`, `btnHostAccept`, `btnHostReject`, `btnHostClose` |
 | Geräte vom RustDesk-Server | `txtDeviceSearch`, `btnDeviceReload`, `chkDeviceAll`, `chkDeviceNew`, `lblDeviceCount`, `deviceItem:<RustDesk-ID>`, `txtDeviceFolder`, `chkDeviceSubfolders`, `lblDeviceNote`, `btnDeviceTake`, `btnDeviceSync`, `btnDeviceSettings` (nur ohne Einrichtung oder bei einem Fehler), `btnClose` |
 | Aus Remote Manager übernehmen | `btnTakeoverOpen`, `txtTakeoverPath` (geladene Datei: `lblTakeoverSource`), `txtTakeoverPassword`, `chkTakeoverSettings` (beim ersten Start `chkTakeoverRemember`), `btnTakeover` |
@@ -338,7 +351,7 @@ Nur unter Windows wirksame Optionen (WebAuthn, Kamera, .rdp-Zeilen …) werden u
 ./build-windows-wsl.sh
 ```
 
-Das läuft in WSL oder unter Linux (zig und `cargo-zigbuild`, kein Visual Studio); die nötigen Werkzeuge nennt [docs/KERN.md](docs/KERN.md) §4.
+Das läuft in WSL oder unter Linux (zig und `cargo-zigbuild`, kein Visual Studio); die nötigen Werkzeuge nennt [docs/KERN.md](docs/KERN.md) §5.
 Ergebnis: `dist\windows\remote-manager-integriert.exe`, `-ssh.exe` und `-cli.exe` (alle im selben Ordner lassen).
 Direkt unter Windows lässt sich diese Fassung nicht mehr bauen: Der Sitzungskern braucht C-Bibliotheken, die das Skript selbst übersetzt.
 Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManagerIntegriert-Setup-<Version>.exe`. Nach Änderungen an
@@ -361,7 +374,7 @@ RM_RDP_LIVE=1 cargo test --test rdp_live     # Windows: echter mstsc-Start gegen
 RM_WRITE_ICON=1 cargo test --test icon      # packaging/remote-manager-integriert.png nach Änderungen an src/icon.rs neu schreiben
 ```
 
-Die Tests des Sitzungskerns und des Sitzungsfensters laufen nur als Windows-Programme, siehe [docs/KERN.md](docs/KERN.md) §6.
+Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP-Fensters (`cargo test` in `rdp/`) und der Fenster gegen einen eigenen Testaufbau: [docs/KERN.md](docs/KERN.md) §7.
 
 ## Aufbau
 
@@ -371,10 +384,10 @@ Die Tests des Sitzungskerns und des Sitzungsfensters laufen nur als Windows-Prog
   `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
   `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
-- `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
+- `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager-integriert.png`)
 - `src/bin/remote-manager-integriert-ssh.rs`: SSH-Helfer im Terminal
-- `kern/`: eingebauter RustDesk-Kern (steuern und diesen PC freigeben), siehe [docs/KERN.md](docs/KERN.md); neue RustDesk-Version einbinden: dort §5
+- `kern/`: eingebauter RustDesk-Kern (steuern und diesen PC freigeben), siehe [docs/KERN.md](docs/KERN.md); neue RustDesk-Version einbinden: dort §6
 
 ## Lizenz
 

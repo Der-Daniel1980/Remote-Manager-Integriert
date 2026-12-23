@@ -1,7 +1,7 @@
 # RustDesk-Anbindung
 
-„Verbinden“ öffnet unter Windows das eingebaute Sitzungsfenster, beschrieben in [KERN.md](KERN.md). Hier stehen die Felder im Tresor, der Start
-des **installierten Clients** (Dateien, Terminal, unter Linux auch „Verbinden“) sowie Geräteliste und Adressbücher über die API des
+„Verbinden“, „Dateien“ und „Terminal“ öffnen unter Windows und Linux (x86_64) eingebaute Fenster, beschrieben in [KERN.md](KERN.md). Hier stehen die Felder im
+Tresor, der Start des **installierten Clients** (auf Wunsch und für Geräte mit IP-Adresse oder `ID@Server`) sowie Geräteliste und Adressbücher über die API des
 RustDesk-Servers (Pro).
 
 ## 1. Tresor
@@ -25,11 +25,14 @@ Geräte mit anderen IDs lässt auch die Geräteliste aus.
 
 ## 2. Start des installierten Clients
 
+Nötig ist er nur noch für „Im installierten RustDesk öffnen“, für „Dateien“ und „Terminal“ zu einer IP-Adresse oder `ID@Server` und auf Prozessoren ohne
+eingebauten Kern (dort für alles). Welches Programm eine Aktion öffnet, entscheidet `session::kind_for`.
+
 | Aktion | Aufruf |
 |---|---|
-| „Im installierten RustDesk öffnen“, unter Linux „Verbinden“ | `rustdesk --connect <ID>` |
-| Dateien | `rustdesk --file-transfer <ID>` |
-| Terminal | `rustdesk --terminal <ID>` (ab Client 1.4.3; ältere Clients kennen es nicht) |
+| „Im installierten RustDesk öffnen“, ohne eingebauten Kern auch „Verbinden“ | `rustdesk --connect <ID>` |
+| Dateien (IP-Adresse, `ID@Server`) | `rustdesk --file-transfer <ID>` |
+| Terminal (IP-Adresse, `ID@Server`) | `rustdesk --terminal <ID>` (ab Client 1.4.3; ältere Clients kennen es nicht) |
 
 - **Nie ein Kennwort:** `--password` stünde in der Prozessliste. RustDesk fragt selbst, oder das Gerät bestätigt die Verbindung.
 - **Pfad:** der eingestellte, sonst automatisch gesucht. Windows: Installationsordner aus der Registrierung, `Program Files`,
