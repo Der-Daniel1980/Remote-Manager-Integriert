@@ -54,6 +54,9 @@ ok "Anfrage kommt an" connect || for _ in 1 2 3; do connect && break; done
 picture "$A" 1-frage
 ok "Annehmen" button RustDesk-Anfrage 60; sleep 3
 ok "angenommen" accepted
+# der Gast war beim Kennwort: Tasten gehen erst nach „Weiter“ an diesen PC
+g type --delay 60 'geheim'; sleep 0.7; ok "vor „Weiter“ keine Taste" test ! -s getippt
+g mousemove 872 536 click 1; sleep 0.7
 g mousemove 300 300 click 1; sleep 0.7; g type --delay 60 'Hallo Welt'; g key Return; sleep 1
 ok "Maus und Tastatur" grep -qx "Hallo Welt" getippt
 picture "$A" 2-host; picture "$B" 2-gast

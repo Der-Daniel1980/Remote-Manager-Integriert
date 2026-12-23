@@ -37,6 +37,10 @@ static class Setup
     {
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteManagerIntegriert"); }
     }
+    static string LocalDir
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteManagerIntegriert"); }
+    }
     // Nur eigene Namen: die Verknüpfungen des Remote Managers ohne RustDesk („Remote Manager.lnk“) bleiben unberührt.
     // Zweiter Name, falls unter dem ersten schon die Verknüpfung eines anderen Programms liegt.
     static readonly string[] LinkNames = { "Remote Manager Integriert.lnk", "Remote Manager Integriert (2).lnk" };
@@ -137,6 +141,9 @@ static class Setup
     {
         string dir = Path.GetFullPath(o.Dir).TrimEnd(new[] { '\\' });
         RequireClosed(dir);
+        // „docs“ und „licenses“ entfernt die Deinstallation im Ganzen: In einem Ordner mit fremden Dateien ginge womöglich deren Inhalt mit
+        if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length > 0 && !File.Exists(Path.Combine(dir, MainExe)) && !File.Exists(Path.Combine(dir, "Uninstall.exe")))
+            throw new Exception("Der Ordner enthält schon andere Dateien. Bitte einen leeren oder neuen Ordner wählen:\n" + dir);
         Directory.CreateDirectory(dir);
         RemoveLeftovers(dir);
         log("Entpacke Programmdateien …");
@@ -250,15 +257,21 @@ static class Setup
                     catch (Exception) { if (i >= 20) throw; Thread.Sleep(250); }
                 }
             });
-        foreach (string sub in Folders) Try(errors, () => { string p = Path.Combine(dir, sub); if (Directory.Exists(p)) Directory.Delete(p, true); });
+        foreach (string sub in Folders)
+            Try(errors, () =>
+            {
+                var d = new DirectoryInfo(Path.Combine(dir, sub));
+                // eine Verknüpfung nur selbst entfernen, nicht das, was dahinter liegt
+                if (d.Exists) d.Delete((d.Attributes & FileAttributes.ReparsePoint) == 0);
+            });
         RemoveLeftovers(dir);
         Try(errors, () => { if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir); });
 
         // temporäre Kopie nach dem Ende löschen
-        Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 >nul & del \"" + self + "\"") { CreateNoWindow = true, UseShellExecute = false });
+        Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c \"\"" + Path.Combine(Environment.SystemDirectory, "ping.exe") + "\" 127.0.0.1 -n 3 >nul & del \"" + self + "\"\"") { CreateNoWindow = true, UseShellExecute = false });
         if (!silent)
         {
-            if (errors.Count == 0) MessageBox.Show("Remote Manager Integriert wurde deinstalliert.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (errors.Count == 0) MessageBox.Show("Remote Manager Integriert wurde deinstalliert.\n\nErhalten bleiben der Tresor und die auf diesem PC gemerkten Einstellungen (dazu gehört das automatische Entsperren):\n" + VaultDir + "\n" + LocalDir + "\n\nWird der PC weitergegeben, bitte auch diese Ordner und die Einträge des Programms in der Anmeldeinformationsverwaltung löschen.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             else MessageBox.Show("Nicht alles konnte entfernt werden:\n\n" + string.Join("\n", errors.ToArray()), AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         return errors.Count == 0 ? 0 : 2;
@@ -333,6 +346,11 @@ class SetupForm : Form
         opts.Dir = dirBox.Text.Trim(new[] { ' ', '"' });
         opts.Desktop = desktop.Checked; opts.Start = start.Checked;
         if (opts.Dir.Length < 4 || !Path.IsPathRooted(opts.Dir)) { MessageBox.Show(this, "Bitte einen vollständigen Ordnerpfad angeben.", Text); return; }
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\", full;
+        try { full = Path.GetFullPath(opts.Dir); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, Text); return; }
+        if (!full.StartsWith(profile, StringComparison.OrdinalIgnoreCase)
+            && MessageBox.Show(this, "Der Ordner liegt außerhalb deines Benutzerprofils. Dort können je nach Einstellung auch andere Benutzer dieses PCs Dateien ändern und so das Programm austauschen, dem du Kennwörter anvertraust.\n\nTrotzdem hier installieren?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         SetBusy(true);
         var t = new Thread(() =>
         {

@@ -91,3 +91,16 @@ pub fn sibling_exe(name: &str) -> PathBuf {
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     dir.join(file)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn network_paths_in_every_spelling() {
+        for path in [r"\\pc\c$\k", "//pc/k", r"\/pc\k", r" \\pc\k", r"\\?\UNC\pc\k", r"\??\UNC\pc\k", "/??/UNC/pc/k"] {
+            assert!(super::is_network_path(path), "{path}");
+        }
+        for path in [r"C:\Benutzer\k", "/home/ich/k", r"\Benutzer\k", "k", ""] {
+            assert!(!super::is_network_path(path), "{path}");
+        }
+    }
+}

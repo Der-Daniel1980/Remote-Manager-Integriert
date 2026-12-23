@@ -14,11 +14,7 @@ src/clipboard_file.rs
 src/audio_resampler.rs
 src/trusted_devices
 src/hbbs_http/http_client.rs
-src/platform/mobile_wheel.rs
 src/platform/windows/keyboard.rs
-src/update_hash.rs
-src/update_metadata.rs
-src/update_metadata
 src/lang/en.rs
 src/lang/de.rs
 libs/hbb_common

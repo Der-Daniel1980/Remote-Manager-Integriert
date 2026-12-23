@@ -13,9 +13,6 @@ pub(super) fn decrement_active_display_count() -> usize {
 pub(super) fn ensure_inited() -> ResultType<()> {
     Ok(())
 }
-pub(super) async fn check_init() -> ResultType<()> {
-    Ok(())
-}
 pub(super) fn is_inited() -> Option<Message> {
     None
 }
@@ -28,7 +25,4 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
 pub(super) fn try_close_portal_session() {}
 pub(super) fn get_capturer_for_display(_display: usize) -> ResultType<super::video_service::CapturerInfo> {
     bail!("Wayland ist nicht enthalten")
-}
-pub fn common_get_error() -> String {
-    String::new()
 }

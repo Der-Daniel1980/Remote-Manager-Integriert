@@ -2,8 +2,6 @@
 use hbb_common::{tokio::sync::oneshot, ResultType};
 
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
-pub const TURN_OFF_OTHER_ID: &str = "";
-pub const NO_PHYSICAL_DISPLAYS: &str = "";
 pub const PRIVACY_MODE_IMPL_WIN_MAG: &str = "privacy_mode_impl_mag";
 pub const PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY: &str = "privacy_mode_impl_virtual_display";
 

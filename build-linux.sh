@@ -34,9 +34,10 @@ if [[ "$(uname -m)" == x86_64 ]]; then
     # C-Bibliotheken des Sitzungskerns (Bild und Ton); fertige werden nicht neu gebaut
     export RM_KERN_BAU="${RM_KERN_BAU:-$HOME/.cache/rm-kern}"
     export VCPKG_ROOT="$RM_KERN_BAU"
+    mkdir -p "$RM_KERN_BAU"
     echo "Baue die Bild- und Tonbibliotheken (nur beim ersten Mal, einige Minuten) …"
-    if ! JOBS="${CARGO_BUILD_JOBS:-$(nproc)}" kern/native/bauen.sh linux > "${TMPDIR:-/tmp}/rm-kern-bau.log" 2>&1; then
-        tail -20 "${TMPDIR:-/tmp}/rm-kern-bau.log"
+    if ! JOBS="${CARGO_BUILD_JOBS:-$(nproc)}" kern/native/bauen.sh linux > "$RM_KERN_BAU/bau.log" 2>&1; then
+        tail -20 "$RM_KERN_BAU/bau.log"
         exit 1
     fi
 fi

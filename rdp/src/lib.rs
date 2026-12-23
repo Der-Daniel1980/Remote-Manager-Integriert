@@ -227,10 +227,6 @@ impl Session {
     pub fn gateway_login(&self) -> Option<&str> {
         self.plan.gateway.as_deref().filter(|_| self.plan.gateway_login)
     }
-    /// Feste Größe der Sitzung statt der des Fensters
-    pub fn fixed_size(&self) -> Option<(u16, u16)> {
-        self.plan.fixed
-    }
     pub fn starts_fullscreen(&self) -> bool {
         self.plan.fullscreen
     }

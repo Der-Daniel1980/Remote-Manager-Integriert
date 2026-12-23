@@ -22,8 +22,6 @@ mod rendezvous_mediator;
 mod server;
 mod trusted_devices;
 mod ui_session_interface;
-mod update_hash;
-mod update_metadata;
 
 // ---- eigener Ersatz ----
 #[path = "../../ersatz/extras.rs"]

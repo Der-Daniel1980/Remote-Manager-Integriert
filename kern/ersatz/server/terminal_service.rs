@@ -20,9 +20,6 @@ pub fn generate_service_id() -> String {
 pub fn is_service_specified_user(_id: &str) -> Option<bool> {
     None
 }
-pub fn get_terminal_session_count(_zombies: bool) -> usize {
-    0
-}
 pub fn set_persistent(_id: &str, _on: bool) -> ResultType<()> {
     bail!("Terminal ist nicht enthalten")
 }
@@ -37,5 +34,4 @@ impl TerminalServiceProxy {
     pub fn handle_action(&mut self, _action: &TerminalAction) -> ResultType<Option<TerminalResponse>> {
         bail!("Terminal ist nicht enthalten")
     }
-    pub fn on_disconnect(&self) {}
 }

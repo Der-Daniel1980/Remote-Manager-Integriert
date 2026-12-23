@@ -90,11 +90,13 @@ pub mod ablage {
     const EXCEL: &str = "XML Spreadsheet";
     /// Beim Freigeben dieses PCs: nur Text
     pub const HOST_FORMATS: &[Format] = &[Format::Text, Format::Special(OWNER)];
-    /// So kennzeichnen Passwortverwaltungen – auch unser Hauptfenster –, was nicht in Verläufe und fremde Programme soll
+    /// So kennzeichnen Passwortverwaltungen – auch unser Hauptfenster –, was nicht in Verläufe und fremde Programme soll.
+    /// Der Text steht nur dabei, damit die Abfrage gelingt: Manche Programme beantworten jede Frage nach einem Format mit ihrem Text, und
+    /// eine Abfrage, bei der alle Formate scheitern, gilt als Fehler.
     #[cfg(windows)]
-    pub const SECRET: &[Format] = &[Format::Special("ExcludeClipboardContentFromMonitorProcessing"), Format::Special("CanIncludeInClipboardHistory")];
+    pub const SECRET: &[Format] = &[Format::Text, Format::Special("ExcludeClipboardContentFromMonitorProcessing"), Format::Special("CanIncludeInClipboardHistory")];
     #[cfg(not(windows))]
-    pub const SECRET: &[Format] = &[Format::Special("x-kde-passwordManagerHint")];
+    pub const SECRET: &[Format] = &[Format::Text, Format::Special("x-kde-passwordManagerHint")];
 
     /// `found`: was von [`SECRET`] in der Zwischenablage liegt
     pub fn secret(found: &[ClipboardData]) -> bool {

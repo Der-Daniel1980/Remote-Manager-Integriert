@@ -436,10 +436,6 @@ impl VaultData {
         if kind == RDP { &self.rdp_defaults } else { &self.ssh_defaults }
     }
 
-    pub fn defaults_for_mut(&mut self, kind: &str) -> &mut Vec<Setting> {
-        if kind == RDP { &mut self.rdp_defaults } else { &mut self.ssh_defaults }
-    }
-
     pub fn groups(&self) -> Vec<String> {
         let set: BTreeSet<String> = self.connections.iter().map(|c| c.group.clone()).filter(|g| !g.is_empty()).collect();
         set.into_iter().collect()
