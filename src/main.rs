@@ -1,4 +1,4 @@
-// Remote Manager Integriert – RDP, SSH & RustDesk (Windows + Linux/KDE)
+// Remote Manager Integriert – RDP, SSH und (als Modul) RustDesk (Windows + Linux/KDE)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
@@ -8,25 +8,25 @@ mod pmui;
 mod rdpui;
 mod rdui;
 mod icon;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod anmeldung;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod dateien;
-#[cfg(sitzungskern)]
+#[cfg(any(rustdesk_kern, rdp_kern))]
 mod fernbild;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod hostrun;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod hostwin;
-#[cfg(sitzungskern)]
+#[cfg(ki_kern)]
 mod kibild;
-#[cfg(sitzungskern)]
+#[cfg(ki_kern)]
 mod kisitzung;
-#[cfg(sitzungskern)]
+#[cfg(rdp_kern)]
 mod rdpwin;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod sessionui;
-#[cfg(sitzungskern)]
+#[cfg(rustdesk_kern)]
 mod terminal;
 mod widgets;
 
@@ -41,25 +41,25 @@ fn main() {
     }
 
     // Fenster einer eingebauten RustDesk-Sitzung: eigener Prozess, ohne Tresor
-    #[cfg(sitzungskern)]
+    #[cfg(rustdesk_kern)]
     if args.get(1).is_some_and(|a| a == rmcore::session::SWITCH) {
         return sessionui::run();
     }
-    #[cfg(sitzungskern)]
+    #[cfg(rdp_kern)]
     if args.get(1).is_some_and(|a| a == rmcore::rdpsession::SWITCH) {
         return rdpwin::run();
     }
     // Sitzung ohne Fenster für Claude
-    #[cfg(sitzungskern)]
+    #[cfg(ki_kern)]
     if args.get(1).is_some_and(|a| a == rmcore::ki::SWITCH) {
         return kisitzung::run();
     }
     // Diesen PC freigeben: der Prozess dafür und seine Fenster
-    #[cfg(sitzungskern)]
+    #[cfg(rustdesk_kern)]
     if args.get(1).is_some_and(|a| a == rmcore::host::SWITCH) {
         return hostrun::run();
     }
-    #[cfg(sitzungskern)]
+    #[cfg(rustdesk_kern)]
     if args.get(1).is_some_and(|a| a == rmcore::host::WINDOW_SWITCH) {
         return hostwin::run();
     }

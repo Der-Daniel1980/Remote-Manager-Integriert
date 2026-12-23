@@ -103,7 +103,7 @@ Werkzeuge: `git`, `perl`, `python3`, `patch`, `cmake`, `ninja`, `make`, `nasm`, 
 `rustup target add x86_64-pc-windows-gnu` und `cargo install --locked cargo-zigbuild`.
 
 ```bash
-./build-windows-wsl.sh      # baut beim ersten Mal auch die C-Bibliotheken; Ergebnis in dist/windows
+./build-windows-wsl.sh      # baut beim ersten Mal auch die C-Bibliotheken; Ergebnis in dist/windows; mit „mit“ nur diese Fassung, ohne Angabe auch die ohne RustDesk
 ```
 
 `RM_KERN_BAU` nennt den Ordner für die C-Bibliotheken (Vorgabe `~/.cache/rm-kern`), `CARGO_BUILD_JOBS` begrenzt die gleichzeitigen
@@ -111,7 +111,7 @@ Aufgaben (Vorgabe 8; mit weniger als 16 GB Arbeitsspeicher kleiner wählen). Lie
 
 **Für Linux** (x86_64): `./build-linux.sh`, mit dem Compiler des Systems, ohne zig. Fehlende Pakete nennt das Skript mit dem passenden Befehl.
 Es baut die C-Bibliotheken mit `kern/native/bauen.sh linux` in denselben Ordner. Auf anderen Prozessoren entsteht das Programm ohne Kern
-(`cfg(sitzungskern)` aus `build.rs`); „Verbinden“ öffnet dort den installierten RustDesk-Client.
+(`cfg(rustdesk_kern)` aus `build.rs`, siehe [MODULE.md](MODULE.md)); „Verbinden“ öffnet dort den installierten RustDesk-Client.
 
 Nur für Linux gibt es `kern/ersatz/linux.rs` (Ersatz für PulseAudio und Bildschirmaufnahme) und `kern/xdo` (lädt `libxdo` erst, wenn
 jemand diesen PC steuert, damit niemand sie sonst installieren muss). Zum Bauen kommen `libxcb-shm0-dev` und `libxcb-randr0-dev` dazu.

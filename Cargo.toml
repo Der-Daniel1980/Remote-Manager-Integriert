@@ -1,6 +1,6 @@
 [package]
 name = "remote-manager-integriert"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (RDP mit mstsc, FreeRDP oder eingebaut)"
@@ -21,6 +21,16 @@ path = "src/bin/remote-manager-integriert-ssh.rs"
 [[bin]]
 name = "remote-manager-integriert-cli"
 path = "src/bin/remote-manager-integriert-cli.rs"
+
+# Module: eine Fassung ohne RustDesk entsteht mit  --no-default-features --features rdp,mcp  (docs/MODULE.md)
+[features]
+default = ["rustdesk", "rdp", "mcp"]
+# RustDesk-Kern, Fenster für Fernsteuerung, Dateien und Terminal, Freigabe dieses PCs, Geräteliste
+rustdesk = ["dep:rm-kern", "dep:alacritty_terminal"]
+# RDP im eigenen Fenster mit IronRDP; ohne dieses Modul startet mstsc bzw. FreeRDP
+rdp = ["dep:rm-rdp", "dep:bytemuck"]
+# Claude-Zugriff (docs/CLAUDE-ZUGRIFF.md)
+mcp = ["dep:image"]
 
 [dependencies]
 aes = "0.9.4"
@@ -44,15 +54,15 @@ zeroize = "1.9.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Sitzungskern aus RustDesk, Version in kern/STAND (docs/KERN.md). Dieselbe Bedingung steht in build.rs (cfg „sitzungskern“)
+# Sitzungskern aus RustDesk, Version in kern/STAND (docs/KERN.md), und RDP mit IronRDP. Dieselbe Bedingung steht in build.rs
 [target.'cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))'.dependencies]
-rm-kern = { path = "kern" }
-rm-rdp = { path = "rdp" }
+rm-kern = { path = "kern", optional = true }
+rm-rdp = { path = "rdp", optional = true }
 # Terminalfenster (src/terminal.rs): Zustand des Bildschirms und Steuerzeichen; Shell und Fenster kommen nicht daher
-alacritty_terminal = "0.26.0"
-bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+alacritty_terminal = { version = "0.26.0", optional = true }
+bytemuck = { version = "1", optional = true, features = ["extern_crate_alloc"] }
 # Bildschirmfotos für Claude verkleinern und packen (src/kibild.rs)
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", optional = true, default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]

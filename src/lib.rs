@@ -4,6 +4,7 @@
 
 pub mod cli;
 pub mod cmdline;
+pub mod fassung;
 pub mod freerdp;
 pub mod host;
 pub mod http;

@@ -1,6 +1,7 @@
 // RemoteManagerIntegriert-Setup.exe / Uninstall.exe (gleiche Quelle; Uninstall mit /define:UNINSTALLER).
 // Installation pro Benutzer, ohne Administratorrechte, nach %LOCALAPPDATA%\Programs\RemoteManagerIntegriert.
 // Optionen: /S = still (Standardwerte), /D=<Ordner>, /NOSTART, /NODESKTOP, /NOSTARTMENU
+// Fassung ohne RustDesk: /define:OHNE_RUSTDESK. Gleicher Ordner und gleicher Eintrag unter „Apps“ – die eine Fassung ersetzt die andere.
 // Der Tresor (%APPDATA%\RemoteManagerIntegriert) wird weder von der Installation noch von der Deinstallation angefasst.
 using System;
 using System.Collections.Generic;
@@ -23,6 +24,11 @@ static class Setup
 {
     public const string Version = "0.0.0";
     const string AppName = "Remote Manager Integriert";
+#if OHNE_RUSTDESK
+    public const string Edition = " (ohne RustDesk)", Kinds = "RDP- und SSH-Verbindungen verwalten";
+#else
+    public const string Edition = "", Kinds = "RDP-, SSH- und RustDesk-Verbindungen verwalten";
+#endif
     const string MainExe = "remote-manager-integriert.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteManagerIntegriert";
     // Alles, was die Installation in den Programmordner legt – nur das entfernt die Deinstallation wieder
@@ -174,7 +180,7 @@ static class Setup
 
         using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
-            k.SetValue("DisplayName", AppName);
+            k.SetValue("DisplayName", AppName + Edition);
             k.SetValue("DisplayVersion", Version);
             k.SetValue("Publisher", AppName);
             k.SetValue("DisplayIcon", exe + ",0");
@@ -202,7 +208,7 @@ static class Setup
             {
                 t.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { exe });
                 t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { dir });
-                t.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "RDP-, SSH- und RustDesk-Verbindungen verwalten" });
+                t.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { Kinds });
                 t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { exe + ",0" });
                 t.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
             });
@@ -299,7 +305,7 @@ class SetupForm : Form
     {
         opts = o;
         SuspendLayout();
-        Text = "Remote Manager Integriert " + Setup.Version + " installieren";
+        Text = "Remote Manager Integriert " + Setup.Version + Setup.Edition + " installieren";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -311,7 +317,7 @@ class SetupForm : Form
         try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
 
         var title = new Label { Text = "Remote Manager Integriert", Font = new Font("Segoe UI Semibold", 18f), AutoSize = true, Location = new Point(16, 12) };
-        var sub = new Label { Text = "RDP-, SSH- und RustDesk-Verbindungen verwalten – Version " + Setup.Version, ForeColor = Color.DimGray, AutoSize = true, Location = new Point(20, 52) };
+        var sub = new Label { Text = Setup.Kinds + " – Version " + Setup.Version, ForeColor = Color.DimGray, AutoSize = true, Location = new Point(20, 52) };
         var lbl = new Label { Text = "Installationsordner (keine Administratorrechte nötig):", AutoSize = true, Location = new Point(20, 92) };
         dirBox.SetBounds(20, 116, 420, 26); dirBox.Text = o.Dir;
         browseBtn.Text = "Ändern …"; browseBtn.SetBounds(450, 115, 90, 28);
@@ -323,7 +329,7 @@ class SetupForm : Form
         desktop.Text = "Verknüpfung auf dem Desktop"; desktop.Checked = o.Desktop; desktop.SetBounds(20, 158, 500, 24);
         start.Text = "Nach der Installation starten"; start.Checked = o.Start; start.SetBounds(20, 184, 500, 24);
         status.SetBounds(20, 222, 520, 22); status.ForeColor = Color.DimGray;
-        status.Text = "Ein vorhandener Tresor bleibt unverändert.";
+        status.Text = "Ein vorhandener Tresor bleibt unverändert, auch beim Wechsel mit oder ohne RustDesk.";
         installBtn.Text = "Installieren"; installBtn.SetBounds(330, 260, 110, 32);
         cancelBtn.Text = "Abbrechen"; cancelBtn.SetBounds(450, 260, 90, 32);
         cancelBtn.Click += (s, e) => Close();

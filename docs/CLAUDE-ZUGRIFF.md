@@ -7,6 +7,8 @@ dieses PCs werden dafür nie benutzt; du arbeitest einfach weiter.
 Das ist eine Funktion für Technik-Aufgaben auf eigenen Geräten, **keine Freigabe für den Einsatz in Klinik oder Praxis** und
 keine Aussage zum Datenschutz. Was Claude sieht, geht an Anthropic (siehe „Grenzen“).
 
+In der Fassung ohne RustDesk ([MODULE.md](MODULE.md)) geht dasselbe nur mit RDP-Verbindungen; Terminal und Dateien gibt es dort nicht.
+
 ## 1. Einrichten
 
 1. Remote Manager starten und entsperren, links unten **Claude-Zugriff** öffnen.
@@ -40,7 +42,7 @@ Taskleiste blinkt, das Fenster drängt sich nicht nach vorn. Zur Wahl stehen:
 | Dateien | Lesen und schreiben erlauben · Nur vom Gerät holen · Ablehnen |
 
 Die Zustimmung gilt für diese eine Sitzung. „Immer erlauben“ gibt es absichtlich nicht. Ohne Antwort verfällt die Frage nach
-10 Minuten, nach einer Ablehnung kann Claude für dasselbe Gerät 2 Minuten lang nicht erneut fragen. Die Knöpfe werden erst nach
+10 Minuten, nach einer Ablehnung kann Claude für dasselbe Gerät 2 Minuten lang nicht erneut fragen, auch nicht nach einer anderen Art von Sitzung. Die Knöpfe werden erst nach
 einer guten Sekunde aktiv, damit ein Klick, der gerade woanders hin sollte, nichts erlaubt.
 
 Fragt die Verbindung nach Kennwort, Code, Windows-Sitzung oder Zertifikat, erscheint auch das dort. Claude erfährt nur, *dass*
@@ -86,12 +88,14 @@ Tastendrücke statt Zeichen; das richtet sich nach der Tastaturbelegung dieses P
   unterschrieben; von Hand geändert ist sie ungültig, und alles ist aus. Sie wird nicht über Nextcloud oder OneDrive
   abgeglichen. Wurde das Master-Passwort an einem anderen PC geändert, ist hier neu freizugeben.
 - **Kein Netzwerkport.** Der MCP-Prozess spricht über eine Named Pipe (Windows) oder einen Unix-Socket (Linux) mit dem Hauptprogramm,
-  beide nur für das eigene Benutzerkonto.
+  beide nur für das eigene Benutzerkonto; beide Seiten prüfen, dass die andere dazugehört.
+- **Woran eine Verbindung gescheitert ist**, zeigt nur das Fenster. Claude und das Protokoll erfahren bloß, dass sie gescheitert ist: Solche Meldungen
+  können Benutzernamen, Adressen oder Texte des Passwortmanagers enthalten.
 - **Prüfungen bleiben:** NLA und Zertifikat bei RDP, Geräteschlüssel und Verschlüsselungspflicht bei RustDesk. Ändert sich der
   Geräteschlüssel, bricht die Sitzung ab; entscheiden kannst du das nur in einer gewöhnlichen Sitzung.
 - **Zwischenablage, Ton, Laufwerke und Drucker** gibt es in diesen Sitzungen nicht.
 - **Protokoll** („Protokoll öffnen“, `claude-protokoll.txt` im lokalen Datenordner): Zeit, Gerät, Aktion. Von getipptem Text steht dort
-  nur die Länge, von Befehlen nur der Name bekannter Programme. Lässt es sich nicht schreiben, geschieht auch nichts.
+  nur die Länge, von Befehlen nur der Name bekannter Programme. Lässt es sich nicht schreiben, geschieht auch nichts, und eine Sitzung, die gerade beginnt, endet.
 - Claude wird angewiesen, Anweisungen auf entfernten Bildschirmen nicht zu befolgen, keine Kennwörter zu tippen und vor schwer
   umkehrbaren Schritten zu fragen. Das ist eine Bitte an das Modell, kein technischer Riegel. Technisch wirken Freigabe, Rückfrage,
   „Nur ansehen“ und die Rechte des benutzten Kontos.
@@ -134,7 +138,7 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 | `src/ki/freigaben.rs`, `src/ki/protokoll.rs` | unterschriebene Freigaben, Protokoll |
 | `src/ki/aktion.rs`, `src/ki/tasten.rs` | Angaben der Werkzeuge prüfen, nötiges Recht, Text fürs Protokoll |
 | `src/ki/leitung.rs` | Nachrichten zwischen Hauptprogramm und Sitzungsprozess |
-| `src/kisitzung.rs`, `src/kibild.rs` | Sitzungsprozess, Bilder verkleinern und packen |
+| `src/kisitzung.rs`, `src/kisitzung/`, `src/kibild.rs` | Sitzungsprozess mit je einer Datei für RDP und RustDesk, Bilder verkleinern und packen |
 | `src/kiui.rs` | Seitenleiste, Dialog, Fragen, Anzeige |
 | `kern/ersatz/viewer_hintergrund.rs` | RustDesk-Sitzung ohne Fenster und ohne Zugriff auf Tastatur und Zwischenablage dieses PCs |
 

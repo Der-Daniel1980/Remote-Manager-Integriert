@@ -26,6 +26,11 @@ pub struct Params {
     pub note: String,
 }
 
+/// Ist IronRDP in diesem Programm enthalten? (Modul `rdp` unter Windows und Linux auf x86_64, siehe build.rs)
+pub const fn available() -> bool {
+    cfg!(rdp_kern)
+}
+
 /// Name des Programms, das zum System gehört
 pub const SYSTEM_NAME: &str = if cfg!(windows) { "mstsc" } else { "FreeRDP" };
 
@@ -35,7 +40,7 @@ pub fn wanted(o: &Resolved) -> bool {
 }
 
 fn wanted_with(setting: &str, system: impl FnOnce() -> bool) -> bool {
-    crate::session::available() && (setting == "builtin" || !system())
+    available() && (setting == "builtin" || !system())
 }
 
 /// mstsc bzw. FreeRDP auf diesem Rechner, zur Anzeige; None = fehlt oder lässt sich nicht aufrufen
@@ -171,12 +176,12 @@ mod tests {
         crate::model::set_setting(&mut c.options, RDP_CLIENT, Some("system"));
         let o = Resolved::new(&d, &c);
         assert_eq!(o.get(RDP_CLIENT), "builtin");
-        assert_eq!(wanted(&o), crate::session::available());
+        assert_eq!(wanted(&o), available());
     }
 
     #[test]
     fn missing_system_client_falls_back() {
-        let can = crate::session::available();
+        let can = available();
         assert!(!wanted_with("system", || true));
         assert_eq!(wanted_with("system", || false), can);
         assert_eq!(wanted_with("builtin", || true), can);

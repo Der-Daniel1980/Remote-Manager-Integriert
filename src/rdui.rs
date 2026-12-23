@@ -334,7 +334,7 @@ impl TakeoverDlg {
             hint(ui, if self.create.is_some() {
                 "Legt hier einen neuen Tresor an und füllt ihn mit Verbindungen, Zugangsdaten, Ordnern und Einstellungen des bisherigen Remote Managers. Dessen Datei wird nur gelesen; beide Programme führen danach getrennte Tresore."
             } else {
-                "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor einer anderen Fassung des Remote Managers (mit oder ohne RustDesk). Deren Datei wird nur gelesen; die Programme führen danach getrennte Tresore."
+                "Übernimmt Verbindungen, Zugangsdaten und Ordner aus dem Tresor einer der früheren Fassungen des Remote Managers. Deren Datei wird nur gelesen; die Programme führen danach getrennte Tresore."
             });
             ui.add_space(4.0);
             let w = ui.available_width();

@@ -2,10 +2,9 @@
 //! steckt in `rm_rdp`; Bild, Maus und Vollbildleiste teilt es sich mit dem RustDesk-Fenster (`fernbild`).
 
 use crate::dialogs::{error_line, escape_pressed, focused_field, modal};
-use crate::fernbild::{Remote, View, ZOOMS, event_loop, waiting};
+use crate::fernbild::{Button, Modifiers, Mouse, Rect, Remote, View, ZOOMS, event_loop, waiting};
 use crate::widgets::*;
 use eframe::egui::{self, Color32, RichText, TextureOptions};
-use rm_kern::viewer::{Button, Modifiers, Mouse, Rect};
 use rm_rdp::{Cursor, Login, Phase, Session, Size, keys};
 use rmcore::rdpsession::{self, Params};
 use std::time::{Duration, Instant};

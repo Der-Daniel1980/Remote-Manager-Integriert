@@ -3,7 +3,7 @@
 //! Freigabe gilt für Art, Adresse und Port der Verbindung; zeigt sie später woanders hin, ist sie weg.
 
 use crate::model::{Connection, clean_rustdesk_id};
-use crate::{paths, session, vault};
+use crate::{paths, rdpsession, session, vault};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ pub struct Freigaben {
 
 /// Geht das mit dieser Verbindung überhaupt? SSH nicht: Dafür gibt es keinen Prozess ohne Fenster.
 pub fn possible(c: &Connection) -> bool {
-    session::available() && (c.is_rdp() && !c.host.trim().is_empty() || c.is_rustdesk() && session::id_problem(&clean_rustdesk_id(&c.host)).is_none())
+    (rdpsession::available() && c.is_rdp() && !c.host.trim().is_empty()) || (session::available() && c.is_rustdesk() && session::id_problem(&clean_rustdesk_id(&c.host)).is_none())
 }
 
 impl Freigaben {
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_signed_entries_count() {
-        if !session::available() {
+        if !rdpsession::available() {
             return;
         }
         let path = std::env::temp_dir().join(format!("rm-freigaben-{}.json", crate::model::new_id()));

@@ -105,8 +105,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let p = palette(ui);
         let mut lock = false;
-        // RustDesk abgewählt (hier oder über den Abgleich): nichts Unsichtbares gewählt lassen, sonst träfe es „Löschen“
-        if self.data().rustdesk_off {
+        // RustDesk abgewählt (hier oder über den Abgleich) oder nicht in dieser Fassung: nichts Unsichtbares gewählt lassen, sonst träfe es „Löschen“
+        if !self.data().rustdesk() {
             let shown: BTreeSet<String> = self.data().visible().map(|c| c.id.clone()).collect();
             self.selected.retain(|id| shown.contains(id));
         }
@@ -153,7 +153,7 @@ impl App {
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let (rustdesk, hidden) = (!self.data().rustdesk_off, self.data().connections.len());
+        let (rustdesk, hidden) = (self.data().rustdesk(), self.data().connections.len());
         ui.add_space((ui.available_height() / 2.0 - 230.0).max(8.0));
         ui.vertical_centered(|ui| {
             if let Some(icon) = &self.icon {
@@ -163,7 +163,8 @@ impl App {
             ui.label(RichText::new("Noch keine Verbindungen").heading());
             ui.label(RichText::new("Lege die erste Verbindung an oder übernimm vorhandene.").color(muted(ui)));
             if hidden > 0 {
-                ui.label(RichText::new(format!("{} – einschalten unter Einstellungen, RustDesk.", crate::dialogs::hidden_text(hidden))).small().color(muted(ui)));
+                let why = if fassung::RUSTDESK { "einschalten unter Einstellungen, RustDesk" } else { "diese Fassung enthält kein RustDesk" };
+                ui.label(RichText::new(format!("{} – {why}.", crate::dialogs::hidden_text(hidden))).small().color(muted(ui)));
             }
             ui.add_space(14.0);
             if icon_text_button(ui, Icon::Monitor, "Windows-Rechner (RDP) anlegen", true, 290.0, 40.0).clicked() {
@@ -228,7 +229,7 @@ impl App {
                         self.new_connection(SSH);
                         ui.close();
                     }
-                    if !self.data().rustdesk_off && ui.button("RustDesk-Gerät (ID)").aid("btnNewRustDesk").clicked() {
+                    if self.data().rustdesk() && ui.button("RustDesk-Gerät (ID)").aid("btnNewRustDesk").clicked() {
                         self.new_connection(RUSTDESK);
                         ui.close();
                     }
@@ -335,15 +336,17 @@ impl App {
         ui.add_space(6.0);
         egui::Panel::bottom("seite-unten").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { top: 8, ..Default::default() })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            if !self.data().rustdesk_off {
+            if self.data().rustdesk() {
                 let r = nav_row(ui, NavIcon::Line(Icon::Remote), 0, None, false, "RustDesk-Geräte", None).resp.aid("btnRustDeskDevices").on_hover_text("Geräteliste und Adressbücher vom RustDesk-Server");
                 if r.clicked() {
                     self.open_devices(&ui.ctx().clone());
                 }
                 self.share_row(ui);
             }
-            if rmcore::session::available() {
+            if rmcore::rdpsession::available() {
                 self.rdp_client_row(ui);
+            }
+            if fassung::CLAUDE {
                 self.ki_row(ui);
             }
             let r = nav_row(ui, NavIcon::Line(Icon::Key), 0, None, false, "Zugangsdaten", None).resp.aid("btnCredentials").on_hover_text("Anmeldungen und SSH-Schlüssel verwalten");
@@ -351,7 +354,7 @@ impl App {
                 let e = CredEditor::new(self.data(), None, false);
                 self.dialogs.push(Dialog::Credentials(Box::new(e)));
             }
-            let r = nav_row(ui, NavIcon::Line(Icon::Sliders), 0, None, false, "Einstellungen", None).resp.aid("btnDefaults").on_hover_text("Standard-Einstellungen für RDP und SSH, RustDesk-Server und -Client");
+            let r = nav_row(ui, NavIcon::Line(Icon::Sliders), 0, None, false, "Einstellungen", None).resp.aid("btnDefaults").on_hover_text(if fassung::RUSTDESK { "Standard-Einstellungen für RDP und SSH, RustDesk-Server und -Client" } else { "Standard-Einstellungen für RDP und SSH" });
             if r.clicked() {
                 let e = DefaultsEditor::new(self.data());
                 self.dialogs.push(Dialog::Defaults(Box::new(e)));
@@ -1456,6 +1459,7 @@ mod tests {
     /// RustDesk-Verbindungen: in der Suche auch über die ID in Dreiergruppen, Detailbereich und Geräteliste ohne Absturz,
     /// Dateiübertragung nur für RustDesk
     #[test]
+    #[cfg(feature = "rustdesk")]
     fn rustdesk_connections() {
         let mut ui = Ui::new();
         let mut c = Connection::new(RUSTDESK);
@@ -1501,11 +1505,13 @@ mod tests {
         let mut c = Connection::new(RUSTDESK);
         (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
         let id = c.id.clone();
+        let all = ui.shown().len() + 1;
         ui.app.vault.as_mut().unwrap().data.connections.push(c);
         ui.frames(2);
-        let all = ui.shown().len();
+        assert_eq!(ui.shown().len(), if fassung::RUSTDESK { all } else { all - 1 });
         ui.app.selected = [id.clone()].into();
-        ui.app.vault.as_mut().unwrap().data.rustdesk_off = true;
+        // In der Fassung ohne RustDesk gilt das alles auch ohne den Schalter
+        ui.app.vault.as_mut().unwrap().data.rustdesk_off = fassung::RUSTDESK;
         ui.frames(2);
         assert!(ui.app.selected.is_empty(), "Unsichtbares bleibt nicht gewählt");
         assert_eq!(ui.shown().len(), all - 1);
@@ -1523,7 +1529,7 @@ mod tests {
         ui.frames(2);
         ui.app.vault.as_mut().unwrap().data.rustdesk_off = false;
         ui.frames(2);
-        assert_eq!(ui.shown(), ["Werkstatt"]);
+        assert_eq!(ui.shown().len(), usize::from(fassung::RUSTDESK));
     }
 
     #[test]

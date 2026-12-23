@@ -259,7 +259,7 @@ impl Launcher {
                     return me.send(Msg::Ask(Box::new(Ask { job, what: freerdp::Question::Login { error: String::new() } })));
                 }
                 match me.start_rdp(job.clone()) {
-                    Err(RdpError::NoProgram(_)) if session::available() => builtin(&job),
+                    Err(RdpError::NoProgram(_)) if rdpsession::available() => builtin(&job),
                     Err(RdpError::NoProgram(e) | RdpError::Other(e)) => Err(e),
                     Ok(()) => Ok(()),
                 }

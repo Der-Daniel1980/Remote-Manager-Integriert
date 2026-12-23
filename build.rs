@@ -7,11 +7,17 @@ mod icon;
 use std::path::PathBuf;
 
 fn main() {
-    // Sitzungskern (rm-kern) enthalten? Dieselbe Bedingung wie in Cargo.toml
+    // Welche Module (Cargo-Features) auf diesem System wirklich dabei sind. Dieselbe Bedingung wie in Cargo.toml
     let var = |k: &str| std::env::var(k).unwrap_or_default();
-    println!("cargo:rustc-check-cfg=cfg(sitzungskern)");
-    if var("CARGO_CFG_TARGET_OS") == "windows" || (var("CARGO_CFG_TARGET_OS") == "linux" && var("CARGO_CFG_TARGET_ARCH") == "x86_64") {
-        println!("cargo:rustc-cfg=sitzungskern");
+    let system = var("CARGO_CFG_TARGET_OS") == "windows" || (var("CARGO_CFG_TARGET_OS") == "linux" && var("CARGO_CFG_TARGET_ARCH") == "x86_64");
+    let with = |feature: &str| system && std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    let (rustdesk, rdp) = (with("RUSTDESK"), with("RDP"));
+    // ki_kern: Sitzungen ohne Fenster für Claude, mit mindestens einer Art von Gegenstelle
+    for (name, on) in [("rustdesk_kern", rustdesk), ("rdp_kern", rdp), ("ki_kern", with("MCP") && (rustdesk || rdp))] {
+        println!("cargo:rustc-check-cfg=cfg({name})");
+        if on {
+            println!("cargo:rustc-cfg={name}");
+        }
     }
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-env-changed=RM_EMBED_ICON");

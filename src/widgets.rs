@@ -7,7 +7,7 @@ use rmcore::options::{self, Kind, OptDef};
 
 /// Name des Programms in Titeln und Meldungen
 pub const APP_NAME: &str = "Remote Manager Integriert";
-pub const WINDOW_TITLE: &str = "Remote Manager Integriert – RDP, SSH & RustDesk";
+pub use rmcore::fassung::WINDOW_TITLE;
 
 // ---------------- Farbschema ----------------
 
@@ -533,6 +533,7 @@ pub fn paint_search(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(rustdesk_kern), allow(dead_code))]
 pub enum Icon {
     Lock,
     Sun,
@@ -734,6 +735,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Respon
 }
 
 /// Symbolknopf mit zwei Zuständen: eingeschaltet in Akzentfarbe, ausgeschaltet durchgestrichen
+#[cfg(rustdesk_kern)]
 pub fn icon_toggle(ui: &mut egui::Ui, icon: Icon, on: bool, tooltip: &str) -> egui::Response {
     let p = palette(ui);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(32.0, 30.0), egui::Sense::click());

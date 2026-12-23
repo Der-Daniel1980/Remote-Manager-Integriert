@@ -3,11 +3,11 @@
 
 use crate::anmeldung::{Link, viewport};
 use crate::dateien::{self, FileWindow};
-use crate::fernbild::{BAR_FIRST, Remote, View, ZOOMS, event_loop};
+use crate::fernbild::{self, BAR_FIRST, Remote, View, ZOOMS, event_loop};
 use crate::terminal::{self, TerminalWindow};
 use crate::widgets::*;
 use eframe::egui::{self, Color32, RichText, TextureOptions};
-use rm_kern::viewer::{self, Frame, Modifiers, Mouse, Phase, Rect, Status, Viewer};
+use rm_kern::viewer::{self, Frame, Phase, Rect, Status, Viewer};
 use rmcore::session::{CORE_NAME, Kind, Params};
 use std::time::{Duration, Instant};
 
@@ -231,8 +231,23 @@ fn clipboard_state(wanted: bool, s: &Status) -> (bool, &'static str) {
 }
 
 impl Remote for Viewer {
-    fn mouse(&mut self, event: Mouse, x: i32, y: i32, m: Modifiers) {
-        Viewer::mouse(self, event, x, y, m);
+    fn mouse(&mut self, event: fernbild::Mouse, x: i32, y: i32, m: fernbild::Modifiers) {
+        use fernbild::{Button as B, Mouse as M};
+        use viewer::{Button, Mouse};
+        let b = |b| match b {
+            B::Left => Button::Left,
+            B::Right => Button::Right,
+            B::Middle => Button::Middle,
+            B::Back => Button::Back,
+            B::Forward => Button::Forward,
+        };
+        let event = match event {
+            M::Move => Mouse::Move,
+            M::Down(k) => Mouse::Down(b(k)),
+            M::Up(k) => Mouse::Up(b(k)),
+            M::Wheel { dx, dy } => Mouse::Wheel { dx, dy },
+        };
+        Viewer::mouse(self, event, x, y, viewer::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift });
     }
     fn keyboard(&mut self, on: bool) {
         Viewer::keyboard(self, on);
@@ -278,7 +293,9 @@ impl eframe::App for SessionWindow {
                 return drop(ui.centered_and_justified(|ui| ui.label("Der Bildschirm des Geräts ist größer, als dieser Rechner ihn anzeigen kann. Bitte dort eine kleinere Auflösung einstellen.")));
             }
             let Ok(v) = &mut self.link.viewer else { return };
-            let d = if s.display.w > 0 && s.display.h > 0 { s.display } else { Rect { w: self.view.size.x as i32, h: self.view.size.y as i32, ..s.display } };
+            let known = s.display.w > 0 && s.display.h > 0;
+            let (w, h) = if known { (s.display.w, s.display.h) } else { (self.view.size.x as i32, self.view.size.y as i32) };
+            let d = fernbild::Rect { x: s.display.x, y: s.display.y, w, h };
             self.view.embedded = s.cursor_embedded;
             self.view.screen(ui, v, d, s.may_control);
         });

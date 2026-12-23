@@ -5,7 +5,7 @@ starten. RustDesk-Sitzungen laufen **im Programm selbst**, dafür ist der Quellc
 [Remote Managers](https://github.com/Der-Daniel1980/Remote-Manager-Rust), Stand 0.9.1. „Integriert“ ist ein Arbeitsname.
 
 Freie Software unter der [AGPL-3.0](LICENSE), siehe „Lizenz“. **Inoffizielles, unabhängiges Projekt: kein offizielles Produkt von RustDesk oder Devolutions** und
-nicht mit ihnen verbunden. Enthalten ist RustDesk 1.5.5 (genauer Stand: [`kern/STAND`](kern/STAND)) mit eigenen Änderungen in [`kern/patches`](kern/patches).
+nicht mit ihnen verbunden. Es gibt zwei Setups, **mit und ohne RustDesk**, aus demselben Quellcode ([docs/MODULE.md](docs/MODULE.md)). Enthalten ist RustDesk 1.5.5 (genauer Stand: [`kern/STAND`](kern/STAND)) mit eigenen Änderungen in [`kern/patches`](kern/patches).
 
 | | Windows | Linux (KDE) |
 |---|---|---|
@@ -38,7 +38,13 @@ Standard-Einstellungen. Die Datei wird dabei nur gelesen. Ein zweiter Lauf holt 
 
 ## Installieren (Windows)
 
-`RemoteManagerIntegriert-Setup-<Version>.exe` starten (selbst bauen: siehe „Windows bauen“). Installiert wird nur für das eigene
+| Setup | Inhalt |
+|---|---|
+| `RemoteManagerIntegriert-Setup-<Version>.exe` | RDP, SSH und RustDesk |
+| `RemoteManagerIntegriert-ohne-RustDesk-Setup-<Version>.exe` | RDP und SSH, ohne jeden Teil von RustDesk |
+
+Eines davon starten (selbst bauen: siehe „Windows bauen“). Die eine Fassung ersetzt die andere, der Tresor bleibt: Vorhandene RustDesk-Verbindungen
+bleiben auch ohne RustDesk erhalten und sind nach einem Wechsel zurück wieder da ([docs/MODULE.md](docs/MODULE.md)). Installiert wird nur für das eigene
 Benutzerkonto (`%LOCALAPPDATA%\Programs\RemoteManagerIntegriert`, keine
 Administratorrechte); ein Update geht genauso. Ein vorhandener Tresor bleibt bei Installation, Update und Deinstallation
 unverändert. Das Setup ist nicht signiert – Windows SmartScreen warnt deshalb eventuell („Weitere Informationen → Trotzdem
@@ -326,7 +332,7 @@ Braucht Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) 
 den passenden Installationsbefehl. Beim ersten Mal baut es auch die Bild- und Tonbibliotheken für das RustDesk-Fenster.
 Zur Laufzeit: FreeRDP (ohne läuft RDP im eingebauten Fenster), OpenSSH-Client, Konsole, optional `secret-tool`, unter Wayland XWayland – auch das sagt das Skript
 (Kubuntu: `sudo apt install freerdp3-x11 openssh-client konsole libsecret-tools`).
-Danach steht „Remote Manager Integriert“ im KDE-Startmenü.
+Danach steht „Remote Manager Integriert“ im KDE-Startmenü. Die Fassung ohne RustDesk baut `./build-linux.sh install --ohne-rustdesk`.
 
 Für „automatisch entsperren“ unter Plasma 6: in den KWallet-Einstellungen die Secret-Service-Schnittstelle aktivieren
 (oder GNOME Keyring nutzen).
@@ -355,9 +361,10 @@ Nur unter Windows wirksame Optionen (WebAuthn, Kamera, .rdp-Zeilen …) werden u
 ```
 
 Das läuft in WSL oder unter Linux (zig und `cargo-zigbuild`, kein Visual Studio); die nötigen Werkzeuge nennt [docs/KERN.md](docs/KERN.md) §5.
-Ergebnis: `dist\windows\remote-manager-integriert.exe`, `-ssh.exe` und `-cli.exe` (alle im selben Ordner lassen).
+Ergebnis: `remote-manager-integriert.exe`, `-ssh.exe` und `-cli.exe` in `dist\windows` und ohne RustDesk in `dist\windows-ohne-rustdesk` (alle drei im selben
+Ordner lassen; `./build-windows-wsl.sh mit` bzw. `ohne` baut nur eine Fassung).
 Direkt unter Windows lässt sich diese Fassung nicht mehr bauen: Der Sitzungskern braucht C-Bibliotheken, die das Skript selbst übersetzt.
-Danach erzeugt `build-installer.ps1` unter Windows das Setup `dist\RemoteManagerIntegriert-Setup-<Version>.exe`. Nach Änderungen an
+Danach erzeugt `build-installer.ps1` unter Windows beide Setups und `dist\SHA256SUMS.txt`. Nach Änderungen an
 `Cargo.lock` vorher `python3 tools/licenses.py` ausführen (Lizenztexte der einkompilierten Bibliotheken).
 `build.rs` bettet das Programmsymbol als `.res` ein (liest das lld aus zig).
 
@@ -370,6 +377,7 @@ cargo test                                   # Tresor, XML, Merge, Ordner, RDP/F
                                              # Oberfläche: Dialoggrößen, Kontraste, Maus und Tastatur, Sonderzeichen,
                                              # Bitwarden/Passbolt gegen tools/mock_bw.py und tools/mock_passbolt.py,
                                              # RustDesk: Server gegen tools/mock_rustdesk.py, Client als Platzhalterprogramm
+cargo test --no-default-features --features rdp,mcp   # dasselbe für die Fassung ohne RustDesk
 RM_REQUIRE_SIM=1 cargo test --test rustdesk  # wie oben, aber fehlendes Python ist ein Fehler statt „übersprungen“
 RM_COMPAT_VAULT=<vault.rmv> RM_COMPAT_PW=<pw> cargo test --test compat   # Übernahme aus einem Test-Tresor des Remote Managers
                                              # ohne RustDesk (liest ihn nur)
@@ -388,7 +396,8 @@ Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP
   `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
 - `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
-- `src/ki/`, `kisitzung.rs`, `kibild.rs`, `kiui.rs`: Claude-Zugriff mit MCP-Server, siehe [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md)
+- `src/fassung.rs`: welche Module enthalten sind ([docs/MODULE.md](docs/MODULE.md))
+- `src/ki/`, `kisitzung.rs` mit `kisitzung/`, `kibild.rs`, `kiui.rs`: Claude-Zugriff mit MCP-Server, siehe [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md)
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager-integriert.png`)
 - `src/bin/remote-manager-integriert-ssh.rs`: SSH-Helfer im Terminal
 - `kern/`: eingebauter RustDesk-Kern (steuern und diesen PC freigeben), siehe [docs/KERN.md](docs/KERN.md); neue RustDesk-Version einbinden: dort §6
@@ -398,7 +407,7 @@ Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP
 Dieses Programm steht unter der [GNU Affero General Public License, Version 3](LICENSE), weil es Quellcode von
 [RustDesk](https://github.com/rustdesk/rustdesk) enthält (AGPL-3.0, Copyright Purslane Ltd. und Mitwirkende). Übernommen ist der Stand aus
 [`kern/STAND`](kern/STAND), unsere Änderungen daran liegen einzeln in `kern/patches`. Wer das Programm weitergibt, muss den vollständigen Quellcode
-dazu anbieten. Die Lizenzen aller einkompilierten Bibliotheken stehen in [`packaging/licenses`](packaging/licenses).
+dazu anbieten. Die Lizenzen aller einkompilierten Bibliotheken stehen in [`packaging/licenses`](packaging/licenses), für die Fassung ohne RustDesk in [`packaging/licenses-ohne-rustdesk`](packaging/licenses-ohne-rustdesk).
 
 Das eingebaute RDP-Fenster nutzt [IronRDP](https://github.com/Devolutions/IronRDP) (MIT oder Apache-2.0, Copyright Devolutions Inc. und
 Mitwirkende); zwei geänderte Pakete liegen mit ihren Lizenzen in `rdp/`, die Änderungen einzeln in `rdp/patches`.

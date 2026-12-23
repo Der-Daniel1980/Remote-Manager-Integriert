@@ -10,7 +10,7 @@ use rmcore::model::*;
 use rmcore::onedrive;
 use rmcore::options;
 use rmcore::pm::{self, Provider};
-use rmcore::{rdserver, rustdesk};
+use rmcore::{fassung, rdserver, rustdesk};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -485,7 +485,7 @@ impl ConnEditor {
                 (RUSTDESK, "RustDesk-Gerät", "Fernwartung per ID", "optConnRustDesk"),
             ]
             .into_iter()
-            .filter(|k| k.0 != RUSTDESK || !data.rustdesk_off)
+            .filter(|k| k.0 != RUSTDESK || data.rustdesk())
             .collect();
             let n = kinds.len() as f32;
             for (kind, title, sub, aid) in kinds {
@@ -1216,7 +1216,7 @@ pub const TAB_RUSTDESK: u8 = 2;
 impl DefaultsEditor {
     pub fn new(d: &VaultData) -> Self {
         let client = rustdesk::configured_path();
-        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: rustdesk::detect(), rdp_system: rmcore::rdpsession::system_client(), login: RdLogin::default(), error: String::new() }
+        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: if fassung::RUSTDESK { rustdesk::detect() } else { None }, rdp_system: rmcore::rdpsession::system_client(), login: RdLogin::default(), error: String::new() }
     }
 
     pub fn on_tab(mut self, tab: u8) -> Self {
@@ -1232,7 +1232,7 @@ impl DefaultsEditor {
     /// Angaben zu RustDesk prüfen und vereinheitlichen
     fn check_rustdesk(&mut self) -> Result<(), String> {
         let v = &mut self.values;
-        if v.rustdesk_off {
+        if v.rustdesk_off || !fassung::RUSTDESK {
             // die Felder sind nicht zu sehen: nichts Halbfertiges daraus speichern und nicht daran scheitern
             let o = &self.original;
             (v.rustdesk_session, v.rustdesk_server) = (o.rustdesk_session.clone(), o.rustdesk_server.clone());
@@ -1342,14 +1342,21 @@ impl DefaultsEditor {
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
         modal(ctx, "defaults", 780.0, "Standard-Einstellungen", |ui| {
-            tabs(ui, &mut self.tab, &["RDP", "SSH", "RustDesk", "Allgemein"]);
+            if fassung::RUSTDESK {
+                tabs(ui, &mut self.tab, &["RDP", "SSH", "RustDesk", "Allgemein"]);
+            } else {
+                // „Allgemein“ behält seine Nummer hinter TAB_RUSTDESK
+                let mut tab = self.tab.min(TAB_RUSTDESK);
+                tabs(ui, &mut tab, &["RDP", "SSH", "Allgemein"]);
+                self.tab = if tab == TAB_RUSTDESK { TAB_RUSTDESK + 1 } else { tab };
+            }
             let max_h = (ctx.content_rect().height() - if self.error.is_empty() { 240.0 } else { 300.0 }).max(120.0);
             egui::ScrollArea::vertical().id_salt(self.tab).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match self.tab {
                 TAB_RUSTDESK => self.rustdesk_tab(ui, data.connections.iter().filter(|c| c.is_rustdesk()).count(), max_h),
                 0 | 1 => {
                     let v = &mut self.values;
                     let kind = if self.tab == 0 { RDP } else { SSH };
-                    if self.tab == 0 && rmcore::session::available() {
+                    if self.tab == 0 && rmcore::rdpsession::available() {
                         header(ui, "Alle RDP-Verbindungen öffnen mit");
                         rdp_client_choice(ui, &mut v.rdp, self.rdp_system.as_deref());
                         hint(ui, options::find(RDP, options::RDP_CLIENT).map(|o| o.desc).unwrap_or_default());
@@ -1401,7 +1408,7 @@ impl DefaultsEditor {
                                 ui.label(format!("RDP: {program}"));
                             }
                             None => {
-                                if rmcore::session::available() {
+                                if rmcore::rdpsession::available() {
                                     ui.label("RDP: IronRDP (FreeRDP ist nicht verfügbar)");
                                 } else {
                                     ui.colored_label(err_color(ui), "FreeRDP nicht gefunden – z. B. „sudo apt install freerdp3-x11“ bzw. „sudo dnf install freerdp“.");

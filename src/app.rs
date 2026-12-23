@@ -14,7 +14,7 @@ use rmcore::remote::Remote;
 use rmcore::sync::Outcome as SyncOutcome;
 use rmcore::vault::{Vault, VaultError};
 use rmcore::pm::{self, Mfa, PmError, Provider};
-use rmcore::{nextcloud, onedrive, rdserver, rustdesk, takeover};
+use rmcore::{fassung, nextcloud, onedrive, rdserver, rustdesk, takeover};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -774,11 +774,19 @@ impl App {
         ui.separator();
         ui.menu_button("Darstellung", |ui| self.look_controls(ui));
         if ui.button("Info").clicked() {
+            let hidden = self.data().connections.iter().filter(|c| c.is_rustdesk()).count();
+            let (kinds, parts, others) = if fassung::RUSTDESK {
+                let parts = format!("Die Fernsteuerung enthält Quellcode von RustDesk {} (Purslane Ltd., AGPL-3.0), das eingebaute RDP-Fenster nutzt", rmcore::session::core_version());
+                ("RDP-, SSH- und RustDesk-Verbindungen", parts, "RustDesk oder Devolutions")
+            } else {
+                ("RDP- und SSH-Verbindungen", "Das eingebaute RDP-Fenster nutzt".to_string(), "Devolutions")
+            };
+            let kept = if fassung::RUSTDESK || hidden == 0 { String::new() } else { format!("\n\n{}: Diese Fassung enthält kein RustDesk, im Tresor bleiben sie unverändert erhalten.", crate::dialogs::hidden_text(hidden)) };
             let text = format!(
-                "{APP_NAME} {}\n\nVerwaltet RDP-, SSH- und RustDesk-Verbindungen und startet echte Sitzungen ({}).\n\nFreie Software unter der AGPL-3.0, ohne Gewähr. Die Fernsteuerung enthält Quellcode von RustDesk {} (Purslane Ltd., AGPL-3.0), das eingebaute RDP-Fenster nutzt IronRDP {} (Devolutions Inc., MIT/Apache-2.0). Eigenständiges Programm, kein Produkt von RustDesk oder Devolutions.\nLizenztext und Quellen: siehe README und Ordner „licenses“ im Programmordner.\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
+                "{APP_NAME} {}{}\n\nVerwaltet {kinds} und startet echte Sitzungen ({}).{kept}\n\nFreie Software unter der AGPL-3.0, ohne Gewähr. {parts} IronRDP {} (Devolutions Inc., MIT/Apache-2.0). Eigenständiges Programm, kein Produkt von {others}.\nLizenztext und Quellen: siehe README und Ordner „licenses“ im Programmordner.\n\nTresor: {}\nVerschlüsselung: AES-256-CBC + HMAC-SHA256, PBKDF2-HMAC-SHA256 (600.000 Runden).\nAbgleich: Nextcloud (WebDAV) und OneDrive – die Datei liegt dort nur verschlüsselt.",
                 env!("CARGO_PKG_VERSION"),
+                fassung::NAME,
                 if cfg!(windows) { "mstsc, OpenSSH im Windows Terminal" } else { "FreeRDP, OpenSSH in Konsole" },
-                rmcore::session::core_version(),
                 rmcore::rdpsession::core_version(),
                 self.vault_path.display()
             );
@@ -792,7 +800,7 @@ impl App {
         let d = self.data();
         let left = if self.status.is_empty() {
             let n = |kind: &str| d.connections.iter().filter(|c| c.kind == kind).count();
-            let rustdesk = if d.rustdesk_off { String::new() } else { format!("  ·  {} RustDesk", n(RUSTDESK)) };
+            let rustdesk = if d.rustdesk() { format!("  ·  {} RustDesk", n(RUSTDESK)) } else { String::new() };
             format!("{} RDP  ·  {} SSH{rustdesk}  ·  {} Zugangsdaten", n(RDP), n(SSH), d.credentials.len())
         } else {
             self.status.clone()

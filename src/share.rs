@@ -120,7 +120,7 @@ impl App {
             }
             return;
         };
-        self.share.tick(ctx, rmcore::session::available() && !v.data.rustdesk_off, &v.data.rustdesk_session);
+        self.share.tick(ctx, rmcore::session::available() && v.data.rustdesk(), &v.data.rustdesk_session);
     }
 
     pub(super) fn share_row(&mut self, ui: &mut egui::Ui) {

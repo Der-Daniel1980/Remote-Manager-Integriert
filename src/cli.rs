@@ -3,6 +3,7 @@
 //! (nachladen, sichern, ändern, schreiben). Kennwörter, Passphrasen und private Schlüssel stehen nie in der Ausgabe und
 //! nie auf der Kommandozeile; das Master-Passwort kommt aus der Auto-Entsperrung oder aus `RM_MASTER_PASSWORD`.
 
+use crate::fassung;
 use crate::model::*;
 use crate::paths;
 use crate::pm::{self, Provider};
@@ -17,13 +18,23 @@ use zeroize::Zeroize;
 /// Umgebungsvariable mit dem Master-Passwort (für Tresore ohne Auto-Entsperrung)
 pub const PASSWORD_ENV: &str = "RM_MASTER_PASSWORD";
 
-const USAGE: &str = "Aufruf: remote-manager-integriert-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
-add connection --type ssh|rdp|rustdesk --name <n> --host <h|RustDesk-ID> [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
+/// Zusammengesetzt, damit in der Fassung ohne RustDesk nichts davon steht
+fn usage() -> String {
+    let (kind, host, rustdesk) = if fassung::RUSTDESK {
+        ("ssh|rdp|rustdesk", "<h|RustDesk-ID>", "list rustdesk [--search <t>] | import rustdesk --all | --id <RustDesk-ID> [--folder <pfad>] [--subfolders] | sync rustdesk | ")
+    } else {
+        ("ssh|rdp", "<h>", "")
+    };
+    let mcp = if fassung::CLAUDE { " | mcp (MCP-Server für Claude, docs/CLAUDE-ZUGRIFF.md)" } else { "" };
+    format!(
+        "Aufruf: remote-manager-integriert-cli [--vault <pfad>] <befehl>. Befehle: status | list connections [--folder <pfad>] | list credentials | list folders | \
+add connection --type {kind} --name <n> --host {host} [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-none] [--notes <t>] | \
 set connection <name|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential <bezeichnung|id> | --credential-default | --credential-none] [--notes <t>] | \
 delete connection <name|id> | add credential --label <l> [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id>] | \
 set credential <bezeichnung|id> [--label <l>] [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id> | --local] | \
-delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | list rustdesk [--search <t>] | \
-import rustdesk --all | --id <RustDesk-ID> [--folder <pfad>] [--subfolders] | sync rustdesk | backup | export | mcp (MCP-Server für Claude, docs/CLAUDE-ZUGRIFF.md)";
+delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | {rustdesk}backup | export{mcp}"
+    )
+}
 
 // ---------- Ausgabe ----------
 
@@ -311,7 +322,7 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
         vault = Some(path.clone());
         rest = &rest[2..];
     }
-    let Some(command) = rest.first() else { return Err(Fail::usage(USAGE)) };
+    let Some(command) = rest.first() else { return Err(Fail::usage(usage())) };
     let object = rest.get(1).map(String::as_str);
     let tail = rest.get(2..).unwrap_or_default();
     let command = match (command.as_str(), object) {
@@ -349,8 +360,8 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             let kind = match p.required("--type")?.to_lowercase().as_str() {
                 "rdp" => RDP,
                 "ssh" => SSH,
-                "rustdesk" => RUSTDESK,
-                _ => return Err(Fail::usage("„--type“ muss ssh, rdp oder rustdesk sein.")),
+                "rustdesk" if fassung::RUSTDESK => RUSTDESK,
+                _ => return Err(Fail::usage(if fassung::RUSTDESK { "„--type“ muss ssh, rdp oder rustdesk sein." } else { "„--type“ muss ssh oder rdp sein." })),
             };
             let name = not_blank(p.required("--name")?, "Der Name")?;
             let host = p.required("--host")?;
@@ -435,11 +446,11 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             let mut p = parse_args(tail, &[("--force", false)], 1)?;
             Command::DeleteCredential { target: p.target("Zugangsdaten")?, force: p.flag("--force") }
         }
-        ("list", Some("rustdesk")) => {
+        ("list", Some("rustdesk")) if fassung::RUSTDESK => {
             let mut p = parse_args(tail, &[("--search", true)], 0)?;
             Command::ListRustDesk { search: p.take("--search").unwrap_or_default() }
         }
-        ("import", Some("rustdesk")) => {
+        ("import", Some("rustdesk")) if fassung::RUSTDESK => {
             let mut p = parse_args(tail, &[("--id", true), ("--all", false), ("--folder", true), ("--subfolders", false)], 0)?;
             let id = p.take("--id").map(|t| host_of(RUSTDESK, &t)).transpose()?;
             if p.flag("--all") == id.is_some() {
@@ -447,14 +458,14 @@ fn parse(args: &[String]) -> Result<(Option<String>, Command), Fail> {
             }
             Command::ImportRustDesk { id, folder: normalize_folder(&p.take("--folder").unwrap_or_default()), subfolders: p.flag("--subfolders") }
         }
-        ("sync", Some("rustdesk")) => {
+        ("sync", Some("rustdesk")) if fassung::RUSTDESK => {
             parse_args(tail, &[], 0)?;
             Command::SyncRustDesk
         }
-        ("import" | "sync", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört rustdesk."))),
-        ("list", _) => return Err(Fail::usage("Nach „list“ gehört connections, credentials, folders, bitwarden, passbolt oder rustdesk.")),
+        ("import" | "sync", _) if fassung::RUSTDESK => return Err(Fail::usage(format!("Nach „{command}“ gehört rustdesk."))),
+        ("list", _) => return Err(Fail::usage(format!("Nach „list“ gehört connections, credentials, folders, bitwarden{}.", if fassung::RUSTDESK { ", passbolt oder rustdesk" } else { " oder passbolt" }))),
         ("add" | "delete" | "set", _) => return Err(Fail::usage(format!("Nach „{command}“ gehört connection oder credential."))),
-        _ => return Err(Fail::usage(format!("Unbekannter Befehl. {USAGE}"))),
+        _ => return Err(Fail::usage(format!("Unbekannter Befehl. {}", usage()))),
     };
     Ok((vault, command))
 }
@@ -578,8 +589,11 @@ fn pick<T>(items: &[T], target: &str, id: impl Fn(&T) -> &str, name: impl Fn(&T)
     }
 }
 
+/// Nur unter dem, was auch „list connections“ zeigt: Ausgeblendetes wird nicht aus Versehen geändert oder gelöscht
 fn pick_connection(d: &VaultData, target: &str) -> Result<usize, Fail> {
-    pick(&d.connections, target, |c| &c.id, |c| &c.name, "Eine Verbindung", "es gibt mehrere Verbindungen")
+    let shown: Vec<(usize, &Connection)> = d.connections.iter().enumerate().filter(|(_, c)| d.shows(c)).collect();
+    let i = pick(&shown, target, |x| &x.1.id, |x| &x.1.name, "Eine Verbindung", "es gibt mehrere Verbindungen")?;
+    Ok(shown[i].0)
 }
 
 fn pick_credential(d: &VaultData, target: &str) -> Result<usize, Fail> {
@@ -883,10 +897,11 @@ fn list_pm(vault: &Path, provider: Provider) -> Result<Fields, Fail> {
     Ok(vec![("entries", J::Arr(list))])
 }
 
-/// Einen Aufruf ausführen. `args` ohne den Programmnamen; `stdin` wird nur für `--password-stdin` gelesen.
-/// Liefert den Exit-Code und das JSON-Objekt als eine Zeile (ohne Zeilenende).
 /// Tresor des Aufrufs `[--vault <pfad>] mcp`; der läuft bis zum Ende der Eingabe und nicht über [`run`]
 pub fn mcp_vault(args: &[String]) -> Option<std::path::PathBuf> {
+    if !fassung::CLAUDE {
+        return None;
+    }
     match args {
         [m] if m == "mcp" => Some(paths::default_vault()),
         [v, p, m] if v == "--vault" && m == "mcp" && !p.is_empty() => Some(paths::absolute(Path::new(p))),
@@ -894,6 +909,8 @@ pub fn mcp_vault(args: &[String]) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Einen Aufruf ausführen. `args` ohne den Programmnamen; `stdin` wird nur für `--password-stdin` gelesen.
+/// Liefert den Exit-Code und das JSON-Objekt als eine Zeile (ohne Zeilenende).
 pub fn run(args: &[String], stdin: &mut dyn Read) -> (i32, String) {
     match parse(args).and_then(|(vault, command)| execute(vault, command, stdin)) {
         Ok(fields) => {

@@ -3,12 +3,47 @@
 
 use crate::widgets::*;
 use eframe::egui::{self, Color32, RichText};
-use rm_kern::viewer::{Button, Modifiers, Mouse, Rect};
 use std::time::{Duration, Instant};
 
 /// So lange bleibt die Leiste im Vollbild offen: nach dem Umschalten bzw. nachdem der Zeiger sie verlassen hat
 pub const BAR_FIRST: Duration = Duration::from_secs(3);
 const BAR_AFTER: Duration = Duration::from_millis(700);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mouse {
+    Move,
+    Down(Button),
+    Up(Button),
+    /// Rasten des Mausrads (positiv = nach oben / nach links)
+    Wheel { dx: i32, dy: i32 },
+}
+
+/// Gedrückte Umschalttasten für Mausereignisse; nur RustDesk bekommt sie so
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(not(rustdesk_kern), allow(dead_code))]
+pub struct Modifiers {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// Lage eines Bildschirms der Gegenstelle
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
 
 /// Die Gegenstelle: nimmt Eingaben entgegen
 pub trait Remote {

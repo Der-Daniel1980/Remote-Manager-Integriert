@@ -79,7 +79,7 @@ macro_rules! t {
 use Scope::*;
 /// mstsc handelt NLA selbst aus; dort wirkt die Einstellung nur im eingebauten Fenster
 const NLA_LABEL: &str = if cfg!(windows) { "Anmeldung auf Netzwerkebene (NLA), nur eingebautes Fenster" } else { "Anmeldung auf Netzwerkebene (NLA)" };
-const NLA_SCOPE: Scope = if crate::session::available() { All } else { LinuxOnly };
+const NLA_SCOPE: Scope = if crate::rdpsession::available() { All } else { LinuxOnly };
 const LR: &str = "Lokale Ressourcen";
 const AZ: &str = "Anzeige";
 const VB: &str = "Verbindung";

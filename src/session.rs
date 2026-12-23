@@ -159,9 +159,9 @@ pub fn core_version() -> &'static str {
     include_str!("../kern/STAND").lines().find_map(|l| l.trim().strip_prefix("version=")).unwrap_or("?")
 }
 
-/// Ist der Sitzungskern in diesem Programm enthalten? (Windows und Linux auf x86_64, siehe build.rs)
+/// Ist der RustDesk-Kern in diesem Programm enthalten? (Modul `rustdesk` unter Windows und Linux auf x86_64, siehe build.rs)
 pub const fn available() -> bool {
-    cfg!(sitzungskern)
+    cfg!(rustdesk_kern)
 }
 
 /// Sitzungsfenster öffnen
@@ -240,7 +240,7 @@ mod tests {
         assert!(Params::from_json("{}").is_none() && Params::from_json("x").is_none());
     }
 
-    #[cfg(sitzungskern)]
+    #[cfg(rustdesk_kern)]
     #[test]
     fn own_windows_wherever_possible() {
         assert_eq!(kind_for(Action::Control, "123456789"), Some(Kind::Screen));

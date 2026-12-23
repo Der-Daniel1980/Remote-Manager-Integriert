@@ -404,9 +404,14 @@ impl Default for VaultData {
 }
 
 impl VaultData {
-    /// Wird diese Verbindung angezeigt? (RustDesk lässt sich abschalten)
+    /// Alles zu RustDesk zeigen? Nein, wenn es abgewählt ist oder diese Fassung es nicht enthält
+    pub fn rustdesk(&self) -> bool {
+        crate::fassung::RUSTDESK && !self.rustdesk_off
+    }
+
+    /// Wird diese Verbindung angezeigt?
     pub fn shows(&self, c: &Connection) -> bool {
-        !(self.rustdesk_off && c.is_rustdesk())
+        self.rustdesk() || !c.is_rustdesk()
     }
 
     pub fn visible(&self) -> impl Iterator<Item = &Connection> {
@@ -562,7 +567,8 @@ impl VaultData {
         let n = self.connections.iter().filter(|c| in_folder(&normalize_folder(&c.group), &p)).count();
         if n > 0 {
             let hidden = self.connections.iter().filter(|c| !self.shows(c) && in_folder(&normalize_folder(&c.group), &p)).count();
-            let note = if hidden > 0 { format!(" Davon sind {hidden} gerade ausgeblendet, weil RustDesk ausgeschaltet ist.") } else { String::new() };
+            let why = if crate::fassung::RUSTDESK { "RustDesk ausgeschaltet ist" } else { "diese Fassung kein RustDesk enthält" };
+            let note = if hidden > 0 { format!(" Davon sind {hidden} gerade ausgeblendet, weil {why}.") } else { String::new() };
             return Err(format!("Der Ordner enthält noch {n} Verbindung(en). Bitte zuerst verschieben oder löschen.{note}"));
         }
         let affected: Vec<String> = self.all_folders().into_iter().filter(|f| in_folder(f, &p)).collect();
@@ -603,8 +609,10 @@ mod tests {
             d.add_folder(group);
             d.connections.push(c);
         }
-        assert_eq!(d.visible().count(), 2);
-        assert!(!d.delete_folder("Werk").unwrap_err().contains("ausgeblendet"));
+        if crate::fassung::RUSTDESK {
+            assert_eq!(d.visible().count(), 2);
+            assert!(!d.delete_folder("Werk").unwrap_err().contains("ausgeblendet"));
+        }
         d.rustdesk_off = true;
         assert!(d.visible().all(|c| c.kind == SSH) && d.visible().count() == 1);
         // der Ordner sieht leer aus, ist es aber nicht

@@ -33,8 +33,8 @@ pub const OFF: &str = "RustDesk ist ausgeschaltet (Einstellungen → RustDesk �
 impl Server {
     /// Zugang aus den Einstellungen im Tresor
     pub fn of(d: &VaultData) -> Result<Server, String> {
-        if d.rustdesk_off {
-            return Err(OFF.into());
+        if !d.rustdesk() {
+            return Err(if crate::fassung::RUSTDESK { OFF } else { crate::fassung::NO_RUSTDESK }.into());
         }
         if d.rustdesk_server.is_empty() || d.rustdesk_token.is_empty() {
             return Err("Der RustDesk-Server ist noch nicht eingerichtet. Bitte unter „Einstellungen → RustDesk“ die Adresse eintragen und anmelden.".into());

@@ -62,7 +62,7 @@ fn is_open(v: &Ansicht) -> bool {
 impl App {
     /// Läuft in jedem Bild, auch gesperrt und minimiert
     pub(super) fn ki_tick(&mut self, ctx: &egui::Context) {
-        if !rmcore::session::available() {
+        if !fassung::CLAUDE {
             return;
         }
         match &self.vault {
@@ -95,6 +95,16 @@ impl App {
         } else if self.vault.is_some() && !self.ki.on() {
             self.ki.kanal = None;
         }
+        // Beendet, während das Kennwort aus einem Passwortmanager geholt wird: auch danach nicht mehr fragen
+        let hub = &self.ki.hub;
+        self.dialogs.retain_mut(|d| {
+            let Dialog::PmUnlock(u) = d else { return true };
+            let before = u.ops.len();
+            if !u.busy {
+                u.ops.retain(|op| !matches!(op, PmOp::Ki { session, .. } if !hub.preparing(*session)));
+            }
+            before == u.ops.len() || !u.ops.is_empty()
+        });
         for v in self.ki.hub.take_allowed() {
             self.ki_start(&v);
         }
@@ -168,6 +178,9 @@ impl App {
     }
 
     pub(super) fn ki_ready(&mut self, session: u64, c: &Connection, cred: Option<Credential>) {
+        if !self.ki.hub.preparing(session) {
+            return;
+        }
         let Some(v) = &self.vault else { return self.ki.hub.fail(session, "Der Tresor wurde gesperrt.") };
         match rmcore::rdpsession::Params::new(c, cred.as_ref(), &Resolved::new(&v.data, c)) {
             Ok(p) => self.ki_attach(session, &Start::Rdp(p)),

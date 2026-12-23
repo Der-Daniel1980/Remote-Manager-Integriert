@@ -2,6 +2,7 @@
 //! (Bibliothek und Kommandozeile), dazu der Start des Clients mit einem Platzhalterprogramm, das seine Argumente aufschreibt.
 //! Kein Test spricht einen echten Server an oder startet RustDesk. Die Tests mit Simulator brauchen Python; ohne wird
 //! übersprungen – auf Entwicklungsrechnern mit RM_REQUIRE_SIM=1 ist das ein Fehler.
+#![cfg(feature = "rustdesk")]
 
 use rmcore::model::*;
 use rmcore::rdserver::{self, Listing, Server};
