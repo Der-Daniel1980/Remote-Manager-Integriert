@@ -9,6 +9,10 @@ mod rdpui;
 mod rdui;
 mod icon;
 #[cfg(sitzungskern)]
+mod anmeldung;
+#[cfg(sitzungskern)]
+mod dateien;
+#[cfg(sitzungskern)]
 mod fernbild;
 #[cfg(sitzungskern)]
 mod hostrun;
@@ -18,6 +22,8 @@ mod hostwin;
 mod rdpwin;
 #[cfg(sitzungskern)]
 mod sessionui;
+#[cfg(sitzungskern)]
+mod terminal;
 mod widgets;
 
 use std::path::PathBuf;

@@ -38,3 +38,6 @@ Schritt `front` tippt der Test wirklich; er drückt nur Tasten, solange sein eig
 Unter Linux dasselbe mit `cargo test --bin remote-manager-integriert session_live -- --ignored --nocapture`, am besten auf einem eigenen Bildschirm
 (`Xvfb` mit `openbox`, für Wayland `sway` mit `WLR_BACKENDS=headless`). Tippen übernimmt `xdotool`. `wtype` unter Wayland belegt die Tasten künstlich:
 Das erste Zeichen kommt als Esc an, die weiteren als 1, 2, 3 – das ist kein Fehler des Kerns, er überträgt Tastenlagen.
+
+Dateifenster und Terminalfenster, gegen die Gegenstelle auf virtuellen Bildschirmen: `kern/test/server.sh`, `kern/test/gegenstelle.sh`, dann
+`kern/test/dateien.sh target/debug/remote-manager-integriert`. Verglichen wird, was auf der Platte steht; Dauer unter einer Minute.

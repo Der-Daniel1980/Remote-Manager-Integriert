@@ -823,13 +823,15 @@ impl App {
             act = Some(Act::Menu("connect", None));
         }
         if c.is_rustdesk() {
+            // IP-Adressen und „ID@Server“ kennt nur der installierte Client
+            let place = if rmcore::session::kind_for(rustdesk::Action::Files, &c.host).is_some() { "" } else { " im installierten RustDesk" };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let half = (w - 6.0) / 2.0;
-                if icon_text_button(ui, Icon::Folder, "Dateien", false, half, 32.0).aid("btnFiles").on_hover_text("Dateiübertragung im installierten RustDesk öffnen").clicked() {
+                if icon_text_button(ui, Icon::Folder, "Dateien", false, half, 32.0).aid("btnFiles").on_hover_text(format!("Dateien übertragen{place}")).clicked() {
                     act = Some(Act::Menu("files", None));
                 }
-                if icon_text_button(ui, Icon::Terminal, "Terminal", false, half, 32.0).aid("btnTerminal").on_hover_text("Terminal im installierten RustDesk öffnen (ab Version 1.4.3)").clicked() {
+                if icon_text_button(ui, Icon::Terminal, "Terminal", false, half, 32.0).aid("btnTerminal").on_hover_text(format!("Eingabeaufforderung des Geräts{place} öffnen (RustDesk dort ab Version 1.4.1)")).clicked() {
                     act = Some(Act::Menu("terminal", None));
                 }
             });

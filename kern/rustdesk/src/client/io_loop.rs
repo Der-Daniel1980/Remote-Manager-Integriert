@@ -249,7 +249,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     return;
                 }
                 self.handler.update_direct(Some(direct));
-                if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
+                // Remote Manager: auch für Dateien und Terminal
+                {
                     self.handler
                         .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
                 }
@@ -1475,7 +1476,8 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
-        if !self.is_connected {
+        // Remote Manager: Pfade unfertiger Übertragungen nicht auf die Platte schreiben
+        if true || !self.is_connected {
             return false;
         }
         let mut config: PeerConfig = self.handler.load_config();
@@ -1728,6 +1730,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.video_format = CodecFormat::from(&vf);
 
                     let display = vf.display as usize;
+                    // Remote Manager: je Bildschirm entsteht ein Thread
+                    if display >= 16 {
+                        return true;
+                    }
                     if !self.video_threads.contains_key(&display) {
                         self.new_video_thread(display);
                     }
@@ -1880,7 +1886,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
                         !lc.disable_clipboard.v && !lc.view_only.v
-                    };
+                    } && self.is_connected
+                        && self.handler.is_default(); // Remote Manager: nur, wo sie vorgesehen ist
                     if clipboard_allowed {
                         #[cfg(all(
                             feature = "flutter",
@@ -1918,7 +1925,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
                         !lc.disable_clipboard.v && !lc.view_only.v
-                    };
+                    } && self.is_connected
+                        && self.handler.is_default(); // Remote Manager: nur, wo sie vorgesehen ist
                     if clipboard_allowed {
                         #[cfg(all(
                             feature = "flutter",
@@ -2009,7 +2017,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // Intentionally keep raw entries here:
                                 // - remote remove flow executes deletions on peer side;
                                 // - local remove flow is populated from local get_recursive_files().
-                                job.files = entries;
+                                // Remote Manager: nur, was die Gegenstelle bei sich selbst löscht
+                                if job.is_remote {
+                                    job.files = entries;
+                                }
                                 self.handler
                                     .update_folder_files(fd.id, &job.files, fd.path, false, false);
                             } else {
@@ -2201,7 +2212,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 #[cfg(target_os = "android")]
                                 let mut job = job;
                                 err = job
-                                    .finish_download()
+                                    .finish_downloads()
                                     .err()
                                     .map(|err| err.to_string())
                                     .or_else(|| job.job_error());
@@ -2556,8 +2567,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::warn!("Message box ignore link {} for security", &link);
                         link = "".to_string();
                     }
+                    // Remote Manager: als Meldung der Gegenstelle kenntlich machen
                     self.handler
-                        .msgbox(&msgbox.msgtype, &msgbox.title, &msgbox.text, &link);
+                        .msgbox(&format!("peer-{}", msgbox.msgtype), &msgbox.title, &msgbox.text, &link);
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
@@ -2599,7 +2611,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::TerminalResponse(response)) => {
                     use base::message_proto::terminal_response::Union;
                     if let Some(Union::Opened(opened)) = &response.union {
-                        if opened.success && !opened.service_id.is_empty() {
+                        // Remote Manager: jede Verbindung bekommt ihre eigene Shell, daher nichts merken
+                        if false && opened.success && !opened.service_id.is_empty() {
                             let mut lc = self.handler.lc.write().unwrap();
                             let key = lc.get_key_terminal_service_id().to_owned();
                             lc.set_option(key, opened.service_id.clone());
@@ -2760,7 +2773,7 @@ impl<T: InvokeUiSession> Remote<T> {
             back_notification::PrivacyModeState::PrvOnSucceeded => {
                 self.handler
                     .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
-                self.update_privacy_mode(impl_key, true);
+                // Remote Manager: verlangen wir nie, also auch nicht merken
             }
             back_notification::PrivacyModeState::PrvOnFailedDenied => {
                 self.handler

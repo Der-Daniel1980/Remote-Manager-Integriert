@@ -1,0 +1,281 @@
+--- a/libs/base/src/fs/download.rs
++++ b/libs/base/src/fs/download.rs
+@@ -22,6 +22,9 @@ const SINGLE_LINK_COUNT: u64 = 1;
+ #[derive(Default, Debug)]
+ pub(super) struct DownloadState {
+     pub(super) confirmation: Option<(i32, u32)>,
++    // Remote Manager: angekündigte Größe der laufenden Datei und Zahl der erledigten Einträge der Liste
++    expected: u64,
++    reached: usize,
+ }
+ 
+ pub fn validate_listing(entries: &[FileEntry], peer_windows: bool) -> ResultType<()> {
+@@ -53,6 +56,17 @@ pub fn validate_download_name(path: &str, peer_windows: bool) -> ResultType<()>
+     validate_component(path.rsplit(separator).next().unwrap_or(""))
+ }
+ 
++/// Remote Manager: Gerätenamen von Windows, auch mit Endung (`nul.txt`). Dahinter steckt keine Datei.
++pub fn reserved_name(name: &str) -> bool {
++    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
++    let port = |rest: &str| {
++        let mut c = rest.chars();
++        matches!((c.next(), c.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
++    };
++    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
++        || stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(port)
++}
++
+ fn validate_component(name: &str) -> ResultType<()> {
+     validate_file_name_no_traversal(name)?;
+     if name.is_empty() || name == "." || name.contains('/') {
+@@ -62,6 +76,7 @@ fn validate_component(name: &str) -> ResultType<()> {
+     if name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+         || name.ends_with('.')
+         || name.ends_with(' ')
++        || reserved_name(name)
+     {
+         bail!("invalid Windows download file name: {name}");
+     }
+@@ -196,6 +211,12 @@ impl TransferJob {
+         let Some(download) = self.download.as_mut() else {
+             return;
+         };
++        if matches!(
++            request.union,
++            Some(file_transfer_send_confirm_request::Union::Skip(true))
++        ) {
++            download.reached = download.reached.max(request.file_num.max(0) as usize + 1);
++        }
+         download.confirmation = self.files.get(request.file_num as usize).and_then(|_| {
+             let offset = match request.union {
+                 Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)) => offset,
+@@ -226,6 +247,16 @@ impl TransferJob {
+         {
+             bail!("download overwrite requires confirmation");
+         }
++        let listed = self.files.get(file_num as usize).map_or(0, |f| f.size);
++        if let Some(download) = self.download.as_mut() {
++            // Kurz vor dem Senden nennt die Gegenstelle die Größe noch einmal; ganz alte Fassungen tun das nicht
++            download.expected = if self.enable_overwrite_detection {
++                self.digest.size
++            } else {
++                listed
++            };
++            download.reached = download.reached.max(file_num as usize + 1);
++        }
+         if let Some(offset) = confirmation.filter(|offset| *offset > 0) {
+             return self.resume_download(file_num, offset).await;
+         }
+@@ -304,6 +335,15 @@ impl TransferJob {
+         Ok(())
+     }
+ 
++    /// Remote Manager: Ende der Übertragung – sind alle Dateien der Liste angekommen oder übersprungen?
++    pub fn finish_downloads(&self) -> ResultType<()> {
++        self.finish_download()?;
++        if self.download.as_ref().is_some_and(|d| d.reached < self.files.len()) {
++            bail!("incomplete download: files are missing");
++        }
++        Ok(())
++    }
++
+     pub fn finish_download(&self) -> ResultType<()> {
+         if !self.is_download() {
+             self.modify_time();
+@@ -316,7 +356,13 @@ impl TransferJob {
+         if target.try_exists()? && self.download_confirmation_offset(self.file_num) != Some(0) {
+             bail!("download overwrite requires confirmation");
+         }
+-        std::fs::rename(format!("{}.download", target.display()), &target)?;
++        let staging = format!("{}.download", target.display());
++        // Remote Manager: eine halbe Datei nicht als fertig ausgeben
++        let expected = self.download.as_ref().map_or(0, |d| d.expected);
++        if std::fs::metadata(&staging)?.len() < expected {
++            bail!("incomplete download: {}", target.display());
++        }
++        std::fs::rename(staging, &target)?;
+         remove_if_exists(&PathBuf::from(format!("{}.digest", target.display())))?;
+         let entry = self
+             .files
+--- a/libs/scrap/src/common/codec.rs
++++ b/libs/scrap/src/common/codec.rs
+@@ -715,24 +715,25 @@ impl Decoder {
+         rgb: &mut ImageRgb,
+         chroma: &mut Option<Chroma>,
+     ) -> ResultType<bool> {
+-        let mut last_frame = vpxcodec::Image::new();
++        // Remote Manager: Ein Bild gehört dem Decoder nur bis zum nächsten Paket, daher sofort umwandeln
++        let mut any = false;
+         for vpx in vpxs.frames.iter() {
+             for frame in decoder.decode(&vpx.data)? {
+-                drop(last_frame);
+-                last_frame = frame;
++                if !frame.is_null() {
++                    *chroma = Some(frame.chroma());
++                    frame.to(rgb);
++                    any = true;
++                }
+             }
+         }
+         for frame in decoder.flush()? {
+-            drop(last_frame);
+-            last_frame = frame;
+-        }
+-        if last_frame.is_null() {
+-            Ok(false)
+-        } else {
+-            *chroma = Some(last_frame.chroma());
+-            last_frame.to(rgb);
+-            Ok(true)
++            if !frame.is_null() {
++                *chroma = Some(frame.chroma());
++                frame.to(rgb);
++                any = true;
++            }
+         }
++        Ok(any)
+     }
+ 
+     // rgb [in/out] fmt and stride must be set in ImageRgb
+@@ -742,24 +743,25 @@ impl Decoder {
+         rgb: &mut ImageRgb,
+         chroma: &mut Option<Chroma>,
+     ) -> ResultType<bool> {
+-        let mut last_frame = aom::Image::new();
++        // Remote Manager: Ein Bild gehört dem Decoder nur bis zum nächsten Paket, daher sofort umwandeln
++        let mut any = false;
+         for av1 in av1s.frames.iter() {
+             for frame in decoder.decode(&av1.data)? {
+-                drop(last_frame);
+-                last_frame = frame;
++                if !frame.is_null() {
++                    *chroma = Some(frame.chroma());
++                    frame.to(rgb);
++                    any = true;
++                }
+             }
+         }
+         for frame in decoder.flush()? {
+-            drop(last_frame);
+-            last_frame = frame;
+-        }
+-        if last_frame.is_null() {
+-            Ok(false)
+-        } else {
+-            *chroma = Some(last_frame.chroma());
+-            last_frame.to(rgb);
+-            Ok(true)
++            if !frame.is_null() {
++                *chroma = Some(frame.chroma());
++                frame.to(rgb);
++                any = true;
++            }
+         }
++        Ok(any)
+     }
+ 
+     // rgb [in/out] fmt and stride must be set in ImageRgb
+--- a/src/client/io_loop.rs
++++ b/src/client/io_loop.rs
+@@ -249,7 +249,8 @@ impl<T: InvokeUiSession> Remote<T> {
+                     return;
+                 }
+                 self.handler.update_direct(Some(direct));
+-                if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
++                // Remote Manager: auch für Dateien und Terminal
++                {
+                     self.handler
+                         .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
+                 }
+@@ -1475,7 +1476,8 @@ impl<T: InvokeUiSession> Remote<T> {
+     }
+ 
+     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
+-        if !self.is_connected {
++        // Remote Manager: Pfade unfertiger Übertragungen nicht auf die Platte schreiben
++        if true || !self.is_connected {
+             return false;
+         }
+         let mut config: PeerConfig = self.handler.load_config();
+@@ -1728,6 +1730,10 @@ impl<T: InvokeUiSession> Remote<T> {
+                     self.video_format = CodecFormat::from(&vf);
+ 
+                     let display = vf.display as usize;
++                    // Remote Manager: je Bildschirm entsteht ein Thread
++                    if display >= 16 {
++                        return true;
++                    }
+                     if !self.video_threads.contains_key(&display) {
+                         self.new_video_thread(display);
+                     }
+@@ -1880,7 +1886,8 @@ impl<T: InvokeUiSession> Remote<T> {
+                     let clipboard_allowed = {
+                         let lc = self.handler.lc.read().unwrap();
+                         !lc.disable_clipboard.v && !lc.view_only.v
+-                    };
++                    } && self.is_connected
++                        && self.handler.is_default(); // Remote Manager: nur, wo sie vorgesehen ist
+                     if clipboard_allowed {
+                         #[cfg(all(
+                             feature = "flutter",
+@@ -1918,7 +1925,8 @@ impl<T: InvokeUiSession> Remote<T> {
+                     let clipboard_allowed = {
+                         let lc = self.handler.lc.read().unwrap();
+                         !lc.disable_clipboard.v && !lc.view_only.v
+-                    };
++                    } && self.is_connected
++                        && self.handler.is_default(); // Remote Manager: nur, wo sie vorgesehen ist
+                     if clipboard_allowed {
+                         #[cfg(all(
+                             feature = "flutter",
+@@ -2009,7 +2017,10 @@ impl<T: InvokeUiSession> Remote<T> {
+                                 // Intentionally keep raw entries here:
+                                 // - remote remove flow executes deletions on peer side;
+                                 // - local remove flow is populated from local get_recursive_files().
+-                                job.files = entries;
++                                // Remote Manager: nur, was die Gegenstelle bei sich selbst löscht
++                                if job.is_remote {
++                                    job.files = entries;
++                                }
+                                 self.handler
+                                     .update_folder_files(fd.id, &job.files, fd.path, false, false);
+                             } else {
+@@ -2201,7 +2212,7 @@ impl<T: InvokeUiSession> Remote<T> {
+                                 #[cfg(target_os = "android")]
+                                 let mut job = job;
+                                 err = job
+-                                    .finish_download()
++                                    .finish_downloads()
+                                     .err()
+                                     .map(|err| err.to_string())
+                                     .or_else(|| job.job_error());
+@@ -2556,8 +2567,9 @@ impl<T: InvokeUiSession> Remote<T> {
+                         log::warn!("Message box ignore link {} for security", &link);
+                         link = "".to_string();
+                     }
++                    // Remote Manager: als Meldung der Gegenstelle kenntlich machen
+                     self.handler
+-                        .msgbox(&msgbox.msgtype, &msgbox.title, &msgbox.text, &link);
++                        .msgbox(&format!("peer-{}", msgbox.msgtype), &msgbox.title, &msgbox.text, &link);
+                 }
+                 Some(message::Union::VoiceCallRequest(request)) => {
+                     if request.is_connect {
+@@ -2599,7 +2611,8 @@ impl<T: InvokeUiSession> Remote<T> {
+                 Some(message::Union::TerminalResponse(response)) => {
+                     use base::message_proto::terminal_response::Union;
+                     if let Some(Union::Opened(opened)) = &response.union {
+-                        if opened.success && !opened.service_id.is_empty() {
++                        // Remote Manager: jede Verbindung bekommt ihre eigene Shell, daher nichts merken
++                        if false && opened.success && !opened.service_id.is_empty() {
+                             let mut lc = self.handler.lc.write().unwrap();
+                             let key = lc.get_key_terminal_service_id().to_owned();
+                             lc.set_option(key, opened.service_id.clone());
+@@ -2760,7 +2773,7 @@ impl<T: InvokeUiSession> Remote<T> {
+             back_notification::PrivacyModeState::PrvOnSucceeded => {
+                 self.handler
+                     .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
+-                self.update_privacy_mode(impl_key, true);
++                // Remote Manager: verlangen wir nie, also auch nicht merken
+             }
+             back_notification::PrivacyModeState::PrvOnFailedDenied => {
+                 self.handler

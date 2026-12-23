@@ -715,24 +715,25 @@ impl Decoder {
         rgb: &mut ImageRgb,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
-        let mut last_frame = vpxcodec::Image::new();
+        // Remote Manager: Ein Bild gehört dem Decoder nur bis zum nächsten Paket, daher sofort umwandeln
+        let mut any = false;
         for vpx in vpxs.frames.iter() {
             for frame in decoder.decode(&vpx.data)? {
-                drop(last_frame);
-                last_frame = frame;
+                if !frame.is_null() {
+                    *chroma = Some(frame.chroma());
+                    frame.to(rgb);
+                    any = true;
+                }
             }
         }
         for frame in decoder.flush()? {
-            drop(last_frame);
-            last_frame = frame;
+            if !frame.is_null() {
+                *chroma = Some(frame.chroma());
+                frame.to(rgb);
+                any = true;
+            }
         }
-        if last_frame.is_null() {
-            Ok(false)
-        } else {
-            *chroma = Some(last_frame.chroma());
-            last_frame.to(rgb);
-            Ok(true)
-        }
+        Ok(any)
     }
 
     // rgb [in/out] fmt and stride must be set in ImageRgb
@@ -742,24 +743,25 @@ impl Decoder {
         rgb: &mut ImageRgb,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
-        let mut last_frame = aom::Image::new();
+        // Remote Manager: Ein Bild gehört dem Decoder nur bis zum nächsten Paket, daher sofort umwandeln
+        let mut any = false;
         for av1 in av1s.frames.iter() {
             for frame in decoder.decode(&av1.data)? {
-                drop(last_frame);
-                last_frame = frame;
+                if !frame.is_null() {
+                    *chroma = Some(frame.chroma());
+                    frame.to(rgb);
+                    any = true;
+                }
             }
         }
         for frame in decoder.flush()? {
-            drop(last_frame);
-            last_frame = frame;
+            if !frame.is_null() {
+                *chroma = Some(frame.chroma());
+                frame.to(rgb);
+                any = true;
+            }
         }
-        if last_frame.is_null() {
-            Ok(false)
-        } else {
-            *chroma = Some(last_frame.chroma());
-            last_frame.to(rgb);
-            Ok(true)
-        }
+        Ok(any)
     }
 
     // rgb [in/out] fmt and stride must be set in ImageRgb

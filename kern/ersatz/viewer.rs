@@ -1,23 +1,34 @@
 //! Schnittstelle für unsere Oberfläche: eine Sitzung öffnen, Zustand und Bild abholen, Maus und Tastatur schicken.
 //!
 //! Nur diese Datei kennt beide Seiten. Ändert RustDesk seine internen Schnittstellen, wird hier angepasst – das Programm selbst
-//! sieht nur, was hier `pub` ist (docs/KERN.md).
+//! sieht nur, was hier `pub` ist (docs/KERN.md). Dateien und Terminal stehen in `viewer_dateien.rs` und `viewer_terminal.rs`.
 use crate::client::{Data, Interface, QualityStatus};
 use crate::ui_session_interface::{InvokeUiSession, Session};
-use base::message_proto::{CursorData, CursorPosition, DisplayInfo, FileEntry, PeerInfo, SwitchDisplay, TerminalResponse, WindowsSession};
+use base::message_proto::{CursorData, CursorPosition, DisplayInfo, FileEntry, PeerInfo, ReadEmptyDirsResponse, SwitchDisplay, TerminalResponse, WindowsSession};
 use hbb_common::config::{self, Config};
 use hbb_common::log;
 use hbb_common::rendezvous_proto::ConnType;
+use hbb_common::tokio::sync::mpsc::UnboundedSender;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
+
+#[path = "viewer_dateien.rs"]
+mod dateien;
+#[path = "viewer_terminal.rs"]
+mod terminal;
+pub use dateien::{create_local_dir, delete_local, name_problem, read_local_dir, rename_local, shown_name, Entry, EntryKind, Job, JobKind, JobState, Listing, Paths, Question};
+pub use terminal::{Terminal, TerminalSink};
 
 /// Version der übernommenen RustDesk-Quellen
 pub const CORE_VERSION: &str = crate::version::VERSION;
 
 /// Steht anstelle des öffentlichen RustDesk-Servers, solange keiner eingetragen ist (`.invalid` gibt es nirgends, RFC 2606).
 const NO_SERVER: &str = "kein-server.invalid";
+
+/// Unter diesem Namen steht der Schlüssel eines Geräts in dessen Einstellungen
+const KEY: &str = "eigener-geraeteschluessel";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -44,6 +55,12 @@ pub fn prepare(app: &str) -> Result<(), String> {
     std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", "x11");
     // ohne eigenen Server nie den öffentlichen nehmen
     *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = NO_SERVER.into();
+    // Wege, für die der Kern fremde Server im Internet befragt
+    let mut local = config::OVERWRITE_LOCAL_SETTINGS.write().unwrap();
+    for k in [base::config::keys::OPTION_ENABLE_WEBRTC, base::config::keys::OPTION_ENABLE_IPV6_PUNCH, base::config::keys::OPTION_ENABLE_UDP_PUNCH] {
+        local.insert(k.into(), "N".into());
+    }
+    drop(local);
     // erster Zugriff auf die Einstellungen: erst jetzt steht der Ordner fest
     let dir = Config::path("");
     if !dir.components().any(|c| c.as_os_str().eq_ignore_ascii_case(app)) {
@@ -92,6 +109,15 @@ fn id_problem(id: &str) -> Option<String> {
 
 // ---------- Zustand ----------
 
+/// Was die Verbindung kann. Die Gegenstelle prüft jede Art für sich; mehr als das Verlangte lässt sie nicht zu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Screen,
+    Files,
+    Terminal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Connecting,
@@ -103,6 +129,8 @@ pub enum Phase {
     Insecure { text: String },
     /// Am Zielgerät muss jemand zustimmen
     WaitForAccept,
+    /// Am Gerät sind mehrere Benutzer angemeldet: Welche Sitzung ([`Status::sessions`])?
+    ChooseSession,
     /// Angemeldet, das erste Bild fehlt noch
     WaitForImage,
     Running,
@@ -135,6 +163,8 @@ pub struct Status {
     pub user: String,
     pub platform: String,
     pub version: String,
+    /// Windows-Sitzungen am Gerät, falls es mehrere sind: Nummer und Name
+    pub sessions: Vec<(u32, String)>,
     /// Gezeigter Bildschirm in den Koordinaten der Gegenstelle
     pub display: Rect,
     /// Alle Bildschirme der Gegenstelle und die Nummer des gezeigten
@@ -143,6 +173,8 @@ pub struct Status {
     /// Der Mauszeiger ist schon im Bild enthalten
     pub cursor_embedded: bool,
     pub encrypted: Option<bool>,
+    /// Der Schlüssel des Geräts ist ein anderer als bei der letzten Anmeldung ([`Viewer::accept_key`])
+    pub key_changed: bool,
     pub direct: Option<bool>,
     /// Die Gegenstelle erlaubt Maus und Tastatur
     pub may_control: bool,
@@ -162,11 +194,13 @@ impl Default for Status {
             user: String::new(),
             platform: String::new(),
             version: String::new(),
+            sessions: Vec::new(),
             display: Rect::default(),
             displays: Vec::new(),
             current: 0,
             cursor_embedded: false,
             encrypted: None,
+            key_changed: false,
             direct: None,
             may_control: true,
             may_clipboard: true,
@@ -209,6 +243,21 @@ struct Shared {
     cursor: Mutex<Option<Arc<Cursor>>>,
     cursor_pos: Mutex<Option<(i32, i32)>>,
     wake: RwLock<Option<Wake>>,
+    /// Kanal zur laufenden Verbindung (`Session::sender`), damit Rückmeldungen gleich den nächsten Schritt anstoßen können
+    sender: RwLock<Option<Arc<RwLock<Option<UnboundedSender<Data>>>>>>,
+    /// Schlüssel (Fingerabdruck) des Geräts: der gemerkte und der jetzige
+    keys: Mutex<(String, String)>,
+    files: Mutex<dateien::Files>,
+    terminal: RwLock<Option<TerminalSink>>,
+}
+
+impl Shared {
+    fn send(&self, data: Data) {
+        let channel = self.sender.read().unwrap().clone();
+        if let Some(sender) = channel.and_then(|c| c.read().unwrap().clone()) {
+            sender.send(data).ok();
+        }
+    }
 }
 
 /// Unsere Seite von `InvokeUiSession`: merkt sich, was der Kern meldet, und weckt die Oberfläche.
@@ -229,13 +278,40 @@ impl Screen {
         self.wake();
     }
 
+    /// Verbindung zu Ende: Aufträge laufen nicht weiter
+    fn ended(&self) {
+        lock(&self.s.files).disconnected();
+    }
+
     fn reset(&self) {
+        self.ended();
         self.s.shown.store(false, Ordering::SeqCst);
         *lock(&self.s.frame) = None;
         *lock(&self.s.cursor) = None;
         *lock(&self.s.cursor_pos) = None;
         lock(&self.s.cursors).clear();
         self.change(|s| *s = Status::default());
+    }
+}
+
+impl Screen {
+    /// Meldung, die das Gerät selbst schickt. Sie darf keine Eingabe eines Kennworts auslösen und muss als seine erkennbar bleiben.
+    fn peer_message(&self, msgtype: &str, title: &str, text: &str) {
+        let short: String = text.chars().filter(|c| !c.is_control() || *c == '\n').take(400).collect();
+        let known = explain(&short);
+        let text = if known == short.trim() { format!("Meldung des Geräts: {known}") } else { known };
+        let ends = msgtype.contains("error") && !msgtype.starts_with("custom-") || msgtype.starts_with("restarting");
+        self.change(|s| {
+            if ends {
+                let title = if explain(title) == title { "Meldung des Geräts".into() } else { explain(title) };
+                (s.notice, s.phase) = (None, Phase::Failed { title, text, relay: false });
+            } else {
+                s.notice = Some(text);
+            }
+        });
+        if ends {
+            self.ended();
+        }
     }
 }
 
@@ -271,6 +347,10 @@ fn explain(text: &str) -> String {
         "Die Gegenstelle antwortet nicht mehr."
     } else if t.contains("Closed manually by the peer") {
         "Die Sitzung wurde an der Gegenstelle beendet."
+    } else if t.contains("No active console user") {
+        "Am Gerät ist niemand angemeldet. Dateien lassen sich erst übertragen, wenn dort ein Benutzer angemeldet ist."
+    } else if t.contains("emote terminal is not supported") {
+        "Das Gerät bietet kein Terminal an. Nötig ist dort RustDesk 1.4.1 oder neuer, und das Terminal muss erlaubt sein."
     } else if t.contains("No displays") {
         "An der Gegenstelle gibt es keinen Bildschirm, der übertragen werden kann."
     } else if t.contains("Too many wrong") || t.contains("Please try 1 minute later") {
@@ -330,6 +410,10 @@ impl InvokeUiSession for Screen {
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, _retry: bool) {
+        // „peer-“ steht vor Meldungen, die das Gerät schickt (kern/patches/04)
+        if let Some(msgtype) = msgtype.strip_prefix("peer-") {
+            return self.peer_message(msgtype, title, text);
+        }
         let shown = self.s.shown.load(Ordering::SeqCst);
         self.change(|s| match msgtype {
             "input-password" => s.phase = Phase::Password { wrong: false },
@@ -350,6 +434,9 @@ impl InvokeUiSession for Screen {
             }
             _ => s.notice = Some(explain(text)),
         });
+        if lock(&self.s.status).phase.ended() {
+            self.ended();
+        }
     }
 
     fn cancel_msgbox(&self, _tag: &str) {
@@ -395,6 +482,15 @@ impl InvokeUiSession for Screen {
             "clipboard" => self.change(|s| s.may_clipboard = value),
             _ => {}
         }
+    }
+
+    fn set_fingerprint(&self, fingerprint: String) {
+        let mut keys = lock(&self.s.keys);
+        keys.1 = fingerprint;
+        // ohne Verschlüsselung gibt es keinen; danach fragt schon Phase::Insecure
+        let changed = !keys.1.is_empty() && !keys.0.is_empty() && keys.0 != keys.1;
+        drop(keys);
+        self.change(|s| s.key_changed = changed);
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, _stream_type: &str) {
@@ -449,23 +545,52 @@ impl InvokeUiSession for Screen {
         self.wake();
     }
 
-    // ---- gibt es (noch) nicht: Dateien, Terminal, Ton, Drucken, Aufnahme, mehrere Bildschirme ----
+    /// Angemeldet. Dateien und Terminal warten auf kein Bild; eine nötige Auswahl der Windows-Sitzung meldet der Kern erst danach.
+    fn on_connected(&self, conn_type: ConnType) {
+        if matches!(conn_type, ConnType::FILE_TRANSFER | ConnType::TERMINAL) {
+            self.change(|s| s.phase = Phase::Running);
+        }
+    }
+
+    fn set_multiple_windows_session(&self, sessions: Vec<WindowsSession>) {
+        self.change(|s| {
+            s.sessions = sessions.into_iter().map(|w| (w.sid, w.name)).collect();
+            s.phase = Phase::ChooseSession;
+        });
+    }
+
+    fn update_folder_files(&self, id: i32, entries: &Vec<FileEntry>, path: String, _is_local: bool, _only_count: bool) {
+        self.folder(id, entries, path);
+    }
+    fn update_empty_dirs(&self, res: ReadEmptyDirsResponse) {
+        self.empty_dirs(&res);
+    }
+    fn job_progress(&self, id: i32, _file_num: i32, speed: f64, finished_size: f64) {
+        self.progress(id, speed, finished_size);
+    }
+    fn job_done(&self, id: i32, _file_num: i32) {
+        self.finished(id, None);
+    }
+    fn job_error(&self, id: i32, err: String, _file_num: i32) {
+        self.finished(id, Some(err));
+    }
+    fn override_file_confirm(&self, id: i32, file_num: i32, to: String, is_upload: bool, is_identical: bool) {
+        self.exists(id, file_num, to, is_upload, is_identical);
+    }
+    fn handle_terminal_response(&self, response: TerminalResponse) {
+        self.terminal(response);
+    }
+
+    // ---- gibt es hier nicht: Ton, Drucken, Aufnahme, Seitenwechsel, Fortsetzen früherer Übertragungen ----
     fn set_platform_additions(&self, _data: &str) {}
-    fn on_connected(&self, _conn_type: ConnType) {}
     fn update_privacy_mode(&self) {}
     fn close_success(&self) {}
-    fn set_fingerprint(&self, _fingerprint: String) {}
-    fn job_error(&self, _id: i32, _err: String, _file_num: i32) {}
-    fn job_done(&self, _id: i32, _file_num: i32) {}
     fn clear_all_jobs(&self) {}
     fn new_message(&self, _msg: String) {}
     fn update_transfer_list(&self) {}
     fn load_last_job(&self, _cnt: i32, _job_json: &str, _auto_start: bool) {}
-    fn update_folder_files(&self, _id: i32, _entries: &Vec<FileEntry>, _path: String, _is_local: bool, _only_count: bool) {}
     fn confirm_delete_files(&self, _id: i32, _i: i32, _name: String) {}
-    fn override_file_confirm(&self, _id: i32, _file_num: i32, _to: String, _is_upload: bool, _is_identical: bool) {}
     fn update_block_input_state(&self, _on: bool) {}
-    fn job_progress(&self, _id: i32, _file_num: i32, _speed: f64, _finished_size: f64) {}
     fn adapt_size(&self) {}
     fn switch_back(&self, _id: &str) {}
     fn portable_service_running(&self, _running: bool) {}
@@ -477,12 +602,10 @@ impl InvokeUiSession for Screen {
         std::ptr::null()
     }
     fn next_rgba(&self, _display: usize) {}
-    fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
     fn set_current_display(&self, _disp_idx: i32) {}
     fn update_record_status(&self, _start: bool) {}
     fn printer_request(&self, _id: i32, _path: String) {}
     fn handle_screenshot_resp(&self, _sid: String, _msg: String) {}
-    fn handle_terminal_response(&self, _response: TerminalResponse) {}
 }
 
 // ---------- Sitzung ----------
@@ -515,13 +638,14 @@ pub struct Modifiers {
 
 pub struct Viewer {
     session: Session<Screen>,
+    kind: Kind,
     id: String,
     keys: bool,
 }
 
 impl Viewer {
     /// Verbindung öffnen. `wake` wird aus Threads des Kerns gerufen, sobald sich etwas geändert hat.
-    pub fn connect(id: &str, always_relay: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+    pub fn connect(kind: Kind, id: &str, always_relay: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         if config::PROD_RENDEZVOUS_SERVER.read().unwrap().as_str() != NO_SERVER {
             return Err("Der Sitzungskern ist nicht eingerichtet.".into());
         }
@@ -539,7 +663,15 @@ impl Viewer {
         };
         let wake: Wake = Arc::new(wake);
         *session.ui_handler.s.wake.write().unwrap() = Some(wake.clone());
-        grab::prepare(wake);
+        *session.ui_handler.s.sender.write().unwrap() = Some(session.sender.clone());
+        let conn_type = match kind {
+            Kind::Screen => ConnType::DEFAULT_CONN,
+            Kind::Files => ConnType::FILE_TRANSFER,
+            Kind::Terminal => ConnType::TERMINAL,
+        };
+        if kind == Kind::Screen {
+            grab::prepare(wake);
+        }
         {
             let mut lc = session.lc.write().unwrap();
             // Der Kern merkt sich je Gerät, dass er über Relay gehen soll, und täte das auch noch, wenn es hier längst abgeschaltet ist
@@ -547,17 +679,18 @@ impl Viewer {
             if known.options.remove("force-always-relay").is_some() {
                 known.store(id);
             }
-            lc.initialize(id.to_string(), ConnType::DEFAULT_CONN, None, always_relay, None, None, None, "");
+            lock(&session.ui_handler.s.keys).0 = known.options.get(KEY).cloned().unwrap_or_default();
+            lc.initialize(id.to_string(), conn_type, None, always_relay, None, None, None, "");
             // Ton und Dateien über die Zwischenablage gibt es noch nicht: der Gegenstelle gleich bei der Anmeldung sagen.
             // „disable-clipboard“ bleibt, wie es für dieses Gerät zuletzt gewählt war (Vorgabe: gemeinsam).
             for (option, wanted) in [("disable-audio", true), (config::keys::OPTION_ENABLE_FILE_COPY_PASTE, false)] {
-                if lc.get_toggle_option(option) != wanted {
+                if kind == Kind::Screen && lc.get_toggle_option(option) != wanted {
                     lc.toggle_option(option.into());
                 }
             }
         }
         session.reconnect(false);
-        Ok(Self { session, id: id.to_string(), keys: false })
+        Ok(Self { session, kind, id: id.to_string(), keys: false })
     }
 
     pub fn id(&self) -> &str {
@@ -593,8 +726,29 @@ impl Viewer {
         *lock(&self.shared().cursor_pos)
     }
 
+    /// Der andere Schlüssel ([`Status::key_changed`]) gehört zum Gerät. Bis dahin gibt es keine Anmeldung.
+    pub fn accept_key(&self) {
+        let mut keys = lock(&self.shared().keys);
+        keys.0 = keys.1.clone();
+        drop(keys);
+        self.session.ui_handler.change(|s| s.key_changed = false);
+    }
+
+    /// Schlüssel des Geräts merken. Ruft die Oberfläche, sobald die Anmeldung geklappt hat ([`Phase::Running`]).
+    pub fn remember_key(&self) {
+        let mut keys = lock(&self.shared().keys);
+        let mut lc = self.session.lc.write().unwrap();
+        if !keys.1.is_empty() && !lock(&self.shared().status).key_changed && lc.get_option(KEY) != keys.1 {
+            lc.set_option(KEY.into(), keys.1.clone());
+            keys.0 = keys.1.clone();
+        }
+    }
+
     /// Kennwort schicken. Es wird nur mit dem Zufallswert der Gegenstelle gehasht übertragen und nirgends gespeichert.
     pub fn login(&self, password: &str) {
+        if lock(&self.shared().status).key_changed {
+            return;
+        }
         self.session.ui_handler.change(|s| s.phase = Phase::Connecting);
         self.session.login(String::new(), String::new(), password.to_string(), false);
     }
@@ -608,6 +762,13 @@ impl Viewer {
     pub fn accept_insecure(&self, yes: bool) {
         self.session.ui_handler.change(|s| s.phase = if yes { Phase::Connecting } else { Phase::Closed });
         self.session.continue_insecure_connection(yes);
+    }
+
+    /// Antwort auf [`Phase::ChooseSession`]. Bei einer anderen als der jetzigen trennt das Gerät und erwartet eine neue Verbindung.
+    pub fn choose_session(&self, number: u32) {
+        let phase = if self.kind == Kind::Screen { Phase::WaitForImage } else { Phase::Running };
+        self.session.ui_handler.change(|s| s.phase = phase);
+        self.session.send_selected_session_id(number.to_string());
     }
 
     pub fn reconnect(&mut self, relay: bool) {
@@ -625,7 +786,11 @@ impl Viewer {
 
     pub fn close(&mut self) {
         self.keyboard(false);
+        if self.kind == Kind::Terminal {
+            self.end_terminal();
+        }
         self.session.close();
+        self.session.ui_handler.ended();
         self.session.ui_handler.change(|s| s.phase = Phase::Closed);
     }
 
@@ -714,6 +879,19 @@ impl Viewer {
                 }
             }
         });
+    }
+
+    /// Text aus der Zwischenablage schicken, auch wenn er als geheim gekennzeichnet ist – das lässt der laufende Abgleich aus.
+    /// Nur auf ausdrücklichen Wunsch rufen.
+    pub fn send_clipboard_text(&self) -> Result<(), String> {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).map_err(|_| "In der Zwischenablage ist kein Text.".to_string())?;
+        if !self.session.is_text_clipboard_required() {
+            return Err("Die gemeinsame Zwischenablage ist aus oder am Gerät nicht erlaubt.".into());
+        }
+        let mut msg = base::message_proto::Message::new();
+        msg.set_clipboard(base::message_proto::Clipboard { content: text.into_bytes().into(), ..Default::default() });
+        self.session.send(Data::Message(msg));
+        Ok(())
     }
 
     pub fn ctrl_alt_del(&self) {
@@ -966,6 +1144,63 @@ mod grab {
 pub mod selbsttest {
     use super::*;
 
+    pub use super::dateien::selbsttest as dateien;
+    pub use super::terminal::selbsttest as terminal;
+
+    /// Dateien und Terminal warten auf kein Bild; bei mehreren angemeldeten Benutzern wird vorher gefragt
+    pub fn anmeldung_je_art() {
+        for (kind, phase) in [(ConnType::DEFAULT_CONN, Phase::Connecting), (ConnType::FILE_TRANSFER, Phase::Running), (ConnType::TERMINAL, Phase::Running)] {
+            let v = Screen::default();
+            v.on_connected(kind);
+            assert_eq!(lock(&v.s.status).phase, phase);
+            v.set_multiple_windows_session(vec![WindowsSession { sid: 3, name: "RDP: test".into(), ..Default::default() }]);
+            let s = lock(&v.s.status).clone();
+            assert_eq!((s.phase, s.sessions), (Phase::ChooseSession, vec![(3, "RDP: test".to_string())]));
+        }
+    }
+
+    /// Das Gerät kann keine Kennworteingabe auslösen, und was es schreibt, ist als seine Meldung erkennbar
+    pub fn meldungen_des_geraets() {
+        let v = Screen::default();
+        v.on_connected(ConnType::TERMINAL);
+        for kind in ["input-password", "re-input-password", "input-2fa", "insecure-connection", "success"] {
+            v.msgbox(&format!("peer-{kind}"), "Titel", "Bitte Kennwort eingeben", "", false);
+            let s = lock(&v.s.status).clone();
+            assert_eq!((s.phase, s.notice.as_deref()), (Phase::Running, Some("Meldung des Geräts: Bitte Kennwort eingeben")), "{kind}");
+        }
+        v.msgbox("peer-error", "Titel", &"x".repeat(9999), "", false);
+        let Phase::Failed { title, text, .. } = lock(&v.s.status).phase.clone() else { panic!() };
+        assert!(title == "Meldung des Geräts" && text.len() < 500);
+    }
+
+    pub fn anderer_schluessel() {
+        let v = Screen::default();
+        let changed = |f: &str| {
+            v.set_fingerprint(f.into());
+            lock(&v.s.status).key_changed
+        };
+        assert!(!changed("aa"), "beim ersten Mal gibt es nichts zu vergleichen");
+        lock(&v.s.keys).0 = "aa".into();
+        assert!(!changed("aa") && changed("bb") && !changed(""));
+    }
+
+    /// Kennwörter aus Passwortverwaltungen laufen nicht mit, und die Gegenseite bestimmt keine fremden Formate
+    pub fn zwischenablage_grenzen() {
+        use crate::clipboard::ClipboardSide::{Client, Host};
+        use crate::extras::ablage::{acceptable, secret};
+        use arboard::ClipboardData::{Special, Text};
+        use base::message_proto::{Clipboard, ClipboardFormat as F};
+        let s = |name: &str, data: &[u8]| Special((name.to_string(), data.to_vec()));
+        assert!(secret(&[s("x-kde-passwordManagerHint", b"secret")]));
+        assert!(secret(&[s("ExcludeClipboardContentFromMonitorProcessing", b"")]) && secret(&[s("CanIncludeInClipboardHistory", &[0; 4])]));
+        assert!(!secret(&[]) && !secret(&[Text("secret".into())]) && !secret(&[s("CanIncludeInClipboardHistory", &[1, 0, 0, 0])]));
+        let c = |format: F, name: &str| Clipboard { format: format.into(), special_name: name.into(), ..Default::default() };
+        assert!(acceptable(&c(F::Text, ""), Host) && acceptable(&c(F::Text, ""), Client));
+        assert!(acceptable(&c(F::ImagePng, ""), Client) && !acceptable(&c(F::ImagePng, ""), Host) && !acceptable(&c(F::Html, ""), Host));
+        assert!(acceptable(&c(F::Special, "XML Spreadsheet"), Client));
+        assert!(!acceptable(&c(F::Special, "x-special/gnome-copied-files"), Client) && !acceptable(&c(F::Special, "XML Spreadsheet"), Host));
+    }
+
     pub fn eigener_name_und_ordner() {
         assert!(prepare("RustDesk").is_err());
         assert!(prepare("rustdesk").is_err());
@@ -980,12 +1215,12 @@ pub mod selbsttest {
         // ohne Server geht nichts, und nie zum öffentlichen
         assert!(Config::get_rendezvous_server().starts_with(NO_SERVER));
         assert!(Config::get_rendezvous_servers().iter().all(|s| s == NO_SERVER));
-        assert!(Viewer::connect("123456789", false, || {}).is_err());
+        assert!(Viewer::connect(Kind::Files, "123456789", false, || {}).is_err());
 
         set_server(&ServerConfig { address: "127.0.0.1:9".into(), key: "x".into(), ..Default::default() });
         assert_eq!(Config::get_rendezvous_server(), "127.0.0.1:9");
         for id in ["", "12", "123456789@public", "9@host?key=x", "10.0.0.1", "123 456", "123456789/r"] {
-            assert!(Viewer::connect(id, false, || {}).is_err(), "{id}");
+            assert!(Viewer::connect(Kind::Screen, id, false, || {}).is_err(), "{id}");
         }
     }
 

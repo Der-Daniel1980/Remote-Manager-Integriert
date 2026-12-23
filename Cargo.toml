@@ -48,6 +48,8 @@ libc = "0.2"
 [target.'cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))'.dependencies]
 rm-kern = { path = "kern" }
 rm-rdp = { path = "rdp" }
+# Terminalfenster (src/terminal.rs): Zustand des Bildschirms und Steuerzeichen; Shell und Fenster kommen nicht daher
+alacritty_terminal = "0.26.0"
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 raw-window-handle = "0.6"
 

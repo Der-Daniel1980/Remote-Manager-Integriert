@@ -3,6 +3,7 @@
 //! Prozess ankommen, der den entsperrten Tresor hält – und damit Sitzungen offen bleiben, wenn das Hauptfenster geschlossen wird.
 //! Die Angaben gehen über die Standardeingabe, nicht über die Befehlszeile; ein Kennwort ist nie dabei, das fragt das Fenster.
 
+use crate::rustdesk::Action;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -40,7 +41,8 @@ fn check_host(text: &str, what: &str) -> Result<String, String> {
     if port.is_some_and(|p| p.parse::<u16>().map_or(true, |n| n == 0)) {
         return Err(bad());
     }
-    let lower = host.to_ascii_lowercase();
+    // „name.“ ist derselbe Rechner wie „name“
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "rustdesk.com" || lower.ends_with(".rustdesk.com") {
         return Err(format!("{what}: Die öffentlichen RustDesk-Server werden nicht verwendet – bitte den eigenen Server angeben."));
     }
@@ -76,9 +78,28 @@ impl SessionServer {
     }
 }
 
+/// Was das Fenster mit dem Gerät macht
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// Bild, Maus und Tastatur
+    #[default]
+    Screen,
+    Files,
+    Terminal,
+}
+
+impl Kind {
+    const ALL: [(Kind, &str); 3] = [(Kind::Screen, "screen"), (Kind::Files, "files"), (Kind::Terminal, "terminal")];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|k| k.0 == self).map_or("", |k| k.1)
+    }
+}
+
 /// Was das Sitzungsfenster wissen muss
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Params {
+    pub kind: Kind,
     pub id: String,
     /// Name der Verbindung für die Titelzeile
     pub name: String,
@@ -89,7 +110,7 @@ impl Params {
     fn to_json(&self) -> String {
         let s = &self.server;
         serde_json::json!({
-            "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay
+            "kind": self.kind.name(), "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay
         })
         .to_string()
     }
@@ -98,7 +119,9 @@ impl Params {
         let v: serde_json::Value = serde_json::from_str(text).ok()?;
         let t = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let server = SessionServer { address: t("address"), relay: t("relay"), key: t("key"), always_relay: v["always_relay"] == true }.check().ok()?;
-        let p = Params { id: t("id"), name: t("name"), server };
+        // unbekannte Art: lieber gar kein Fenster als das falsche
+        let kind = if v["kind"].is_null() { Kind::Screen } else { Kind::ALL.iter().find(|k| v["kind"] == k.1)?.0 };
+        let p = Params { kind, id: t("id"), name: t("name"), server };
         (p.server.is_set() && id_problem(&p.id).is_none()).then_some(p)
     }
 
@@ -117,6 +140,18 @@ pub fn id_problem(id: &str) -> Option<String> {
     (!ok).then(|| {
         format!("Mit „{id}“ geht keine eingebaute Sitzung: Sie braucht die RustDesk-ID (IP-Adressen und „ID@Server“ werden nicht unterstützt).\n\nÜber das Menü der Verbindung lässt sich der installierte RustDesk-Client verwenden.")
     })
+}
+
+/// Fenster dieses Programms für `action`; None = der installierte Client ist zuständig. Dateien und Terminal zu einer IP-Adresse oder
+/// `id@server` gehen weiter dort, die Fernsteuerung meldet stattdessen, was fehlt.
+pub fn kind_for(action: Action, host: &str) -> Option<Kind> {
+    let kind = match action {
+        Action::Control => return available().then_some(Kind::Screen),
+        Action::Client => return None,
+        Action::Files => Kind::Files,
+        Action::Terminal => Kind::Terminal,
+    };
+    (available() && id_problem(host).is_none()).then_some(kind)
 }
 
 /// Version der eingebauten RustDesk-Quellen (steht nur in kern/STAND)
@@ -178,6 +213,8 @@ mod tests {
             ("rd.example", "a b", KEY, "Relay-Server"),
             ("rs-ny.rustdesk.com", "", KEY, "öffentlichen RustDesk-Server"),
             ("RustDesk.com:21116", "", KEY, "öffentlichen RustDesk-Server"),
+            ("rs-ny.rustdesk.com.", "", KEY, "öffentlichen RustDesk-Server"),
+            ("rd.example", "rustdesk.com.:21117", KEY, "öffentlichen RustDesk-Server"),
         ] {
             let e = server(a, r, k).check().unwrap_err();
             assert!(e.contains(wanted), "{a} {r}: {e}");
@@ -188,14 +225,32 @@ mod tests {
     fn params_round_trip() {
         let mut s = server("rd.example", "", KEY);
         s.always_relay = true;
-        let p = Params { id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s };
-        assert_eq!(Params::from_json(&p.to_json()).unwrap(), p);
+        let p = Params { kind: Kind::Screen, id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s };
+        for (kind, _) in Kind::ALL {
+            let p = Params { kind, ..p.clone() };
+            assert_eq!(Params::from_json(&p.to_json()).unwrap(), p);
+        }
+        assert_eq!(Params::from_json(&p.to_json().replace("\"kind\":\"screen\",", "")).unwrap(), p);
+        assert!(Params::from_json(&p.to_json().replace("\"screen\"", "\"tunnel\"")).is_none());
         assert!(!p.to_json().to_lowercase().contains("password"));
         for id in ["", "12", "1@public", "10.0.0.1", "-abc", "123456789/r"] {
             assert!(Params::from_json(&Params { id: id.into(), ..p.clone() }.to_json()).is_none(), "{id}");
         }
         assert!(Params::from_json(&Params { server: SessionServer::default(), ..p }.to_json()).is_none());
         assert!(Params::from_json("{}").is_none() && Params::from_json("x").is_none());
+    }
+
+    #[cfg(sitzungskern)]
+    #[test]
+    fn own_windows_wherever_possible() {
+        assert_eq!(kind_for(Action::Control, "123456789"), Some(Kind::Screen));
+        assert_eq!(kind_for(Action::Files, "123456789"), Some(Kind::Files));
+        assert_eq!(kind_for(Action::Terminal, "werkstatt-1"), Some(Kind::Terminal));
+        for host in ["10.0.0.1", "123456789@rd.example"] {
+            assert_eq!((kind_for(Action::Files, host), kind_for(Action::Terminal, host)), (None, None), "{host}");
+            assert_eq!(kind_for(Action::Control, host), Some(Kind::Screen), "sagt dann, was fehlt");
+        }
+        assert_eq!(kind_for(Action::Client, "123456789"), None, "ausdrücklich der installierte Client");
     }
 
     #[test]

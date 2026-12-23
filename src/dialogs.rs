@@ -187,6 +187,17 @@ fn dialog_aid(id: &str) -> &'static str {
         "pmpick" => "dlgPmPicker",
         "devices" => "dlgRustDeskDevices",
         "takeover" => "dlgTakeover",
+        "ask" => "dlgLogin",
+        "insecure" => "dlgInsecure",
+        "otherkey" => "dlgOtherKey",
+        "winsession" => "dlgWindowsSession",
+        "failed" => "dlgFailed",
+        "overwrite" => "dlgOverwrite",
+        "delete" => "dlgDelete",
+        "newfolder" => "dlgNewFolder",
+        "rename" => "dlgRename",
+        "paste" => "dlgPaste",
+        "shell" => "dlgShell",
         _ => "dlgOther",
     }
 }

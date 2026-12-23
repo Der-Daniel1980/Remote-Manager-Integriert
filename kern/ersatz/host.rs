@@ -8,9 +8,9 @@ use crate::viewer::{self, ServerConfig};
 use base::config::keys;
 use hbb_common::config::{self, Config, LocalConfig};
 use hbb_common::tokio::{self, sync::mpsc};
-use hbb_common::{bail, get_time, log, password_security as password, rand::Rng, ResultType};
+use hbb_common::{bail, log, password_security as password, rand::Rng, ResultType};
 use std::collections::HashMap;
-use std::sync::{atomic::Ordering, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -93,12 +93,6 @@ pub fn start(server: &ServerConfig, on: impl Fn(Event) + Send + Sync + 'static) 
     }
     viewer::set_server(server);
     config::OVERWRITE_SETTINGS.write().unwrap().extend(OPTIONS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    // Wege, für die der Kern fremde Server im Internet befragt
-    let mut local = config::OVERWRITE_LOCAL_SETTINGS.write().unwrap();
-    for k in [keys::OPTION_ENABLE_WEBRTC, keys::OPTION_ENABLE_IPV6_PUNCH, keys::OPTION_ENABLE_UDP_PUNCH] {
-        local.insert(k.into(), "N".into());
-    }
-    drop(local);
     // Keine Meldungen an einen API-Server: Mit dieser Einstellung kennt der Kern dessen Adresse nicht
     config::BUILTIN_SETTINGS.write().unwrap().insert(keys::OPTION_REGISTER_DEVICE.into(), "N".into());
     own_id();
@@ -169,12 +163,12 @@ pub fn new_password() {
     password::update_temporary_password();
 }
 
-/// Anfrage annehmen. Klickt gerade jemand aus der Ferne, zählt das nicht: Wer schon verbunden ist, soll nicht den Nächsten hereinlassen.
+/// Anfrage annehmen. Solange jemand verbunden ist, geht das nicht: Der Klick könnte von ihm kommen.
 pub fn accept(conn: i32) -> Result<(), String> {
     let Some(host) = HOST.get() else { return Ok(()) };
     let mut peers = host.peers.lock().unwrap();
-    if peers.values().any(|p| p.accepted) && get_time() - crate::server::CLICK_TIME.load(Ordering::SeqCst) < 1000 {
-        return Err("Annehmen kann nur, wer am PC sitzt.".into());
+    if peers.values().any(|p| p.accepted) {
+        return Err("Es ist schon jemand verbunden. Bitte zuerst diese Verbindung trennen.".into());
     }
     let Some(p) = peers.get_mut(&conn).filter(|p| !p.accepted) else { return Ok(()) };
     p.accepted = true;
@@ -245,7 +239,11 @@ async fn manage(mut link: Verbindung) {
         }
     }
     if let Some(conn) = conn {
-        host.peers.lock().unwrap().remove(&conn);
+        let peer = host.peers.lock().unwrap().remove(&conn);
+        // Während der Verbindung war das angezeigte Kennwort auch aus der Ferne zu lesen
+        if peer.is_some_and(|p| p.accepted) {
+            password::update_temporary_password();
+        }
         (host.on)(Event::Gone { conn });
     }
 }

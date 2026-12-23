@@ -247,7 +247,8 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
+fn update_clipboard_(mut multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
+    multi_clipboards.retain(|c| crate::extras::ablage::acceptable(c, side));
     let to_update_data = proto::from_multi_clipboards(multi_clipboards);
     if to_update_data.is_empty() {
         return;
@@ -390,7 +391,19 @@ impl ClipboardContext {
     }
 
     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
-        let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
+        // Remote Manager: beim Freigeben nur Text, und nichts, was ein Programm als geheim gekennzeichnet hat
+        let formats = if side == ClipboardSide::Host {
+            crate::extras::ablage::HOST_FORMATS
+        } else {
+            SUPPORTED_FORMATS
+        };
+        let data = self.get_formats_filter(formats, side, force)?;
+        if !data.is_empty() {
+            let _lock = ARBOARD_MTX.lock().unwrap();
+            if crate::extras::ablage::secret(&self.get_formats(crate::extras::ablage::SECRET)?) {
+                return Ok(vec![]);
+            }
+        }
         // We have a separate service named `file-clipboard` to handle file copy-paste.
         // We need to read the file urls because file copy may set the other clipboard formats such as text.
         #[cfg(feature = "unix-file-copy-paste")]

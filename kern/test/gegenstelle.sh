@@ -20,6 +20,15 @@ case "${STUFE:-0}" in
     mkdir -p "$D/ov/$p/up" "$D/ov/$p/work" "$D/root/$p"
     mount -t overlay overlay -o "lowerdir=$D/root/$p:/$p,upperdir=$D/ov/$p/up,workdir=$D/ov/$p/work,userxattr" "/$p"
   done
+  # Dateien und Terminal gibt es nur, wenn am Gerät jemand angemeldet ist. Das fragt RustDesk systemd-logind, das hier nicht läuft
+  cat > /usr/bin/loginctl <<'L'
+#!/bin/sh
+case "$*" in
+  *show-session*) printf 'State=active\nSeat=seat0\nType=x11\nActive=yes\n' ;;
+  *) printf 'SESSION  UID USER SEAT  TTY\n1 1000 test seat0 tty1\n\n1 sessions listed.\n' ;;
+esac
+L
+  chmod 755 /usr/bin/loginctl
   mount -t tmpfs tmpfs /tmp; mkdir -m 1777 /tmp/.X11-unix
   mount -t tmpfs tmpfs /run; mkdir -p /run/user/1000 /run/dbus; chmod 700 /run/user/1000
   rm -f /etc/hosts

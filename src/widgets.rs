@@ -160,6 +160,14 @@ pub fn labeled<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&
     .inner
 }
 
+/// Nach jedem Kennwortfeld rufen: egui merkt sich frühere Eingaben eines Feldes, und Strg+Z holte ein abgeschicktes Kennwort zurück
+pub fn forget_typed(r: &egui::Response) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(&r.ctx, r.id) {
+        state.clear_undoer();
+        state.store(&r.ctx, r.id);
+    }
+}
+
 /// Einzeiliges Eingabefeld über die ganze verfügbare Breite
 pub fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))
@@ -554,6 +562,12 @@ pub enum Icon {
     Minimize,
     /// Kopf und Schultern: dieser PC für andere
     Person,
+    /// Pfeil nach oben: übergeordneter Ordner
+    Up,
+    Home,
+    /// Kreispfeil: neu laden
+    Reload,
+    Close,
 }
 
 /// Symbol (etwa 16×16) mittig um `c`
@@ -681,6 +695,24 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: Icon, color: Col
             path(&[(-2.8, -6.0), (6.5, -6.0), (6.5, 2.6)], false);
         }
         Icon::Minimize => path(&[(-5.5, 4.5), (5.5, 4.5)], false),
+        Icon::Up => {
+            path(&[(0.0, 6.0), (0.0, -5.5)], false);
+            path(&[(-5.0, -0.8), (0.0, -5.8), (5.0, -0.8)], false);
+        }
+        Icon::Home => {
+            path(&[(-7.0, 0.0), (0.0, -6.5), (7.0, 0.0)], false);
+            path(&[(-5.0, -1.5), (-5.0, 6.0), (5.0, 6.0), (5.0, -1.5)], false);
+        }
+        Icon::Reload => {
+            let pts: Vec<egui::Pos2> = (0..=20).map(|i| c + egui::Vec2::angled(-0.5 + i as f32 / 20.0 * 5.2) * 5.8).collect();
+            let end = pts[0];
+            painter.add(egui::Shape::line(pts, line));
+            painter.add(egui::Shape::convex_polygon(vec![end + egui::vec2(-4.6, 0.4), end + egui::vec2(1.6, 1.0), end + egui::vec2(1.0, -5.2)], color, Stroke::NONE));
+        }
+        Icon::Close => {
+            path(&[(-4.5, -4.5), (4.5, 4.5)], false);
+            path(&[(-4.5, 4.5), (4.5, -4.5)], false);
+        }
         Icon::Person => {
             painter.circle_stroke(c + egui::vec2(0.0, -3.2), 3.0, line);
             path(&[(-5.8, 6.2), (-5.2, 3.6), (-3.0, 2.3), (3.0, 2.3), (5.2, 3.6), (5.8, 6.2)], false);

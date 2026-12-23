@@ -1,6 +1,6 @@
-//! Start des installierten RustDesk-Clients (docs/RUSTDESK.md §2) für alles, was die eingebaute Sitzung (`session`) noch nicht
-//! kann: Dateien, Terminal und auf Wunsch die Fernsteuerung; dazu die Frage nach der eigenen ID. Es wird nur das fertige Programm
-//! aufgerufen.
+//! Start des installierten RustDesk-Clients (docs/RUSTDESK.md §2): auf Wunsch die Fernsteuerung und alles, was die eingebauten
+//! Fenster (`session`) nicht können, also Dateien und Terminal zu einer IP-Adresse oder `id@server`; dazu die Frage nach der eigenen
+//! ID. Es wird nur das fertige Programm aufgerufen.
 //! Auf der Befehlszeile steht ausschließlich die Aktion und die RustDesk-ID, nie ein Kennwort: RustDesk fragt selbst danach
 //! oder die Verbindung wird am Zielgerät bestätigt.
 
@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Was der Client öffnen soll
+/// Was geöffnet werden soll; welches Programm das macht, sagt `session::kind_for`
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Action {
-    /// Fernsteuerung im eigenen Fenster (`session`); unter Linux im installierten Client
+    /// Fernsteuerung
     #[default]
     Control,
     /// Fernsteuerung im installierten Client
     Client,
     Files,
-    /// ab Client 1.4.3
+    /// im installierten Client ab Version 1.4.3
     Terminal,
 }
 

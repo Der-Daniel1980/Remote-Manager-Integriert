@@ -1,14 +1,15 @@
 //! Fenster einer eingebauten RustDesk-Sitzung (eigener Prozess, siehe `rmcore::session`): Bild, Maus, Tastatur, Kennwortabfrage
 //! und Meldungen. Alles, was mit der Verbindung zu tun hat, steckt in `rm_kern::viewer`; hier ist nur die Oberfläche.
 
-use crate::dialogs::{escape_pressed, focused_field, modal};
-use crate::fernbild::{BAR_FIRST, Remote, View, ZOOMS, event_loop, waiting};
+use crate::anmeldung::{Link, viewport};
+use crate::dateien::{self, FileWindow};
+use crate::fernbild::{BAR_FIRST, Remote, View, ZOOMS, event_loop};
+use crate::terminal::{self, TerminalWindow};
 use crate::widgets::*;
 use eframe::egui::{self, Color32, RichText, TextureOptions};
-use rm_kern::viewer::{self, Frame, Modifiers, Mouse, Phase, Rect, ServerConfig, Status, Viewer};
-use rmcore::session::{CORE_NAME, Params, SessionServer};
+use rm_kern::viewer::{self, Frame, Modifiers, Mouse, Phase, Rect, Status, Viewer};
+use rmcore::session::{CORE_NAME, Kind, Params};
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
 
 const START: [f32; 2] = [1280.0, 800.0];
 const MIN: [f32; 2] = [640.0, 380.0];
@@ -28,47 +29,25 @@ pub fn run() {
         rfd::MessageDialog::new().set_title(APP_NAME).set_description(e).set_level(rfd::MessageLevel::Error).show();
         return;
     }
-    let options = eframe::NativeOptions { viewport: viewport(&params), event_loop_builder: event_loop(false), ..Default::default() };
-    let result = eframe::run_native("remote-manager-integriert-sitzung", options, Box::new(move |cc| Ok(Box::new(SessionWindow::new(cc, params)))));
+    let kind = params.kind;
+    let (size, min) = match kind {
+        Kind::Screen => (START, MIN),
+        Kind::Files => (dateien::START, dateien::MIN),
+        Kind::Terminal => (terminal::START, terminal::MIN),
+    };
+    // Nur das Bild braucht X11, weil es die Tastatur übernimmt
+    let event_loop_builder = if kind == Kind::Screen { event_loop(false) } else { None };
+    let options = eframe::NativeOptions { viewport: viewport(&params, size, min), event_loop_builder, ..Default::default() };
+    let result = eframe::run_native("remote-manager-integriert-sitzung", options, Box::new(move |cc| Ok(match kind {
+        Kind::Screen => Box::new(SessionWindow::new(cc, params)) as Box<dyn eframe::App>,
+        Kind::Files => Box::new(FileWindow::new(cc, params)),
+        Kind::Terminal => Box::new(TerminalWindow::new(cc, params)),
+    })));
     if let Err(e) = result {
-        let hint = if cfg!(target_os = "linux") { "\n\nRustDesk-Sitzungen brauchen X11; unter Wayland muss dafür XWayland installiert sein." } else { "" };
+        let hint = if cfg!(target_os = "linux") && kind == Kind::Screen { "\n\nRustDesk-Sitzungen brauchen X11; unter Wayland muss dafür XWayland installiert sein." } else { "" };
         let text = format!("Das Sitzungsfenster konnte nicht geöffnet werden: {e}{hint}");
         rfd::MessageDialog::new().set_title(APP_NAME).set_description(text).set_level(rfd::MessageLevel::Error).show();
     }
-}
-
-fn viewport(p: &Params) -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
-        .with_title(title(p))
-        .with_app_id("remote-manager-integriert")
-        .with_inner_size(START)
-        .with_min_inner_size(MIN)
-        .with_icon(app_icon())
-}
-
-fn title(p: &Params) -> String {
-    let id = grouped(&p.id);
-    if p.name.is_empty() || p.name == p.id { format!("{id} – {APP_NAME}") } else { format!("{} ({id}) – {APP_NAME}", p.name) }
-}
-
-/// 123456789 → „123 456 789“
-fn grouped(id: &str) -> String {
-    if id.len() < 6 || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return id.to_string();
-    }
-    let first = id.len() % 3;
-    let mut out = id[..first].to_string();
-    for chunk in id.as_bytes()[first..].chunks(3) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-    }
-    out
-}
-
-fn server_config(s: &SessionServer) -> ServerConfig {
-    ServerConfig { address: s.address.clone(), relay: s.relay.clone(), key: s.key.clone(), always_relay: s.always_relay }
 }
 
 // ---------------- Rechnen ----------------
@@ -77,46 +56,18 @@ fn display_label(number: usize, d: &Rect) -> String {
     format!("Bildschirm {} · {} × {}", number + 1, d.w, d.h)
 }
 
-/// Kurzer Zustand für die Leiste: (Text, warnen?)
-fn state_text(s: &Status) -> (String, bool) {
-    let text = match &s.phase {
-        Phase::Connecting => "Verbinde …",
-        Phase::Password { .. } | Phase::SecondFactor { .. } => "Anmeldung",
-        Phase::Insecure { .. } => "nicht verschlüsselt",
-        Phase::WaitForAccept => "Wartet auf Zustimmung am Gerät",
-        Phase::WaitForImage => "Warte auf das Bild …",
-        Phase::Failed { .. } | Phase::Closed => "getrennt",
-        Phase::Running => {
-            let mut parts = vec![if s.encrypted == Some(true) { "verschlüsselt".to_string() } else { "nicht verschlüsselt".into() }];
-            match s.direct {
-                Some(true) => parts.push("direkt".into()),
-                Some(false) => parts.push("über Relay".into()),
-                None => {}
-            }
-            if let Some(ms) = s.delay_ms {
-                parts.push(format!("{ms} ms"));
-            }
-            if !s.may_control {
-                parts.push("nur ansehen".into());
-            }
-            return (parts.join(" · "), s.encrypted != Some(true));
-        }
-    };
-    (text.into(), matches!(s.phase, Phase::Insecure { .. }))
-}
-
 // ---------------- Fenster ----------------
 
 struct SessionWindow {
-    params: Params,
-    viewer: Result<Viewer, String>,
+    link: Link,
     view: View,
     /// Kennung des Mauszeigers, der gerade gezeigt wird
     cursor: Option<String>,
-    password: Zeroizing<String>,
-    code: Zeroizing<String>,
-    closing: bool,
     notice: Option<String>,
+    /// Das Gerät schickt Bilder, die größer sind, als die Grafikkarte sie zeigen kann
+    too_large: bool,
+    /// Ergebnis von „Zwischenablage schicken“: (Text, Fehler?, seit wann)
+    told: Option<(String, bool, Instant)>,
 }
 
 impl SessionWindow {
@@ -126,32 +77,15 @@ impl SessionWindow {
         Look::load().apply_to_window(cc);
         // Strg+Plus/Minus gehören der Gegenstelle
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        viewer::set_server(&server_config(&params.server));
-        let wake = ctx.clone();
-        let viewer = Viewer::connect(&params.id, params.server.always_relay, move || wake.request_repaint());
-        SessionWindow {
-            params,
-            viewer,
-            view: View::new(true),
-            cursor: None,
-            password: Zeroizing::new(String::new()),
-            code: Zeroizing::new(String::new()),
-            closing: false,
-            notice: None,
-        }
-    }
-
-    fn status(&self) -> Status {
-        match &self.viewer {
-            Ok(v) => v.status(),
-            Err(e) => Status { phase: Phase::Failed { title: "Verbindung nicht möglich".into(), text: e.clone(), relay: false }, ..Default::default() },
-        }
+        SessionWindow { link: Link::new(ctx, params), view: View::new(true), cursor: None, notice: None, too_large: false, told: None }
     }
 
     fn take_image(&mut self, ctx: &egui::Context) {
-        let Ok(v) = &self.viewer else { return };
+        let Ok(v) = &self.link.viewer else { return };
         if let Some(f) = v.take_frame() {
-            if f.width > 0 && f.height > 0 && f.rgba.len() == f.width * f.height * 4 {
+            let most = ctx.input(|i| i.max_texture_side);
+            self.too_large = f.width.max(f.height) > most;
+            if !self.too_large && f.width > 0 && f.height > 0 && f.rgba.len() == f.width * f.height * 4 {
                 self.view.size = egui::vec2(f.width as f32, f.height as f32);
                 let image = color_image(&f);
                 match &mut self.view.texture {
@@ -162,7 +96,7 @@ impl SessionWindow {
             v.recycle(f);
         }
         if let Some(c) = v.cursor() {
-            if self.cursor.as_ref().is_none_or(|id| *id != c.id) && c.width > 0 && c.height > 0 && c.rgba.len() == c.width * c.height * 4 {
+            if self.cursor.as_ref().is_none_or(|id| *id != c.id) && c.width.max(c.height) <= 512 && c.width > 0 && c.height > 0 && c.rgba.len() == c.width * c.height * 4 {
                 let image = egui::ColorImage::from_rgba_unmultiplied([c.width, c.height], &c.rgba);
                 let t = ctx.load_texture("fernzeiger", image, TextureOptions::LINEAR);
                 self.view.cursor = Some((t, egui::vec2(c.hot_x as f32, c.hot_y as f32)));
@@ -179,7 +113,7 @@ impl SessionWindow {
             let running = s.phase == Phase::Running;
             {
                 if danger_button(ui, "Trennen").aid("btnDisconnect").clicked() {
-                    self.closing = true;
+                    self.link.closing = true;
                 }
                 if self.view.fullscreen {
                     if icon_button(ui, Icon::Window, "Vollbild beenden (F11, solange der Zeiger auf dieser Leiste steht)").aid("btnFullscreen").clicked() {
@@ -192,7 +126,7 @@ impl SessionWindow {
                 } else if icon_button(ui, Icon::Fullscreen, "Vollbild (F11, solange der Zeiger nicht über dem Bild steht)").aid("btnFullscreen").clicked() {
                     self.set_fullscreen(ui.ctx(), true);
                 }
-                if let Ok(v) = &self.viewer {
+                if let Ok(v) = &self.link.viewer {
                     let (on, tip) = clipboard_state(v.clipboard(), s);
                     ui.add_enabled_ui(running && s.may_control && s.may_clipboard, |ui| {
                         let r = icon_toggle(ui, Icon::Clipboard, on, tip).aid("chkClipboard");
@@ -200,11 +134,18 @@ impl SessionWindow {
                         if r.clicked() {
                             v.set_clipboard(!on);
                         }
+                        let tip = "Text der Zwischenablage jetzt ans Gerät schicken – auch ein Kennwort aus einem Passwortmanager, das der laufende Abgleich auslässt";
+                        if icon_button(ui, Icon::Key, tip).aid("btnSendClipboard").clicked() {
+                            self.told = Some(match v.send_clipboard_text() {
+                                Ok(()) => ("Text ist in der Zwischenablage des Geräts.".into(), false, Instant::now()),
+                                Err(e) => (e, true, Instant::now()),
+                            });
+                        }
                     });
                 }
                 ui.add_enabled_ui(running && s.may_control, |ui| {
                     if ui.button("Strg+Alt+Entf").aid("btnCtrlAltDel").on_hover_text("Tastenkombination an das Gerät schicken").clicked() {
-                        if let Ok(v) = &self.viewer {
+                        if let Ok(v) = &self.link.viewer {
                             v.ctrl_alt_del();
                         }
                     }
@@ -218,21 +159,15 @@ impl SessionWindow {
                 if running && s.displays.len() > 1 {
                     self.pick_display(ui, s);
                 }
-                let (text, warn) = state_text(s);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let name = if self.params.name.is_empty() { grouped(&self.params.id) } else { self.params.name.clone() };
-                    let room = ui.available_width();
-                    let strong = egui::FontId::new(15.0, semibold());
-                    let g = fit(ui.painter(), &name, strong, p.text, room * 0.55);
-                    ui.label(g).on_hover_text(details(&self.params, s));
-                    let small = egui::FontId::new(12.5, egui::FontFamily::Proportional);
-                    let g = fit(ui.painter(), &text, small, if warn { p.err } else { p.muted }, ui.available_width());
-                    ui.label(g).aid("lblSessionState");
-                });
+                self.link.heading(ui, s);
             }
         });
         if let Some(n) = &s.notice {
             ui.colored_label(p.err, n);
+        }
+        self.told = self.told.take().filter(|t| t.2.elapsed() < Duration::from_secs(4));
+        if let Some((text, bad, _)) = &self.told {
+            ui.colored_label(if *bad { p.err } else { p.ok }, text).aid("lblClipboard");
         }
     }
 
@@ -265,7 +200,7 @@ impl SessionWindow {
     fn show_display(&mut self, number: usize) {
         // gehaltene Tasten gehören noch zum vorigen Bildschirm
         self.leave();
-        if let Ok(v) = &self.viewer {
+        if let Ok(v) = &self.link.viewer {
             v.show_display(number);
         }
     }
@@ -277,110 +212,10 @@ impl SessionWindow {
 
     /// Eingabe loslassen: Tastatur zurück an diesen Rechner, gehaltene Maustasten bei der Gegenstelle lösen
     fn leave(&mut self) {
-        match &mut self.viewer {
+        match &mut self.link.viewer {
             Ok(v) => self.view.leave(v),
             Err(_) => self.view.over = false,
         }
-    }
-
-    fn dialogs(&mut self, ctx: &egui::Context, s: &Status) {
-        match &s.phase {
-            Phase::Password { wrong } => {
-                let ok = self.ask(ctx, "Kennwort", "Kennwort des Geräts", if *wrong { "Das Kennwort ist falsch." } else { "" }, true);
-                if ok && !self.password.is_empty() {
-                    let pw = std::mem::take(&mut *self.password);
-                    let pw = Zeroizing::new(pw);
-                    if let Ok(v) = &self.viewer {
-                        v.login(&pw);
-                    }
-                }
-            }
-            Phase::SecondFactor { wrong } => {
-                let ok = self.ask(ctx, "Zwei-Faktor-Anmeldung", "Code aus der Authenticator-App", if *wrong { "Der Code ist falsch." } else { "" }, false);
-                if ok && !self.code.trim().is_empty() {
-                    let code = Zeroizing::new(std::mem::take(&mut *self.code));
-                    if let Ok(v) = &self.viewer {
-                        v.send_code(&code);
-                    }
-                }
-            }
-            Phase::Insecure { text } => {
-                let answer = modal(ctx, "insecure", 460.0, "Verbindung nicht verschlüsselt", |ui| {
-                    ui.label(text);
-                    hint(ui, "Kennwort, Bild und Eingaben wären unterwegs lesbar. Im Zweifel abbrechen und Schlüssel und Server prüfen.");
-                    let mut answer = None;
-                    footer(ui, |ui| {
-                        if primary_button(ui, "Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
-                            answer = Some(false);
-                        }
-                        if ui.button("Trotzdem verbinden").aid("btnInsecure").clicked() {
-                            answer = Some(true);
-                        }
-                    });
-                    answer
-                });
-                if let (Some(yes), Ok(v)) = (answer, &self.viewer) {
-                    v.accept_insecure(yes);
-                    self.closing |= !yes;
-                }
-            }
-            Phase::Failed { title, text, relay } => {
-                let can_retry = self.viewer.is_ok();
-                let answer = modal(ctx, "failed", 480.0, title, |ui| {
-                    ui.label(text);
-                    let mut answer = None;
-                    footer(ui, |ui| {
-                        if ui.button("Schließen").aid("btnClose").clicked() || escape_pressed(ctx) {
-                            answer = Some((false, false));
-                        }
-                        if can_retry && *relay && ui.button("Über Relay versuchen").aid("btnRelay").clicked() {
-                            answer = Some((true, true));
-                        }
-                        if can_retry && primary_button(ui, "Erneut verbinden").aid("btnReconnect").clicked() {
-                            answer = Some((true, false));
-                        }
-                    });
-                    answer
-                });
-                match (answer, &mut self.viewer) {
-                    (Some((true, via_relay)), Ok(v)) => {
-                        v.reconnect(via_relay || self.params.server.always_relay);
-                        (self.view.texture, self.view.cursor, self.cursor) = (None, None, None);
-                    }
-                    (Some(_), _) => self.closing = true,
-                    _ => {}
-                }
-            }
-            Phase::Closed => self.closing = true,
-            _ => {}
-        }
-    }
-
-    /// Frage nach Kennwort oder Code; true = abschicken
-    fn ask(&mut self, ctx: &egui::Context, title: &str, label: &str, error: &str, secret: bool) -> bool {
-        let field = if secret { &mut self.password } else { &mut self.code };
-        let name = if self.params.name.is_empty() { grouped(&self.params.id) } else { format!("{} ({})", self.params.name, grouped(&self.params.id)) };
-        let (ok, cancel) = modal(ctx, "ask", 420.0, title, |ui| {
-            ui.label(RichText::new(name).color(muted(ui)));
-            let w = ui.available_width();
-            let mut enter = false;
-            labeled(ui, label, w, |ui| {
-                let r = focused_field(ui, line_edit(field).password(secret)).aid(if secret { "txtRemotePassword" } else { "txtRemoteCode" });
-                enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            });
-            if secret {
-                hint(ui, "Wird nicht gespeichert. Wer am Gerät sitzt, kann die Verbindung auch dort annehmen.");
-            }
-            crate::dialogs::error_line(ui, error);
-            let mut out = (enter, false);
-            footer(ui, |ui| {
-                out.1 = ui.button("Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx);
-                out.0 |= primary_button(ui, "Verbinden").aid("btnLogin").clicked();
-            });
-            out
-        });
-        self.closing |= cancel;
-        ok && !cancel
     }
 }
 
@@ -411,30 +246,12 @@ fn color_image(f: &Frame) -> egui::ColorImage {
     egui::ColorImage::from_rgba_premultiplied([f.width, f.height], &f.rgba)
 }
 
-fn details(p: &Params, s: &Status) -> String {
-    let mut lines = vec![format!("RustDesk-ID: {}", grouped(&p.id))];
-    let mut add = |k: &str, v: &str| {
-        if !v.is_empty() {
-            lines.push(format!("{k}: {v}"));
-        }
-    };
-    add("Rechner", &s.host);
-    add("Benutzer", &s.user);
-    add("System", &s.platform);
-    add("RustDesk dort", &s.version);
-    add("Bildformat", s.codec.as_deref().unwrap_or_default());
-    if s.display.w > 0 {
-        add("Bildschirm", &format!("{} × {}", s.display.w, s.display.h));
-    }
-    lines.join("\n")
-}
-
 impl eframe::App for SessionWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = palette(ui);
         self.take_image(&ctx);
-        let s = self.status();
+        let s = self.link.status();
         // F11 nur, solange die Tasten nicht der Gegenstelle gehören
         if !self.view.over && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.set_fullscreen(&ctx, !self.view.fullscreen);
@@ -451,23 +268,19 @@ impl eframe::App for SessionWindow {
                 .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(12, 7)))
                 .show(ui, |ui| self.toolbar(ui, &s));
         }
-        let running = s.phase == Phase::Running;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(if running { Color32::BLACK } else { p.bg })).show(ui, |ui| match &s.phase {
-            Phase::Running => {
-                let Ok(v) = &mut self.viewer else { return };
-                let d = if s.display.w > 0 && s.display.h > 0 { s.display } else { Rect { w: self.view.size.x as i32, h: self.view.size.y as i32, ..s.display } };
-                self.view.embedded = s.cursor_embedded;
-                self.view.screen(ui, v, d, s.may_control);
-            }
-            other => {
+        let running = self.link.ready(&s);
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(if running { Color32::BLACK } else { p.bg })).show(ui, |ui| {
+            if !running {
                 self.leave();
-                match other {
-                    Phase::Connecting => waiting(ui, &format!("Verbinde mit {} …", grouped(&self.params.id))),
-                    Phase::WaitForAccept => waiting(ui, "Bitte die Verbindung am Gerät annehmen."),
-                    Phase::WaitForImage => waiting(ui, "Angemeldet – warte auf das Bild …"),
-                    _ => {}
-                }
+                return self.link.wait(ui, &s);
             }
+            if self.too_large {
+                return drop(ui.centered_and_justified(|ui| ui.label("Der Bildschirm des Geräts ist größer, als dieser Rechner ihn anzeigen kann. Bitte dort eine kleinere Auflösung einstellen.")));
+            }
+            let Ok(v) = &mut self.link.viewer else { return };
+            let d = if s.display.w > 0 && s.display.h > 0 { s.display } else { Rect { w: self.view.size.x as i32, h: self.view.size.y as i32, ..s.display } };
+            self.view.embedded = s.cursor_embedded;
+            self.view.screen(ui, v, d, s.may_control);
         });
         if self.view.fullscreen {
             let mut view = std::mem::replace(&mut self.view, View::new(true));
@@ -478,14 +291,14 @@ impl eframe::App for SessionWindow {
             });
             self.view = view;
         }
-        if !self.closing {
-            self.dialogs(&ctx, &s);
-        }
-        if self.closing {
-            self.leave();
-            if let Ok(v) = &mut self.viewer {
-                v.close();
+        if !self.link.closing {
+            if self.link.dialogs(&ctx, &s) {
+                (self.view.texture, self.view.cursor, self.cursor) = (None, None, None);
             }
+        }
+        if self.link.closing {
+            self.leave();
+            self.link.close();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if running {
             // Verzögerung und Fokus auch ohne neues Bild auffrischen
@@ -496,28 +309,7 @@ impl eframe::App for SessionWindow {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.leave();
         // Drop schließt die Verbindung
-        self.viewer = Err(String::new());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_grouped() {
-        assert_eq!(grouped("123456789"), "123 456 789");
-        assert_eq!(grouped("1234567890"), "1 234 567 890");
-        assert_eq!(grouped("werkstatt"), "werkstatt");
-        assert_eq!(grouped("1234"), "1234");
-    }
-
-    #[test]
-    fn state_is_honest() {
-        let mut s = Status { phase: Phase::Running, encrypted: Some(true), direct: Some(false), delay_ms: Some(12), ..Default::default() };
-        assert_eq!(state_text(&s), ("verschlüsselt · über Relay · 12 ms".into(), false));
-        s.encrypted = None;
-        assert!(state_text(&s).1, "unbekannt gilt als nicht verschlüsselt");
+        self.link.viewer = Err(String::new());
     }
 }
 
@@ -567,7 +359,7 @@ mod live {
         }
 
         fn step(&mut self, ctx: &egui::Context) {
-            let s = self.w.status();
+            let s = self.w.link.status();
             let phase = format!("{:?}", s.phase);
             if phase != self.last_phase {
                 println!("{:>6} ms  {phase}  verschlüsselt={:?} direkt={:?}", self.started.elapsed().as_millis(), s.encrypted, s.direct);
@@ -579,10 +371,10 @@ mod live {
             }
             self.next = Instant::now() + Duration::from_millis(500);
             if matches!(s.phase, Phase::Password { .. }) {
-                if self.w.password.is_empty() && !self.pw.is_empty() {
-                    *self.w.password = self.pw.remove(0);
+                if self.w.link.password.is_empty() && !self.pw.is_empty() {
+                    *self.w.link.password = self.pw.remove(0);
                     self.photo(ctx, &format!("kennwort-{}", self.pw.len()));
-                } else if self.file.is_none() && !self.w.password.is_empty() {
+                } else if self.file.is_none() && !self.w.link.password.is_empty() {
                     let e = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
                     self.queue.extend([e(true), e(false)]);
                 }
@@ -626,19 +418,19 @@ mod live {
                 "i" => println!("           Bildschirm {} von {:?}, Hinweis: {:?}", s.current + 1, s.displays, s.notice),
                 "e" => self.next = Instant::now() + Duration::from_millis(n[0] as u64),
                 "re" => {
-                    if let Ok(v) = &mut self.w.viewer {
+                    if let Ok(v) = &mut self.w.link.viewer {
                         v.reconnect(false);
                     }
                 }
                 "z" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(n[0], n[1]))),
                 "k" => {
-                    let has = self.w.viewer.as_ref().is_ok_and(|v| v.has_keyboard());
+                    let has = self.w.link.viewer.as_ref().is_ok_and(|v| v.has_keyboard());
                     println!("           Tastatur bei der Sitzung: {has}, über dem Bild: {}", self.w.view.over);
                 }
                 // echte Tastendrücke – nur, wenn unser Fenster wirklich vorn ist und die Sitzung die Tastatur hat
                 "front" => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
                 "t" => {
-                    let has = self.w.viewer.as_ref().is_ok_and(|v| v.has_keyboard());
+                    let has = self.w.link.viewer.as_ref().is_ok_and(|v| v.has_keyboard());
                     println!("           tippen, Tastatur bei der Sitzung: {has}");
                     if has {
                         std::thread::spawn({
@@ -655,7 +447,7 @@ mod live {
                     self.queue.extend([egui::Event::PointerMoved(p), egui::Event::PointerMoved(p), press(p, egui::PointerButton::Primary, true), press(p, egui::PointerButton::Primary, false)]);
                 }
                 "zw" => {
-                    if let Ok(v) = &self.w.viewer {
+                    if let Ok(v) = &self.w.link.viewer {
                         v.set_clipboard(rest == "1");
                         println!("           Zwischenablage: {}, erlaubt: {}", v.clipboard(), s.may_clipboard);
                     }
@@ -669,7 +461,7 @@ mod live {
                     c.set_text(rest).unwrap();
                 }
                 "einf" => println!("           hier steht: {:?}", arboard::Clipboard::new().unwrap().get_text().map(|t| t.contains(rest))),
-                "q" => self.w.closing = true,
+                "q" => self.w.link.closing = true,
                 _ => panic!("{cmd}"),
             }
         }
@@ -683,13 +475,13 @@ mod live {
             ctx.request_repaint_after(Duration::from_millis(15));
             if self.started.elapsed() > Duration::from_secs(if self.file.is_some() { 1200 } else { 55 }) {
                 println!("Zeit abgelaufen");
-                self.w.closing = true;
+                self.w.link.closing = true;
             }
         }
 
         fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
             // was an Tasten bei uns statt bei der Gegenstelle ankommt, soll auffallen; nie, solange ein Kennwort getippt werden kann
-            let running = self.w.status().phase == Phase::Running;
+            let running = self.w.link.status().phase == Phase::Running;
             for e in &raw.events {
                 if running && matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::WindowFocused(_)) {
                     println!("{:>6} ms  hier angekommen: {e:?}", self.started.elapsed().as_millis());
@@ -728,7 +520,7 @@ mod live {
         let Some(params) = Params::from_json(&std::fs::read_to_string(var("RM_SESSION_TEST")).unwrap_or_default()) else { panic!("RM_SESSION_TEST fehlt") };
         viewer::prepare("RemoteManagerIntegriertTest").unwrap();
         let options = eframe::NativeOptions {
-            viewport: viewport(&params),
+            viewport: viewport(&params, START, MIN),
             event_loop_builder: event_loop(true),
             ..Default::default()
         };

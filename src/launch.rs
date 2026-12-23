@@ -262,8 +262,8 @@ impl Launcher {
                     Err(RdpError::NoProgram(e) | RdpError::Other(e)) => Err(e),
                     Ok(()) => Ok(()),
                 }
-            } else if job.conn.is_rustdesk() && job.action == rustdesk::Action::Control && session::available() {
-                session::start(&session::Params { id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone() })
+            } else if job.conn.is_rustdesk() && let Some(kind) = session::kind_for(job.action, &job.conn.host) {
+                session::start(&session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone() })
             } else if job.conn.is_rustdesk() {
                 rustdesk::start(&job.conn.host, job.action)
             } else {

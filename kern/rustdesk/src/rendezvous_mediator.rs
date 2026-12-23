@@ -810,6 +810,10 @@ impl RendezvousMediator {
         if last.0 == addr && last.1.elapsed().as_millis() < 100 {
             return Ok(());
         }
+        let mut fla = fla;
+        if !crate::get_ipv6_punch_enabled() {
+            fla.socket_addr_v6 = Default::default();
+        }
         let peer_addr_v6 = hbb_common::AddrMangle::decode(&fla.socket_addr_v6);
         let relay_server = self.get_relay_server(fla.relay_server.clone());
         remember_reported_relay(&relay_server, Instant::now());
@@ -1092,7 +1096,17 @@ impl RendezvousMediator {
         Ok(answer)
     }
 
-    async fn handle_punch_hole(&self, ph: PunchHole, server: ServerPtr) -> ResultType<()> {
+    async fn handle_punch_hole(&self, mut ph: PunchHole, server: ServerPtr) -> ResultType<()> {
+        // Remote Manager: Die abgeschalteten Wege gelten auch auf dieser Seite
+        if !crate::get_webrtc_enabled() {
+            ph.webrtc_sdp_offer.clear();
+        }
+        if !crate::get_udp_punch_enabled() {
+            ph.udp_port = 0;
+        }
+        if !crate::get_ipv6_punch_enabled() {
+            ph.socket_addr_v6 = Default::default();
+        }
         let mut peer_addr = AddrMangle::decode(&ph.socket_addr);
         let last = *LAST_MSG.lock().await;
         *LAST_MSG.lock().await = (peer_addr, Instant::now());

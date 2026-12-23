@@ -1,0 +1,114 @@
+--- a/src/clipboard.rs
++++ b/src/clipboard.rs
+@@ -247,7 +247,8 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
+ }
+ 
+ #[cfg(not(target_os = "android"))]
+-fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
++fn update_clipboard_(mut multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
++    multi_clipboards.retain(|c| crate::extras::ablage::acceptable(c, side));
+     let to_update_data = proto::from_multi_clipboards(multi_clipboards);
+     if to_update_data.is_empty() {
+         return;
+@@ -390,7 +391,19 @@ impl ClipboardContext {
+     }
+ 
+     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
+-        let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
++        // Remote Manager: beim Freigeben nur Text, und nichts, was ein Programm als geheim gekennzeichnet hat
++        let formats = if side == ClipboardSide::Host {
++            crate::extras::ablage::HOST_FORMATS
++        } else {
++            SUPPORTED_FORMATS
++        };
++        let data = self.get_formats_filter(formats, side, force)?;
++        if !data.is_empty() {
++            let _lock = ARBOARD_MTX.lock().unwrap();
++            if crate::extras::ablage::secret(&self.get_formats(crate::extras::ablage::SECRET)?) {
++                return Ok(vec![]);
++            }
++        }
+         // We have a separate service named `file-clipboard` to handle file copy-paste.
+         // We need to read the file urls because file copy may set the other clipboard formats such as text.
+         #[cfg(feature = "unix-file-copy-paste")]
+--- a/src/rendezvous_mediator.rs
++++ b/src/rendezvous_mediator.rs
+@@ -810,6 +810,10 @@ impl RendezvousMediator {
+         if last.0 == addr && last.1.elapsed().as_millis() < 100 {
+             return Ok(());
+         }
++        let mut fla = fla;
++        if !crate::get_ipv6_punch_enabled() {
++            fla.socket_addr_v6 = Default::default();
++        }
+         let peer_addr_v6 = hbb_common::AddrMangle::decode(&fla.socket_addr_v6);
+         let relay_server = self.get_relay_server(fla.relay_server.clone());
+         remember_reported_relay(&relay_server, Instant::now());
+@@ -1092,7 +1096,17 @@ impl RendezvousMediator {
+         Ok(answer)
+     }
+ 
+-    async fn handle_punch_hole(&self, ph: PunchHole, server: ServerPtr) -> ResultType<()> {
++    async fn handle_punch_hole(&self, mut ph: PunchHole, server: ServerPtr) -> ResultType<()> {
++        // Remote Manager: Die abgeschalteten Wege gelten auch auf dieser Seite
++        if !crate::get_webrtc_enabled() {
++            ph.webrtc_sdp_offer.clear();
++        }
++        if !crate::get_udp_punch_enabled() {
++            ph.udp_port = 0;
++        }
++        if !crate::get_ipv6_punch_enabled() {
++            ph.socket_addr_v6 = Default::default();
++        }
+         let mut peer_addr = AddrMangle::decode(&ph.socket_addr);
+         let last = *LAST_MSG.lock().await;
+         *LAST_MSG.lock().await = (peer_addr, Instant::now());
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -270,6 +270,10 @@ pub async fn create_tcp_connection(
+ /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
+ /// Separate so it can be raced against the connection's eviction.
+ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
++    // Remote Manager: nie unverschlüsselt
++    if !secure {
++        bail!("unencrypted connection refused");
++    }
+     let (sk, pk) = Config::get_key_pair();
+     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
+         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
+@@ -341,12 +345,12 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
+                             )?;
+                         } else if pk.asymmetric_value.is_empty() {
+                             Config::set_key_confirmed(false);
+-                            log::info!("Force to update pk");
++                            bail!("Force to update pk");
+                         } else {
+                             bail!("Handshake failed: invalid public sign key length from peer");
+                         }
+                     } else {
+-                        log::error!("Handshake failed: invalid message type");
++                        bail!("Handshake failed: invalid message type");
+                     }
+                 } else {
+                     bail!("Handshake failed: invalid message format");
+@@ -356,6 +360,8 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
+                 bail!("Failed to receive public key");
+             }
+         }
++    } else {
++        bail!("no key pair, unencrypted connection refused");
+     }
+ 
+     Ok(())
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -4143,7 +4143,8 @@ impl Connection<'_> {
+                         _ => {}
+                     },
+                     Some(misc::Union::AudioFormat(format)) => {
+-                        if !self.disable_audio {
++                        // Remote Manager: Die Gegenseite spielt hier nichts ab
++                        if false && !self.disable_audio {
+                             // Drop the audio sender previously.
+                             drop(std::mem::replace(&mut self.audio_sender, None));
+                             self.audio_sender = Some(start_audio_thread());

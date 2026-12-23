@@ -16,12 +16,12 @@ fn main() {
     }
     println!("Kern {CORE_VERSION}, Einstellungen in {}", data_dir().display());
     if var("RMK_ID").is_empty() {
-        println!("Ohne Server: {}", Viewer::connect("123456789", false, || {}).err().unwrap_or_default());
+        println!("Ohne Server: {}", Viewer::connect(Kind::Screen, "123456789", false, || {}).err().unwrap_or_default());
         return;
     }
     set_server(&ServerConfig { address: var("RMK_SERVER"), relay: var("RMK_RELAY"), key: var("RMK_KEY"), always_relay: false });
     let start = Instant::now();
-    let viewer = Viewer::connect(&var("RMK_ID"), !var("RMK_RELAY").is_empty(), || {}).unwrap_or_else(|e| {
+    let viewer = Viewer::connect(Kind::Screen, &var("RMK_ID"), !var("RMK_RELAY").is_empty(), || {}).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });

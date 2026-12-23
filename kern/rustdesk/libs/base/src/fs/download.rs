@@ -22,6 +22,9 @@ const SINGLE_LINK_COUNT: u64 = 1;
 #[derive(Default, Debug)]
 pub(super) struct DownloadState {
     pub(super) confirmation: Option<(i32, u32)>,
+    // Remote Manager: angekündigte Größe der laufenden Datei und Zahl der erledigten Einträge der Liste
+    expected: u64,
+    reached: usize,
 }
 
 pub fn validate_listing(entries: &[FileEntry], peer_windows: bool) -> ResultType<()> {
@@ -53,6 +56,17 @@ pub fn validate_download_name(path: &str, peer_windows: bool) -> ResultType<()> 
     validate_component(path.rsplit(separator).next().unwrap_or(""))
 }
 
+/// Remote Manager: Gerätenamen von Windows, auch mit Endung (`nul.txt`). Dahinter steckt keine Datei.
+pub fn reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = |rest: &str| {
+        let mut c = rest.chars();
+        matches!((c.next(), c.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
+    };
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(port)
+}
+
 fn validate_component(name: &str) -> ResultType<()> {
     validate_file_name_no_traversal(name)?;
     if name.is_empty() || name == "." || name.contains('/') {
@@ -62,6 +76,7 @@ fn validate_component(name: &str) -> ResultType<()> {
     if name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
         || name.ends_with('.')
         || name.ends_with(' ')
+        || reserved_name(name)
     {
         bail!("invalid Windows download file name: {name}");
     }
@@ -196,6 +211,12 @@ impl TransferJob {
         let Some(download) = self.download.as_mut() else {
             return;
         };
+        if matches!(
+            request.union,
+            Some(file_transfer_send_confirm_request::Union::Skip(true))
+        ) {
+            download.reached = download.reached.max(request.file_num.max(0) as usize + 1);
+        }
         download.confirmation = self.files.get(request.file_num as usize).and_then(|_| {
             let offset = match request.union {
                 Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)) => offset,
@@ -225,6 +246,16 @@ impl TransferJob {
             && confirmation.is_none()
         {
             bail!("download overwrite requires confirmation");
+        }
+        let listed = self.files.get(file_num as usize).map_or(0, |f| f.size);
+        if let Some(download) = self.download.as_mut() {
+            // Kurz vor dem Senden nennt die Gegenstelle die Größe noch einmal; ganz alte Fassungen tun das nicht
+            download.expected = if self.enable_overwrite_detection {
+                self.digest.size
+            } else {
+                listed
+            };
+            download.reached = download.reached.max(file_num as usize + 1);
         }
         if let Some(offset) = confirmation.filter(|offset| *offset > 0) {
             return self.resume_download(file_num, offset).await;
@@ -304,6 +335,15 @@ impl TransferJob {
         Ok(())
     }
 
+    /// Remote Manager: Ende der Übertragung – sind alle Dateien der Liste angekommen oder übersprungen?
+    pub fn finish_downloads(&self) -> ResultType<()> {
+        self.finish_download()?;
+        if self.download.as_ref().is_some_and(|d| d.reached < self.files.len()) {
+            bail!("incomplete download: files are missing");
+        }
+        Ok(())
+    }
+
     pub fn finish_download(&self) -> ResultType<()> {
         if !self.is_download() {
             self.modify_time();
@@ -316,7 +356,13 @@ impl TransferJob {
         if target.try_exists()? && self.download_confirmation_offset(self.file_num) != Some(0) {
             bail!("download overwrite requires confirmation");
         }
-        std::fs::rename(format!("{}.download", target.display()), &target)?;
+        let staging = format!("{}.download", target.display());
+        // Remote Manager: eine halbe Datei nicht als fertig ausgeben
+        let expected = self.download.as_ref().map_or(0, |d| d.expected);
+        if std::fs::metadata(&staging)?.len() < expected {
+            bail!("incomplete download: {}", target.display());
+        }
+        std::fs::rename(staging, &target)?;
         remove_if_exists(&PathBuf::from(format!("{}.digest", target.display())))?;
         let entry = self
             .files
