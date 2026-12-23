@@ -331,6 +331,11 @@ fn no_server(text: &str) -> bool {
 
 const NO_ANSWER: &str = "Der RustDesk-Server antwortet nicht. Bitte Adresse, Netzwerk und Firewall prüfen.";
 
+/// Ein Windows-Gerät lehnt Terminal und Dateien ab, solange dort niemand angemeldet ist, noch vor der Frage nach dem Kennwort.
+pub const NOBODY: &str = "Am Gerät ist gerade niemand angemeldet. Terminal und Dateien gehen erst, wenn dort ein Benutzer angemeldet ist. Das Bild geht auch so; darüber kann man sich dort anmelden.";
+
+pub const FORBIDDEN: &str = "Das ist in den Einstellungen von RustDesk am Gerät nicht erlaubt.";
+
 /// Meldungen des Kerns, die Nutzer am ehesten sehen, in unseren Worten; alles andere übersetzt RustDesks eigene Liste.
 fn explain(text: &str) -> String {
     let t = text.trim();
@@ -353,7 +358,9 @@ fn explain(text: &str) -> String {
     } else if t.contains("Closed manually by the peer") {
         "Die Sitzung wurde an der Gegenstelle beendet."
     } else if t.contains("No active console user") {
-        "Am Gerät ist niemand angemeldet. Dateien lassen sich erst übertragen, wenn dort ein Benutzer angemeldet ist."
+        NOBODY
+    } else if t.contains("No permission of terminal") || t.contains("No permission of file transfer") {
+        FORBIDDEN
     } else if t.contains("emote terminal is not supported") {
         "Das Gerät bietet kein Terminal an. Nötig ist dort RustDesk 1.4.1 oder neuer, und das Terminal muss erlaubt sein."
     } else if t.contains("more data than announced") {
@@ -1296,6 +1303,8 @@ pub mod selbsttest {
     pub fn meldungen() {
         assert!(explain("ID does not exist").contains("kennt der Server nicht"));
         assert!(explain("Remote desktop is offline").contains("nicht am Server angemeldet"));
+        assert_eq!(explain("No active console user logged on, please connect and logon first."), NOBODY);
+        assert_eq!(explain("No permission of terminal"), FORBIDDEN);
         assert_eq!(explain("etwas ganz anderes"), "etwas ganz anderes");
         assert!(explain("Failed to connect via rendezvous server: Please try later").contains("nicht geantwortet"));
         assert!(no_server("Failed to connect to 192.0.2.1:21116: abgelehnt: Please try later") && no_server("deadline has elapsed"));

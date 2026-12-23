@@ -33,7 +33,7 @@ Zum Entfernen: `claude mcp remove --scope user remote-manager`, dazu den Schalte
 ## 2. Ablauf
 
 Will Claude auf ein Gerät, erscheint oben im Hauptfenster eine Frage mit Gerät, Konto und dem Zweck, den Claude angibt; die
-Taskleiste blinkt, das Fenster drängt sich nicht nach vorn. Zur Wahl stehen:
+Taskleiste blinkt, das Fenster drängt sich nicht nach vorn. Bei einer einzelnen Art stehen zur Wahl:
 
 | Art | Knöpfe |
 |---|---|
@@ -41,12 +41,22 @@ Taskleiste blinkt, das Fenster drängt sich nicht nach vorn. Zur Wahl stehen:
 | Terminal | Erlauben · Ablehnen |
 | Dateien | Lesen und schreiben erlauben · Nur vom Gerät holen · Ablehnen |
 
+Braucht Claude bei einem RustDesk-Gerät mehreres, fragt es **alles zusammen** an. Dann steht jede Art mit einem Haken da, dazu „nur ansehen“ beim Bild und
+„nur vom Gerät holen“ bei Dateien. Anfangs ist nichts angehakt; was nicht angehakt ist, gilt mit „Ausgewählte erlauben“ als abgelehnt.
+Zieht Claude einen Teil zurück, während die Frage noch offen ist, endet die ganze Anfrage, damit sich die Frage nicht unter deiner Maus ändert.
+
 Die Zustimmung gilt für diese eine Sitzung. „Immer erlauben“ gibt es absichtlich nicht. Ohne Antwort verfällt die Frage nach
-10 Minuten, nach einer Ablehnung kann Claude für dasselbe Gerät 2 Minuten lang nicht erneut fragen, auch nicht nach einer anderen Art von Sitzung. Die Knöpfe werden erst nach
-einer guten Sekunde aktiv, damit ein Klick, der gerade woanders hin sollte, nichts erlaubt.
+10 Minuten, nach einer Ablehnung kann Claude für dasselbe Gerät 2 Minuten lang nicht erneut fragen, auch nicht nach einer anderen Art von Sitzung
+(wurde ein Teil erlaubt, gilt das nur für den abgelehnten). Die Knöpfe werden erst nach
+einer guten Sekunde aktiv und warten erneut, wenn die Frage im Fenster verrutscht, damit ein Klick, der gerade woanders hin sollte, nichts erlaubt.
 
 Fragt die Verbindung nach Kennwort, Code, Windows-Sitzung oder Zertifikat, erscheint auch das dort. Claude erfährt nur, *dass*
 gefragt wird.
+
+**Kennwort bei RustDesk:** Ist es im Tresor gespeichert, meldet das Programm Claude damit an, sonst genügt eine Eingabe für alles, was du zusammen erlaubt hast.
+Die Frage „Darf Claude?“ kommt in jedem Fall. Das Kennwort bleibt dafür nur im Speicher des Hauptprogramms, bis alle Verbindungen stehen. „Im Tresor speichern“ (anfangs
+aus) legt es ab, sobald das Gerät es angenommen hat. Ein falsches Kennwort wird nicht wiederholt, auch nicht von den anderen Verbindungen: RustDesk sperrt nach
+mehreren Fehlversuchen. Ein **Einmalkennwort** gilt in RustDesk nur für eine Verbindung; damit fragt das Programm für jede weitere neu.
 
 Solange eine Sitzung läuft, stehen dort das Gerät, die letzte Aktion und **Beenden**; auch der Fenstertitel sagt es. Beenden
 trennt sofort. Ebenso enden alle Sitzungen, wenn du den Tresor sperrst, den Schalter ausschaltest, die Freigabe entfernst oder
@@ -77,8 +87,8 @@ Bild (etwa zwei bis drei Bilder je Sekunde), bei Terminal und Dateien der Verlau
 | Werkzeug | Zweck |
 |---|---|
 | `list_connections` | freigegebene Verbindungen: Name, Ordner, Art, mögliche Modi. Ohne Adressen, Benutzer, Notizen |
-| `open_session` | Sitzung anfragen (`screen`, bei RustDesk auch `terminal` und `files`) mit Zweck |
-| `session_status` | Stand; wartet auf Wunsch bis zu 50 s |
+| `open_session` | Sitzungen anfragen (`modes`: `screen`, bei RustDesk auch `terminal` und `files`, auch mehrere zusammen) mit Zweck |
+| `session_status` | Stand einer oder aller Sitzungen; wartet auf Wunsch bis zu 50 s |
 | `close_session` | Sitzung schließen |
 | `screenshot` | Bild, auf Wunsch ein Ausschnitt oder ein anderer Bildschirm |
 | `click`, `move_mouse`, `drag`, `scroll` | Maus; liefern danach ein neues Bild |
@@ -105,7 +115,8 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
 - **Kein Netzwerkport.** Der MCP-Prozess spricht über eine Named Pipe (Windows) oder einen Unix-Socket (Linux) mit dem Hauptprogramm,
   beide nur für das eigene Benutzerkonto; beide Seiten prüfen, dass die andere dazugehört.
 - **Woran eine Verbindung gescheitert ist**, zeigt nur das Fenster. Claude und das Protokoll erfahren bloß, dass sie gescheitert ist: Solche Meldungen
-  können Benutzernamen, Adressen oder Texte des Passwortmanagers enthalten.
+  können Benutzernamen, Adressen oder Texte des Passwortmanagers enthalten. Ausgenommen sind zwei feste Hinweise: am Gerät
+  ist niemand angemeldet, und die Einstellungen von RustDesk am Gerät erlauben das nicht.
 - **Prüfungen bleiben:** NLA und Zertifikat bei RDP, Geräteschlüssel und Verschlüsselungspflicht bei RustDesk. Ändert sich der
   Geräteschlüssel, bricht die Sitzung ab; entscheiden kannst du das nur in einer gewöhnlichen Sitzung.
 - **Zwischenablage, Ton, Laufwerke und Drucker** gibt es in diesen Sitzungen nicht.
@@ -126,10 +137,14 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
 - Auf einem RDP-Server ohne NLA verbindet sich das Programm nicht (wie im Sitzungsfenster, [RDP.md](RDP.md)).
 - Bildfolge statt Film: Claude sieht nach jeder Aktion ein Foto. Für Videos oder schnelle Abläufe taugt das nicht.
 - UAC-Abfragen und Anmeldebildschirm über RustDesk gehen nur, wenn RustDesk dort als Dienst läuft.
+- **Terminal und Dateien** lehnt ein Windows-Gerät mit RustDesk ab, solange dort niemand angemeldet ist, das Terminal sogar noch vor der Frage nach dem Kennwort. Das Bild geht
+  auch dann: erst darüber anmelden, danach Terminal und Dateien anfragen. Fenster und Claude nennen diesen Grund.
 - **Geprüft** gegen eigene Testgeräte unter Linux (FreeRDP-Shadow mit NLA, RustDesk 1.5.5): der ganze Weg vom MCP-Aufruf bis zum Gerät
   unter Linux, die Sitzungen selbst auch unter Windows. Gegen ein echtes Windows 11 über RDP geprüft (Version 0.11.0): Bild, Maus, Tastenkürzel,
-  Text in gewöhnlichen Fenstern und Tastendrücke in einem Fenster von PowerShell 5.1. **Dort noch nicht geprüft:** das seit 0.12.0 übliche Tippen mit
-  Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste und „Zusehen“.
+  Text in gewöhnlichen Fenstern und Tastendrücke in einem Fenster von PowerShell 5.1; über RustDesk 1.5.5 als Dienst (ebenfalls Version 0.11.0): Bild samt
+  Anmeldebildschirm, Maus, Tastatur, Text mit Umlauten, Terminal mit PowerShell 5.1 und Dateien in beide Richtungen mit gleichen Prüfsummen. **Dort noch nicht
+  geprüft** ist alles, was mit 0.12.0 neu ist: das Tippen über RDP mit Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste, „Zusehen“, die
+  gemeinsame Rückfrage und das Kennwort aus dem Tresor.
 
 ## 6. Aufbau
 
@@ -159,7 +174,8 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 | `kern/ersatz/viewer_hintergrund.rs` | RustDesk-Sitzung ohne Fenster und ohne Zugriff auf Tastatur und Zwischenablage dieses PCs |
 
 AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `btnClaudeCopy`,
-`btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`; laufend `lblClaudeRunning`,
-`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
+`btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`,
+bei mehreren zusammen `chkClaudeScreen`, `chkClaudeScreenView`, `chkClaudeTerminal`, `chkClaudeFiles`, `chkClaudeFilesView`; laufend `lblClaudeRunning`,
+`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
 „Zusehen“ ist für Bedienhilfen und Screenreader leer, weil die Fensterbibliothek sie nur im Hauptfenster anbietet. Beenden geht dort
 jederzeit mit `btnClaudeStop`.

@@ -890,7 +890,8 @@ impl App {
                     }
                     return;
                 }
-                let pw = data.resolve_credential(&c).map(|x| x.password.clone()).unwrap_or_default();
+                let stored = if c.is_rustdesk() { data.rustdesk_password(&c) } else { data.resolve_credential(&c).map(|x| x.password.as_str()) };
+                let pw = Zeroizing::new(stored.unwrap_or_default().to_string());
                 if pw.is_empty() {
                     self.message("Kennwort kopieren", "Für diese Verbindung ist kein Kennwort hinterlegt.");
                 } else {
@@ -1121,8 +1122,9 @@ impl App {
             stored.touch();
         }
         let opts = Resolved::new(&v.data, &c);
+        let password = Zeroizing::new(v.data.rustdesk_password(&c).unwrap_or_default().to_string());
         self.status = format!("Starte {} „{}“ …", c.kind, c.name);
-        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action, session: v.data.rustdesk_session.clone() });
+        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action, session: v.data.rustdesk_session.clone(), password });
     }
 
     // ---------------- Passwortmanager (docs/PASSWORTMANAGER.md) ----------------

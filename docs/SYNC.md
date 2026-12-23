@@ -15,6 +15,9 @@ Neue Felder werden jeweils **am Ende** der bestehenden Klasse/Elementliste angeh
 | `RemoteManagerIntegriertData` | `<Deleted><Tombstone Id="…" When="…" />…</Deleted>` | Liste | Löschmarken |
 | `RemoteManagerIntegriertData` | `<SettingsModified>` | Zeitstempel UTC | letzte Änderung an Standard-Einstellungen, Standard-Zugangsdaten, CredentialCleanup, RdpLaunchMode |
 
+Neue Angaben, die auch ältere Programmstände beim Speichern **behalten** müssen, gehören als `<Setting Key="…" Value="…" />` in die `Options` der Verbindung: Unbekannte
+Elemente gehen dort verloren, unbekannte Schlüssel nicht (Beispiel: `rustdesk-password`, [RUSTDESK.md](RUSTDESK.md) §1).
+
 Reihenfolge der Elemente in `RemoteManagerIntegriertData` danach: … `RdpLaunchMode`, `Folders`, `Deleted`, `SettingsModified`, `RustDeskServer`, `RustDeskToken`,
 `RustDeskAllowHttp`, `RustDeskIdServer`, `RustDeskRelayServer`, `RustDeskKey`, `RustDeskAlwaysRelay`.
 Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `Notes`, `Modified`.

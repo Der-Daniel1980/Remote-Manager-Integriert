@@ -23,8 +23,8 @@ pub(super) struct Ki {
     hub: Arc<Hub>,
     rights: Option<Freigaben>,
     kanal: Option<Kanal>,
-    /// Eingaben zu den Fragen, je Sitzung: Benutzer und Kennwort bzw. Code
-    typed: HashMap<u64, (String, Zeroizing<String>)>,
+    /// Eingaben zu den Fragen, je Sitzung
+    typed: HashMap<u64, Eingabe>,
     /// zuletzt auf sich aufmerksam gemacht für
     called: Option<(u64, Instant)>,
     /// was der Fenstertitel gerade voranstellt
@@ -33,10 +33,25 @@ pub(super) struct Ki {
     watching: Vec<Zusehen>,
 }
 
+#[derive(Default)]
+struct Eingabe {
+    user: String,
+    /// Kennwort oder Code
+    secret: Zeroizing<String>,
+    /// Kennwort im Tresor speichern
+    keep: bool,
+    /// gemeinsame Rückfrage: was angehakt ist, und davon das, was nur zum Ansehen bzw. Holen erlaubt wird
+    picked: HashSet<u64>,
+    less: HashSet<u64>,
+    /// Wo die Frage steht und wie viele Zeilen sie hat, und seit wann
+    place: Option<((i32, usize), Instant)>,
+}
+
 /// Was in Seitenleiste, Fragen oder Dialog ausgelöst wurde
 enum Act {
-    Allow(u64, Recht),
-    Deny(u64),
+    /// Gruppe und was davon erlaubt ist; der Rest ist abgelehnt
+    Decide(u64, Vec<(u64, Recht)>),
+    Password(u64, Zeroizing<String>, bool),
     Stop(u64),
     Watch(u64),
     Dismiss(u64),
@@ -113,12 +128,30 @@ impl App {
         for v in self.ki.hub.take_allowed() {
             self.ki_start(&v);
         }
+        self.ki_keep();
         let views = self.ki.hub.views();
         self.ki.typed.retain(|id, _| views.iter().any(|v| v.id == *id && wants_user(v)));
         self.ki_attention(ctx, &views);
         if views.iter().any(is_open) {
             // für „seit“ und Zeitabläufe
             ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    /// Vom Gerät angenommene Kennwörter, bei denen der Nutzer „Im Tresor speichern“ angehakt hat
+    fn ki_keep(&mut self) {
+        for m in self.ki.hub.take_keep() {
+            let Some(v) = self.vault.as_mut() else { return };
+            let key = v.data.rustdesk_session.key.clone();
+            // Angenommen hat es das Gerät am Server von eben, nicht an einem inzwischen eingestellten anderen
+            if key != m.server {
+                continue;
+            }
+            let Some(c) = v.data.connections.iter_mut().find(|c| c.id == m.device && c.is_rustdesk() && c.host.trim() == m.host) else { continue };
+            c.set_rustdesk_password(&key, &m.password);
+            c.modified = now_after(&c.modified);
+            self.status = format!("Kennwort für „{}“ im Tresor gespeichert", c.name);
+            self.save();
         }
     }
 
@@ -170,7 +203,11 @@ impl App {
             if !server.is_set() {
                 return self.ki.hub.fail(view.id, "Es ist noch kein eigener RustDesk-Server eingetragen (Einstellungen, RustDesk).");
             }
-            let params = rmcore::session::Params { kind, id: clean_rustdesk_id(&c.host), name: c.name.clone(), server };
+            let params = rmcore::session::Params { kind, id: clean_rustdesk_id(&c.host), name: c.name.clone(), server, password: Zeroizing::default() };
+            // Nicht mit den Angaben, sondern erst auf die Frage des Geräts und nur von einer Sitzung zugleich
+            if let Some(p) = v.data.rustdesk_password(&c) {
+                self.ki.hub.offer(view.id, Zeroizing::new(p.to_string()));
+            }
             return self.ki_attach(view.id, &Start::RustDesk { params, exchange: mcp::exchange_folder() });
         }
         match v.data.resolve_credential(&c).cloned() {
@@ -240,21 +277,29 @@ impl App {
         }
         let views = self.ki.hub.views();
         // Von selbst Beendetes noch kurz zeigen, damit der Grund nicht untergeht
-        let shown: Vec<&Ansicht> = views.iter().filter(|v| is_open(v) || v.since.elapsed() < Duration::from_secs(60)).collect();
+        let mut shown: Vec<&Ansicht> = views.iter().filter(|v| is_open(v) || v.since.elapsed() < Duration::from_secs(60)).collect();
         if shown.is_empty() {
             return;
         }
+        // Fragen nach oben, Beendetes nach unten; sonst stünde eine Frage bei mehreren Sitzungen erst nach dem Scrollen da
+        shown.sort_by_key(|v| (!wants_user(v), !is_open(v)));
         let p = palette(ui);
         let mut act = None;
         egui::Panel::top("claude").show_separator_line(false).frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 0 })).show(ui, |ui| {
             // Mindesthöhe, sonst richtet sich die Liste nach dem noch leeren Bereich und zeigt nur einen Streifen
             let height = (ui.ctx().content_rect().height() * 0.5).min(330.0);
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
-                for v in shown {
+                for v in &shown {
+                    // Gemeinsam angefragt: eine Karte für alle, bei der ersten
+                    let together: Vec<&Ansicht> = shown.iter().filter(|x| v.state == Zustand::Ask && x.state == Zustand::Ask && x.group == v.group).copied().collect();
+                    if together.first().is_some_and(|first| first.id != v.id) {
+                        continue;
+                    }
                     let edge = if wants_user(v) { accent(ui) } else { p.border_strong };
                     egui::Frame::new().fill(p.band).stroke(egui::Stroke::new(if wants_user(v) { 2.0 } else { 1.0 }, edge)).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.push_id(v.id, |ui| act = card(ui, v, self.ki.typed.entry(v.id).or_default()).or(act.take()));
+                        let typed = self.ki.typed.entry(v.id).or_default();
+                        ui.push_id(v.id, |ui| act = if together.len() > 1 { ask_together(ui, &together, typed) } else { card(ui, v, typed) }.or(act.take()));
                     });
                     ui.add_space(4.0);
                 }
@@ -262,8 +307,11 @@ impl App {
         });
         let hub = self.ki.hub.clone();
         match act {
-            Some(Act::Allow(id, right)) => hub.allow(id, right),
-            Some(Act::Deny(id)) => hub.deny(id),
+            Some(Act::Decide(group, allowed)) => hub.decide(group, &allowed),
+            Some(Act::Password(id, p, keep)) => {
+                self.ki.typed.remove(&id);
+                hub.password(id, p, keep);
+            }
             Some(Act::Stop(id)) => hub.stop(id),
             Some(Act::Watch(id)) => match (self.ki.watching.iter().find(|w| w.id == id), views.iter().find(|v| v.id == id)) {
                 (Some(w), _) => w.to_front(ui.ctx()),
@@ -383,15 +431,23 @@ fn claude_command(cli: &Path, vault: Option<&PathBuf>) -> String {
 
 fn device(d: &VaultData, c: &Connection) -> Geraet {
     let user = if c.is_rdp() { d.resolve_credential(c).map(|x| x.rdp_user()).unwrap_or_default() } else { String::new() };
-    Geraet { id: c.id.clone(), name: c.name.clone(), folder: c.group.clone(), rdp: c.is_rdp(), host: c.host.trim().into(), user }
+    Geraet { id: c.id.clone(), name: c.name.clone(), folder: c.group.clone(), rdp: c.is_rdp(), host: c.host.trim().into(), user, server: if c.is_rustdesk() { d.rustdesk_session.key.clone() } else { String::new() } }
 }
 
-fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>)) -> Option<Act> {
-    let mut act = None;
-    let ready = v.since.elapsed() >= PAUSE;
-    if !ready && wants_user(v) {
-        ui.ctx().request_repaint_after(PAUSE - v.since.elapsed());
+/// Sind die Knöpfe dieser Frage schon an? Die Pause beginnt neu, wenn die Frage im Fenster verrutscht oder sich ändert.
+fn is_ready(ui: &egui::Ui, v: &Ansicht, rows: usize, typed: &mut Eingabe) -> bool {
+    let now = (ui.cursor().top().round() as i32, rows);
+    let at = typed.place.filter(|(p, _)| *p == now).map_or_else(Instant::now, |(_, t)| t);
+    typed.place = Some((now, at));
+    let since = v.since.elapsed().min(at.elapsed());
+    if since < PAUSE && wants_user(v) {
+        ui.ctx().request_repaint_after(PAUSE - since);
     }
+    since >= PAUSE
+}
+
+/// Kopf einer Anfrage: Gerät, Konto, Zweck
+fn ask_head(ui: &mut egui::Ui, v: &Ansicht, what: &str) {
     let d = &v.device;
     let place = if !d.rdp {
         group_digits(&clean_rustdesk_id(&d.host))
@@ -400,13 +456,60 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
     } else {
         format!("{} als {}", d.host, d.user)
     };
-    let title = |ui: &mut egui::Ui, text: String| ui.add(egui::Label::new(RichText::new(text).family(semibold()).size(15.0)).wrap());
+    let title = RichText::new(format!("Claude möchte auf „{}“ zugreifen", d.name)).family(semibold()).size(15.0);
+    ui.add(egui::Label::new(title).wrap()).aid("lblClaudeAsk");
+    ui.label(format!("{what}{} · {place}", if d.rdp { "RDP" } else { "RustDesk" }));
+    ui.add(egui::Label::new(format!("Zweck laut {}: „{}“", v.client, v.purpose)).wrap());
+}
+
+/// Mehreres auf einmal angefragt: anhaken, was davon erlaubt ist. Anfangs ist nichts angehakt.
+fn ask_together(ui: &mut egui::Ui, all: &[&Ansicht], typed: &mut Eingabe) -> Option<Act> {
+    let mut act = None;
+    let ready = is_ready(ui, all[0], all.len(), typed);
+    ask_head(ui, all[0], "");
+    let mark = |set: &mut HashSet<u64>, id: u64, on: bool| if on { set.insert(id) } else { set.remove(&id) };
+    ui.label("Was davon ist erlaubt?");
+    for v in all {
+        let (label, aid, less, short) = match v.art {
+            Art::Screen => ("Bild, Maus und Tastatur", "chkClaudeScreen", Some(("nur ansehen", "chkClaudeScreenView")), "der echte Bildschirm, gemeinsam mit allen davor"),
+            Art::Terminal => ("Terminal", "chkClaudeTerminal", None, "jeder Befehl, den das angemeldete Konto darf"),
+            Art::Files => ("Dateien lesen und schreiben", "chkClaudeFiles", Some(("nur vom Gerät holen", "chkClaudeFilesView")), "auf diesem PC nur der Ordner „Claude-Austausch“"),
+        };
+        // Alles steht von Anfang an da, damit beim Anhaken nichts unter der Maus verrutscht
+        ui.horizontal(|ui| {
+            let mut on = typed.picked.contains(&v.id);
+            if ui.checkbox(&mut on, label).aid(aid).on_hover_text(warning(v)).changed() {
+                mark(&mut typed.picked, v.id, on);
+            }
+            if let Some((text, aid)) = less {
+                let mut only = typed.less.contains(&v.id);
+                if ui.add_enabled(on, egui::Checkbox::new(&mut only, text)).aid(aid).changed() {
+                    mark(&mut typed.less, v.id, only);
+                }
+            }
+            ui.add(egui::Label::new(RichText::new(short).small().color(muted(ui))).truncate()).on_hover_text(warning(v));
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let allowed: Vec<(u64, Recht)> = all.iter().filter(|v| typed.picked.contains(&v.id)).map(|v| (v.id, if typed.less.contains(&v.id) { Recht::View } else { Recht::Control })).collect();
+        if primary_button_enabled(ui, ready && !allowed.is_empty(), "Ausgewählte erlauben").aid("btnClaudeAllow").clicked() {
+            act = Some(Act::Decide(all[0].group, allowed));
+        }
+        if ui.button("Alles ablehnen").aid("btnClaudeDeny").clicked() {
+            act = Some(Act::Decide(all[0].group, vec![]));
+        }
+    });
+    act
+}
+
+fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut Eingabe) -> Option<Act> {
+    let mut act = None;
+    let ready = is_ready(ui, v, 1, typed);
+    let d = &v.device;
     let id = v.id;
     match &v.state {
         Zustand::Ask => {
-            title(ui, format!("Claude möchte auf „{}“ zugreifen", d.name)).aid("lblClaudeAsk");
-            ui.label(format!("{} · {} · {place}", v.art.label(), if d.rdp { "RDP" } else { "RustDesk" }));
-            ui.add(egui::Label::new(format!("Zweck laut {}: „{}“", v.client, v.purpose)).wrap());
+            ask_head(ui, v, &format!("{} · ", v.art.label()));
             hint(ui, warning(v));
             ui.horizontal_wrapped(|ui| {
                 let all = match v.art {
@@ -414,7 +517,7 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                     _ => "Erlauben",
                 };
                 if primary_button_enabled(ui, ready, all).aid("btnClaudeAllow").clicked() {
-                    act = Some(Act::Allow(id, Recht::Control));
+                    act = Some(Act::Decide(v.group, vec![(id, Recht::Control)]));
                 }
                 let look = match v.art {
                     Art::Screen => Some("Nur ansehen"),
@@ -423,10 +526,10 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                     Art::Terminal => None,
                 };
                 if look.is_some_and(|t| ui.add_enabled(ready, egui::Button::new(t)).aid("btnClaudeView").clicked()) {
-                    act = Some(Act::Allow(id, Recht::View));
+                    act = Some(Act::Decide(v.group, vec![(id, Recht::View)]));
                 }
                 if ui.button("Ablehnen").aid("btnClaudeDeny").clicked() {
-                    act = Some(Act::Deny(id));
+                    act = Some(Act::Decide(v.group, vec![]));
                 }
             });
         }
@@ -437,7 +540,7 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                         act = Some(Act::Dismiss(id));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(format!("Claude auf „{}“: {reason}", d.name)).color(muted(ui))).wrap());
+                        ui.add(egui::Label::new(RichText::new(format!("Claude auf „{}“ ({}): {reason}", d.name, v.art.label())).color(muted(ui))).wrap());
                     });
                 });
             });
@@ -450,7 +553,7 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                 },
                 Zustand::Live(Stand::Accept) => format!("„{}“: Am Gerät muss jemand die Verbindung annehmen", d.name),
                 Zustand::Live(l) if l.asks() => format!("„{}“ für Claude verbinden", d.name),
-                _ => format!("„{}“ wird für Claude verbunden …", d.name),
+                _ => format!("„{}“ wird für Claude verbunden … ({})", d.name, v.art.label()),
             };
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -462,13 +565,19 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(text).family(semibold())).truncate()).aid("lblClaudeRunning");
-                        if !v.last.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(format!("· {} · {}", v.art.label(), v.last)).small().color(muted(ui))).truncate()).aid("lblClaudeLast");
+                        // Bei mehreren Sitzungen am selben Gerät muss erkennbar sein, welche „Beenden“ trifft
+                        if *state == Zustand::Live(Stand::Running) || !v.last.is_empty() {
+                            let last = if v.last.is_empty() { String::new() } else { format!(" · {}", v.last) };
+                            ui.add(egui::Label::new(RichText::new(format!("· {}{last}", v.art.label())).small().color(muted(ui))).truncate()).aid("lblClaudeLast");
                         }
                     });
                 });
             });
-            if let Zustand::Live(l) = state {
+            if let Zustand::Live(Stand::Password { wrong }) = state {
+                if let Some((p, keep)) = ask_password(ui, *wrong, v.note, typed) {
+                    act = Some(Act::Password(id, p, keep));
+                }
+            } else if let Zustand::Live(l) = state {
                 if let Some(a) = question(ui, l, ready, typed) {
                     act = Some(Act::Answer(id, a));
                 }
@@ -487,52 +596,60 @@ fn warning(v: &Ansicht) -> &'static str {
     }
 }
 
-/// Was die Verbindung wissen will. Claude erfährt nur, dass gefragt wird.
-fn question(ui: &mut egui::Ui, l: &Stand, ready: bool, typed: &mut (String, Zeroizing<String>)) -> Option<Antwort> {
+/// Eingabefeld für ein Geheimnis; `true`: mit Enter abgeschickt
+fn field(ui: &mut egui::Ui, text: &mut Zeroizing<String>, hint: &str, hidden: bool) -> bool {
+    let r = ui.add(egui::TextEdit::singleline(&mut **text).password(hidden).hint_text(hint).desired_width(230.0)).secret();
+    // Verbraucht, sonst startete dasselbe Enter die in der Liste gewählte Verbindung
+    r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+/// Kennwort und ob es gespeichert werden soll
+fn ask_password(ui: &mut egui::Ui, wrong: bool, note: &str, typed: &mut Eingabe) -> Option<(Zeroizing<String>, bool)> {
     let mut out = None;
-    let field = |ui: &mut egui::Ui, text: &mut Zeroizing<String>, hint: &str, hidden: bool| {
-        let r = ui.add(egui::TextEdit::singleline(&mut **text).password(hidden).hint_text(hint).desired_width(230.0)).secret();
-        // Verbraucht, sonst startete dasselbe Enter die in der Liste gewählte Verbindung
-        r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    };
-    match l {
-        Stand::Password { wrong } => {
-            ui.label("Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):");
-            if *wrong {
-                ui.colored_label(err_color(ui), "Das Kennwort stimmt nicht.");
-            }
-            ui.horizontal(|ui| {
-                let enter = field(ui, &mut typed.1, "Kennwort", true);
-                if (primary_button(ui, "Verbinden").aid("btnClaudePassword").clicked() || enter) && !typed.1.is_empty() {
-                    out = Some(Antwort::Password(std::mem::take(&mut typed.1)));
-                }
-            });
+    ui.label("Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):");
+    if !note.is_empty() || wrong {
+        ui.add(egui::Label::new(RichText::new(if note.is_empty() { "Das Kennwort stimmt nicht." } else { note }).color(err_color(ui))).wrap());
+    }
+    ui.horizontal(|ui| {
+        let enter = field(ui, &mut typed.secret, "Kennwort", true);
+        if (primary_button(ui, "Verbinden").aid("btnClaudePassword").clicked() || enter) && !typed.secret.is_empty() {
+            out = Some((std::mem::take(&mut typed.secret), typed.keep));
         }
+    });
+    ui.checkbox(&mut typed.keep, "Im Tresor speichern").aid("chkClaudeKeep").on_hover_text("Verschlüsselt, sobald das Gerät es angenommen hat. Nur beim festen Kennwort sinnvoll, ein Einmalkennwort gilt nur für eine Verbindung.");
+    hint(ui, "Gilt für alles, was du gerade zusammen erlaubt hast. Ohne Haken bleibt es nur im Speicher, bis alles verbunden ist.");
+    out
+}
+
+/// Was die Verbindung wissen will. Claude erfährt nur, dass gefragt wird.
+fn question(ui: &mut egui::Ui, l: &Stand, ready: bool, typed: &mut Eingabe) -> Option<Antwort> {
+    let mut out = None;
+    match l {
         Stand::Code { wrong } => {
             ui.label("Das Gerät verlangt einen Code für die Zwei-Faktor-Anmeldung:");
             if *wrong {
                 ui.colored_label(err_color(ui), "Der Code stimmt nicht.");
             }
             ui.horizontal(|ui| {
-                let enter = field(ui, &mut typed.1, "Code", false);
-                if (primary_button(ui, "Weiter").clicked() || enter) && !typed.1.is_empty() {
-                    out = Some(Antwort::Code(std::mem::take(&mut typed.1)));
+                let enter = field(ui, &mut typed.secret, "Code", false);
+                if (primary_button(ui, "Weiter").clicked() || enter) && !typed.secret.is_empty() {
+                    out = Some(Antwort::Code(std::mem::take(&mut typed.secret)));
                 }
             });
         }
         Stand::Login { user, error } => {
-            if typed.0.is_empty() {
-                typed.0 = user.clone();
+            if typed.user.is_empty() {
+                typed.user = user.clone();
             }
             ui.label("Anmeldung am Server (Claude bekommt sie nicht zu sehen):");
             if !error.is_empty() {
                 ui.colored_label(err_color(ui), error);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut typed.0).hint_text("Benutzer").desired_width(200.0));
-                let enter = field(ui, &mut typed.1, "Kennwort", true);
-                if (primary_button(ui, "Anmelden").clicked() || enter) && !typed.0.is_empty() && !typed.1.is_empty() {
-                    out = Some(Antwort::Login { user: typed.0.clone(), password: std::mem::take(&mut typed.1) });
+                ui.add(egui::TextEdit::singleline(&mut typed.user).hint_text("Benutzer").desired_width(200.0));
+                let enter = field(ui, &mut typed.secret, "Kennwort", true);
+                if (primary_button(ui, "Anmelden").clicked() || enter) && !typed.user.is_empty() && !typed.secret.is_empty() {
+                    out = Some(Antwort::Login { user: typed.user.clone(), password: std::mem::take(&mut typed.secret) });
                 }
             });
         }

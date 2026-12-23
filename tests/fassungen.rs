@@ -12,6 +12,9 @@ use serde_json::Value;
 use std::path::Path;
 
 const MASTER: &str = "Fassungen-Test-Master-1!";
+const KEY: &str = "bnVyIGVpbiBUZXN0=";
+/// gespeichertes Kennwort eines RustDesk-Geräts
+const SECRET: &str = " Geräte \"Kennwort\" <&> 1 ";
 
 /// Alles, was es zu RustDesk im Tresor gibt
 fn full() -> VaultData {
@@ -19,6 +22,7 @@ fn full() -> VaultData {
     (own.name, own.host, own.group, own.notes) = ("Werkstatt".into(), "700100200".into(), "Halle/Nord".into(), "Zeile 1\nZeile 2 <&>".into());
     own.credential_id = CRED_NONE.into();
     own.options = vec![Setting { key: "unbekannt von morgen".into(), value: "x=1".into() }];
+    own.set_rustdesk_password(KEY, SECRET);
     let mut taken = Connection::new(RUSTDESK);
     (taken.name, taken.host) = ("Empfang".into(), "kiosk@rd.example".into());
     taken.server = Some(ServerCopy { id: "kiosk".into(), guid: "g-1".into(), name: "KIOSK".into(), notes: "vom Server".into() });
@@ -32,7 +36,7 @@ fn full() -> VaultData {
         rustdesk_server: "http://rd.example:21114".into(),
         rustdesk_token: "rapi_nur-ein-test".into(),
         rustdesk_allow_http: true,
-        rustdesk_session: SessionServer { address: "rd.example:21116".into(), relay: "relay.example".into(), key: "bnVyIGVpbiBUZXN0=".into(), always_relay: true },
+        rustdesk_session: SessionServer { address: "rd.example:21116".into(), relay: "relay.example".into(), key: KEY.into(), always_relay: true },
         ..Default::default()
     }
 }
@@ -42,6 +46,8 @@ fn rustdesk_part(d: &VaultData) -> String {
     let mut all: Vec<String> = d.connections.iter().filter(|c| c.is_rustdesk()).map(|c| format!("{c:?}")).collect();
     all.sort();
     assert_eq!(all.len(), 2);
+    // steht absichtlich nicht in der Debug-Ausgabe
+    assert!(d.connections.iter().filter_map(|c| d.rustdesk_password(c)).eq([SECRET]) && !all.concat().contains("Geräte"));
     let s = &d.rustdesk_session;
     format!("{}\n{:?}", all.join("\n"), (&d.rustdesk_server, &d.rustdesk_token, d.rustdesk_allow_http, d.rustdesk_off, &s.address, &s.relay, &s.key, s.always_relay))
 }
@@ -50,6 +56,7 @@ fn cli(vault: &Path, args: &[&str]) -> (i32, Value) {
     let mut all = vec!["--vault".to_string(), vault.to_string_lossy().into_owned()];
     all.extend(args.iter().map(|s| s.to_string()));
     let (code, out) = rmcore::cli::run(&all, &mut std::io::empty());
+    assert!(!out.contains("Geräte") && !out.contains("Ger\\u") && !out.contains("rustdesk-password"), "{args:?}: {out}");
     (code, serde_json::from_str(&out).unwrap())
 }
 
@@ -76,8 +83,8 @@ fn nothing_gets_lost_in_the_data() {
         // Übernahme in einen neuen Tresor
         let mut new = VaultData::default();
         assert_eq!(take_over(&mut new, d.clone(), true).connections, 3);
-        let kept: Vec<_> = new.connections.iter().filter(|c| c.is_rustdesk()).map(|c| (&c.host, &c.notes, &c.server)).collect();
-        assert_eq!(kept, d.connections.iter().filter(|c| c.is_rustdesk()).map(|c| (&c.host, &c.notes, &c.server)).collect::<Vec<_>>());
+        let kept: Vec<_> = new.connections.iter().filter(|c| c.is_rustdesk()).map(|c| (&c.host, &c.notes, &c.server, &c.options)).collect();
+        assert_eq!(kept, d.connections.iter().filter(|c| c.is_rustdesk()).map(|c| (&c.host, &c.notes, &c.server, &c.options)).collect::<Vec<_>>());
         assert_eq!((&new.rustdesk_server, &new.rustdesk_token, new.rustdesk_allow_http), (&d.rustdesk_server, &d.rustdesk_token, true));
     }
 }

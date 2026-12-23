@@ -191,7 +191,13 @@ impl Session {
         while self.pump().is_ok() {
             match rx.recv_timeout(Duration::from_millis(30)) {
                 Ok(line) => match Order::from_line(&line) {
-                    Some(Order::Answer(a)) => self.side.answer(a),
+                    Some(Order::Answer(a)) => {
+                        if matches!(a, Antwort::Password(_)) {
+                            // Danach auch dieselbe Frage noch einmal melden: Das Hauptprogramm wartet darauf, ob es richtig war
+                            self.told = None;
+                        }
+                        self.side.answer(a);
+                    }
                     Some(Order::Do { number, tool, args }) => {
                         let result = Aktion::parse(&tool, &args).unwrap_or_else(|| Err("Unknown tool".into())).and_then(|a| self.act(a));
                         report(&Meldung::Reply { number, result });

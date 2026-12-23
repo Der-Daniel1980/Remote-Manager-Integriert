@@ -32,7 +32,7 @@ fn rdp_live() {
     let (tx, rx) = std::sync::mpsc::channel();
     let l = Launcher::new(tx, std::sync::Arc::new(|| {}));
     let opts = Resolved::new(&d, &c);
-    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default() });
+    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default() });
     match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
         rmcore::launch::Msg::Status(s) => println!("{s}"),
         rmcore::launch::Msg::Error(e) => panic!("{e}"),
@@ -79,7 +79,7 @@ fn rdp_linux_live() {
     let l = Launcher::new(tx, std::sync::Arc::new(|| {}));
     let opts = Resolved::new(&d, &c);
     let start = Instant::now();
-    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default() });
+    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default() });
     let mut answers: Vec<String> = var("RM_RDP_ANSWER").split(';').map(String::from).collect();
     let time = Duration::from_secs(var("RM_RDP_SECONDS").parse().unwrap_or(8));
     while let Ok(m) = rx.recv_timeout(time.saturating_sub(start.elapsed())) {

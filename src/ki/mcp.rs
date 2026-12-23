@@ -16,7 +16,8 @@ const OLD: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 fn instructions() -> String {
     // Ohne RustDesk gibt es nur Windows-Rechner über RDP
     let kinds = if fassung::RUSTDESK {
-        "Prefer RDP for Windows servers: it gives a sign-in session of its own. RustDesk shows the device's real screen, which somebody may be using right now. "
+        "Prefer RDP for Windows servers: it gives a sign-in session of its own. RustDesk shows the device's real screen, which somebody may be using right now. \
+         If a RustDesk task needs several modes, request them together in one open_session call. "
     } else {
         ""
     };
@@ -47,13 +48,14 @@ fn tools() -> Value {
     let mut all = json!([
         tool("list_connections", "List connections", "List the connections the user has released for Claude, with id, name, folder, type (rdp or rustdesk) and possible modes. Never contains addresses, user names or passwords.", true, json!({}), &[]),
         tool("open_session", "Open session", "Ask the user for permission and connect in the background, without a window. Modes: screen (see and operate the desktop), and for RustDesk devices also terminal (command line) and files (transfer files). \
-RDP signs in with the stored account: if the same account is already signed in there, that session is taken over. RustDesk shares the real screen of the device. Returns the session number and its state.", false,
+Request all modes the task needs in one call: the user then answers one question and enters the password once. The user may allow only some of them; do not ask again for the rest unless the task cannot be done without it. \
+RDP signs in with the stored account: if the same account is already signed in there, that session is taken over. RustDesk shares the real screen of the device. Returns number and state of each session, one per mode.", false,
             json!({
                 "connection": { "type": "string", "description": "Id or exact name from list_connections" },
-                "mode": { "type": "string", "enum": ["screen", "terminal", "files"], "description": "Default: screen" },
+                "modes": { "type": "array", "items": { "type": "string", "enum": ["screen", "terminal", "files"] }, "minItems": 1, "uniqueItems": true, "description": "Default: [\"screen\"]" },
                 "purpose": { "type": "string", "maxLength": 300, "description": "What you are going to do there, one sentence in the user's language. Shown to the user when asked for permission." }
             }), &["connection", "purpose"]),
-        tool("session_status", "Session status", "State of a session, or of all your sessions. With wait_seconds it returns as soon as the session is ready or has ended.", true,
+        tool("session_status", "Session status", "State of a session, or of all your sessions. With wait_seconds it returns as soon as they are ready or have ended.", true,
             json!({ "session": session, "wait_seconds": { "type": "number", "minimum": 0, "maximum": 50 } }), &[]),
         tool("screenshot", "Screenshot", "Picture of the remote screen. With region an enlarged part of it, for reading small text; coordinates for the other tools always refer to the full screenshot.", true,
             json!({
@@ -98,7 +100,7 @@ RDP signs in with the stored account: if the same account is already signed in t
                 Some("list_connections") => t["description"] = "List the connections the user has released for Claude, with id, name, folder and type (rdp). Never contains addresses, user names or passwords.".into(),
                 Some("open_session") => {
                     t["description"] = "Ask the user for permission and connect over RDP in the background, without a window. Signs in with the stored account: if the same account is already signed in there, that session is taken over. Returns the session number and its state.".into();
-                    t["inputSchema"]["properties"].as_object_mut().expect("Objekt").remove("mode");
+                    t["inputSchema"]["properties"].as_object_mut().expect("Objekt").remove("modes");
                 }
                 Some("screenshot") => drop(t["inputSchema"]["properties"].as_object_mut().expect("Objekt").remove("display")),
                 Some("type_text") => t["inputSchema"]["properties"]["as_key_presses"]["description"] = "Default: key presses, as on a real keyboard, and Unicode characters for whatever has no key. true: key presses only, error if a character has no key. false: Unicode only; try it if wrong characters appear. Console windows with Windows PowerShell ignore Unicode characters.".into(),

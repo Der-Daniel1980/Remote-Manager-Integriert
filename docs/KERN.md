@@ -40,7 +40,7 @@ offen, wenn das Hauptfenster geschlossen oder der Tresor gesperrt wird.
 - Der Kern enthält keinen Code, der Dienst oder Prozesse von RustDesk anspricht (`kern/ersatz/ipc.rs`, `platform.rs`).
 - ID-Server, Relay und Schlüssel stehen im Tresor und werden nur im Speicher übergeben.
 - **Öffentliche RustDesk-Server werden nie benutzt.** An ihrer Stelle steht im Kern eine Adresse, die es nicht gibt.
-- Kennwörter werden abgefragt und nicht gespeichert. Je Gerät merkt sich der Kern in seinem Datenordner nur Anzeigeeinstellungen
+- Der Kern speichert kein Kennwort. Ein im Tresor gespeichertes ([RUSTDESK.md](RUSTDESK.md) §1) bekommt das Fenster über die Standardeingabe. Je Gerät merkt sich der Kern in seinem Datenordner nur Anzeigeeinstellungen
   (`peers\<ID>.toml`).
 - **Geräteschlüssel:** Je Gerät merkt sich der Kern den Schlüssel, mit dem es sich gemeldet hat. Kommt ein anderer, zeigt das Fenster beide Fingerabdrücke; bis zur
   Entscheidung wird nichts vom Gerät gelesen und kein Kennwort geschickt. Ohne Verschlüsselung geht es nur bei Geräten ohne gemerkten Schlüssel und nach Rückfrage.

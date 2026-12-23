@@ -6,6 +6,7 @@ use crate::model::{Connection, Credential};
 #[cfg(windows)]
 use crate::model::{CLEANUP_AFTER_60, CLEANUP_KEEP, LAUNCH_FILE};
 use crate::options::Resolved;
+use zeroize::Zeroizing;
 use crate::sshpkg::SshPackage;
 use crate::{cmdline, freerdp, paths, rdp, rdpsession, rustdesk, session};
 use std::collections::HashMap;
@@ -53,6 +54,8 @@ pub struct Job {
     pub action: rustdesk::Action,
     /// Server für die eingebaute RustDesk-Sitzung
     pub session: session::SessionServer,
+    /// gespeichertes Kennwort für ein eingebautes RustDesk-Fenster; der installierte Client bekommt nie eins
+    pub password: Zeroizing<String>,
 }
 
 /// Weckt die Oberfläche, sobald eine Meldung im Kanal liegt (statt regelmäßig nachzusehen)
@@ -264,7 +267,7 @@ impl Launcher {
                     Ok(()) => Ok(()),
                 }
             } else if job.conn.is_rustdesk() && let Some(kind) = session::kind_for(job.action, &job.conn.host) {
-                session::start(&session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone() })
+                session::start(&session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone(), password: job.password.clone() })
             } else if job.conn.is_rustdesk() {
                 rustdesk::start(&job.conn.host, job.action)
             } else {

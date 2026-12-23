@@ -251,10 +251,10 @@ fn host_of(kind: &str, text: &str) -> Result<String, Fail> {
     }
 }
 
-/// Angaben, die es bei RustDesk nicht gibt: Port und Anmeldung (RustDesk fragt selbst nach dem Kennwort)
+/// Angaben, die es bei RustDesk nicht gibt: Port und Anmeldung (das Kennwort wird nur im Fenster eingegeben)
 fn no_login_for_rustdesk(port: bool, credential: bool) -> Result<(), Fail> {
     if port || credential {
-        return Err(Fail::usage("RustDesk-Verbindungen haben weder Port noch Zugangsdaten – RustDesk fragt beim Verbinden selbst nach dem Kennwort."));
+        return Err(Fail::usage("RustDesk-Verbindungen haben weder Port noch Zugangsdaten – das Kennwort wird beim Verbinden abgefragt oder im Fenster unter „Verbindung bearbeiten“ gespeichert."));
     }
     Ok(())
 }

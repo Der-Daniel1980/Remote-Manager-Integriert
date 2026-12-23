@@ -1,6 +1,7 @@
 //! Datenmodell des Tresors.
 
 use std::collections::BTreeSet;
+use zeroize::Zeroizing;
 
 pub const RDP: &str = "RDP";
 pub const SSH: &str = "SSH";
@@ -16,13 +17,26 @@ pub const CLEANUP_KEEP: &str = "keep";
 pub const LAUNCH_DEFAULT_RDP: &str = "default";
 pub const LAUNCH_FILE: &str = "file";
 
+/// Schlüssel in `Connection::options`: gespeichertes Kennwort eines RustDesk-Geräts als „<ID> <Schlüssel des Servers> <Kennwort>“.
+/// Bei den Optionen, weil frühere Versionen und die Fassung ohne RustDesk dort auch Unbekanntes beim Speichern behalten; ein eigenes
+/// Element ginge ihnen verloren. Mit ID und Server, damit es nach einer Änderung (auch durch eine frühere Version) nie an ein anderes
+/// Gerät geht.
+const RUSTDESK_PASSWORD: &str = "rustdesk-password";
+pub const MOST_PASSWORD: usize = 500;
+
 /// Zeitstempel für „nie“ im .NET-Format
 pub const NEVER: &str = "0001-01-01T00:00:00";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Setting {
     pub key: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}={:?}", self.key, if self.key == RUSTDESK_PASSWORD { "…" } else { &self.value })
+    }
 }
 
 pub fn get_setting<'a>(list: &'a [Setting], key: &str) -> Option<&'a str> {
@@ -314,6 +328,17 @@ impl Connection {
         if !self.is_rustdesk() || self.server.as_ref().is_some_and(|s| s.id != self.host) {
             self.server = None;
         }
+        // Dasselbe gilt für das gespeicherte Kennwort
+        let mine = |s: &Setting| self.kind == RUSTDESK && s.value.split(' ').next() == Some(clean_rustdesk_id(&self.host).as_str());
+        let keep = self.options.iter().filter(|s| s.key != RUSTDESK_PASSWORD || mine(s)).cloned().collect();
+        self.options = keep;
+    }
+
+    /// Gespeichertes RustDesk-Kennwort setzen oder (leer) entfernen; `server_key`: `VaultData::rustdesk_session.key`
+    pub fn set_rustdesk_password(&mut self, server_key: &str, password: &str) {
+        let value = Zeroizing::new(format!("{} {server_key} {password}", clean_rustdesk_id(&self.host)));
+        let set = self.is_rustdesk() && !password.is_empty() && !server_key.is_empty();
+        set_setting(&mut self.options, RUSTDESK_PASSWORD, set.then_some(value.as_str()));
     }
 
     pub fn is_rustdesk(&self) -> bool {
@@ -435,6 +460,13 @@ impl VaultData {
             return self.find_credential(id);
         }
         self.find_credential(&c.credential_id)
+    }
+
+    /// Gespeichertes Kennwort eines RustDesk-Geräts, wenn es zu dieser ID und zum jetzigen Server gehört. Sonst fragt das Fenster.
+    pub fn rustdesk_password<'a>(&self, c: &'a Connection) -> Option<&'a str> {
+        let mut parts = get_setting(&c.options, RUSTDESK_PASSWORD).filter(|_| c.is_rustdesk())?.splitn(3, ' ');
+        let fits = parts.next() == Some(clean_rustdesk_id(&c.host).as_str()) && parts.next() == Some(self.rustdesk_session.key.as_str());
+        parts.next().filter(|p| fits && !p.is_empty() && !self.rustdesk_session.key.is_empty())
     }
 
     pub fn defaults_for(&self, kind: &str) -> &Vec<Setting> {
@@ -645,6 +677,40 @@ mod tests {
         assert!(d.resolve_credential(&c).is_none());
         d.connections.push(c);
         assert_eq!(d.usage_count(&k.id), 0);
+    }
+
+    #[test]
+    fn rustdesk_passwords() {
+        let mut d = VaultData::default();
+        let mut c = Connection::new(RUSTDESK);
+        c.host = "123 456 789".into();
+        c.set_rustdesk_password("", "geheim");
+        assert!(c.options.is_empty(), "ohne eigenen Server gibt es nichts zu speichern");
+        d.rustdesk_session.key = "KEY=".into();
+        for pw in ["geheim", " mit  Leerzeichen ", "ä<&>\"'"] {
+            c.set_rustdesk_password("KEY=", pw);
+            assert_eq!(d.rustdesk_password(&c), Some(pw));
+            assert!(c.options.len() == 1 && !format!("{c:?}").contains(pw));
+        }
+        // anders geschrieben, aber dasselbe Gerät
+        c.host = "123456789".into();
+        c.check_server_link();
+        assert!(d.rustdesk_password(&c).is_some());
+        // anderer Server, andere ID, andere Art: nie weitergeben
+        d.rustdesk_session.key = "ANDERER=".into();
+        assert!(d.rustdesk_password(&c).is_none());
+        d.rustdesk_session.key.clear();
+        assert!(d.rustdesk_password(&c).is_none());
+        d.rustdesk_session.key = "KEY=".into();
+        let other = Connection { host: "123456780".into(), ..c.clone() };
+        assert!(d.rustdesk_password(&other).is_none());
+        for mut x in [other, Connection { kind: SSH.into(), ..c.clone() }] {
+            assert!(d.rustdesk_password(&x).is_none());
+            x.check_server_link();
+            assert!(x.options.is_empty());
+        }
+        c.set_rustdesk_password("KEY=", "");
+        assert!(c.options.is_empty());
     }
 
     #[test]

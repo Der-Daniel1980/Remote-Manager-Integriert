@@ -14,6 +14,11 @@ Neue Felder, jeweils am Ende (Aufbau sonst wie in [SYNC.md](SYNC.md)):
 | `Connection/Server` | nur bei übernommenen Geräten: `Id`, `Guid`, `Name`, `Notes` – Stand des Servers beim letzten Abgleich (§3.3) |
 | `RustDeskServer`, `RustDeskToken`, `RustDeskAllowHttp` | Adresse, API-Token, „unverschlüsselt erlaubt“ (`1` oder leer); gehören beim Zusammenführen zu den Einstellungen (`SettingsModified`) |
 | `RustDeskIdServer`, `RustDeskRelayServer`, `RustDeskKey`, `RustDeskAlwaysRelay` | eigener Server für die eingebaute Sitzung: Adresse, Relay (leer = wie Adresse), öffentlicher Schlüssel, „immer über Relay“ (`1` oder leer); ebenfalls Einstellungen |
+| `Connection/Options/Setting` mit `Key="rustdesk-password"` | gespeichertes Kennwort des Geräts, seit 0.12.0, nur auf Wunsch: `<ID> <öffentlicher Schlüssel des Servers> <Kennwort>` |
+
+**Gespeichertes Kennwort.** Es steht bei den Einstellungen der Verbindung und nicht in einem eigenen Element, weil frühere Versionen und die Fassung ohne
+RustDesk dort auch unbekannte Einträge beim Speichern und Abgleichen behalten. Der Wert ist im Tresor wie alles andere verschlüsselt. Er gilt nur, solange ID
+und Serverschlüssel dieselben sind; hat eine frühere Version die ID geändert, wird er nicht benutzt. Der installierte Client bekommt ihn nie.
 
 Damit kein anderes Programm diese Felder beim Speichern verliert, haben Datei und Inhalt eigene Kennungen: Wurzelelement
 `RemoteManagerIntegriertVault` bzw. `RemoteManagerIntegriertData`, und die Prüfsumme (MAC) beginnt mit `RMRI1`. Der Remote Manager

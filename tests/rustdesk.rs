@@ -390,7 +390,7 @@ fn launcher_uses_the_configured_client() {
         // eine Anmeldung darf auf keinem Weg beim Client landen
         let cred = Credential { user_name: "eva".into(), password: "Geheim-55".into(), ..Credential::new() };
         let opts = rmcore::options::Resolved::new(&data, &c);
-        Launcher::new(tx, std::sync::Arc::new(|| {})).start(Job { conn: c, cred: Some(cred), opts, cleanup: data.credential_cleanup.clone(), launch_mode: data.rdp_launch_mode.clone(), action: Action::Files, session: Default::default() });
+        Launcher::new(tx, std::sync::Arc::new(|| {})).start(Job { conn: c, cred: Some(cred), opts, cleanup: data.credential_cleanup.clone(), launch_mode: data.rdp_launch_mode.clone(), action: Action::Files, session: Default::default(), password: Default::default() });
         rx.recv_timeout(Duration::from_secs(20)).expect("Rückmeldung")
     };
     let start = || start_at("192.0.2.7");

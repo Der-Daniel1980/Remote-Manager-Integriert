@@ -71,12 +71,35 @@ pub fn state_text(s: &Status) -> (String, bool) {
     (text.into(), matches!(s.phase, Phase::Insecure { .. }))
 }
 
+/// Im Tresor gespeichertes Kennwort. Es geht genau einmal von selbst an das Gerät; passt es nicht, wird gefragt (RustDesk sperrt nach
+/// mehreren Fehlversuchen).
+#[derive(Default)]
+struct Stored {
+    password: Zeroizing<String>,
+    sent: bool,
+}
+
+impl Stored {
+    /// Jetzt schicken? Nur an das bekannte Gerät und nur verschlüsselt
+    fn take(&mut self, s: &Status) -> Option<Zeroizing<String>> {
+        if s.key_changed || s.encrypted == Some(false) {
+            self.password = Zeroizing::default();
+        }
+        if s.phase != (Phase::Password { wrong: false }) || s.encrypted != Some(true) || self.password.is_empty() {
+            return None;
+        }
+        self.sent = true;
+        Some(std::mem::take(&mut self.password))
+    }
+}
+
 /// Verbindung eines Fensters samt den Fragen, die dazugehören
 pub struct Link {
     pub params: Params,
     pub viewer: Result<Viewer, String>,
     pub password: Zeroizing<String>,
     code: Zeroizing<String>,
+    stored: Stored,
     /// Kennwort oder Code gefragt und noch nicht abgeschickt
     asked: bool,
     /// Am Gerät angenommen, während hier gefragt wurde: erst nach einem Klick weiter
@@ -87,7 +110,8 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn new(ctx: &egui::Context, params: Params) -> Self {
+    pub fn new(ctx: &egui::Context, mut params: Params) -> Self {
+        let stored = Stored { password: std::mem::take(&mut params.password), sent: false };
         viewer::set_server(&server_config(&params.server));
         let kind = match params.kind {
             Kind::Screen => viewer::Kind::Screen,
@@ -96,7 +120,7 @@ impl Link {
         };
         let wake = ctx.clone();
         let viewer = Viewer::connect(kind, &params.id, params.server.always_relay, move || wake.request_repaint());
-        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), asked: false, hold: false, closing: false, remembered: false }
+        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), stored, asked: false, hold: false, closing: false, remembered: false }
     }
 
     pub fn status(&self) -> Status {
@@ -147,16 +171,27 @@ impl Link {
 
     /// Fragen und Fehler anzeigen; true = es wird neu verbunden
     pub fn dialogs(&mut self, ctx: &egui::Context, s: &Status) -> bool {
+        if let (Some(pw), Ok(v)) = (self.stored.take(s), &self.viewer) {
+            v.login(&pw);
+            return false;
+        }
         if s.key_changed && !s.phase.ended() {
             self.other_key(ctx);
             return false;
         }
         match &s.phase {
             Phase::Password { wrong } => {
-                let ok = self.ask(ctx, "Kennwort", "Kennwort des Geräts", if *wrong { "Das Kennwort ist falsch." } else { "" }, true);
+                let ok = self.ask(ctx, "Kennwort", "Kennwort des Geräts", if !wrong {
+                    ""
+                } else if self.stored.sent {
+                    "Das im Tresor gespeicherte Kennwort ist falsch. Ändern lässt es sich unter „Verbindung bearbeiten“."
+                } else {
+                    "Das Kennwort ist falsch."
+                }, true);
                 self.asked = !ok || self.password.is_empty();
                 if !self.asked {
                     let pw = Zeroizing::new(std::mem::take(&mut *self.password));
+                    self.stored.sent = false;
                     if let Ok(v) = &self.viewer {
                         v.login(&pw);
                     }
@@ -307,7 +342,7 @@ impl Link {
                 enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             if secret {
-                hint(ui, "Wird nicht gespeichert. Wer am Gerät sitzt, kann die Verbindung auch dort annehmen.");
+                hint(ui, "Gilt nur für dieses Fenster. Dauerhaft speichern lässt es sich unter „Verbindung bearbeiten“. Wer am Gerät sitzt, kann die Verbindung auch dort annehmen.");
             }
             error_line(ui, error);
             let mut out = (enter, false);
@@ -366,6 +401,23 @@ mod tests {
         assert_eq!(title(&p), format!("Dateien – Kasse (123 456 789) – {APP_NAME}"));
         (p.kind, p.name) = (Kind::Terminal, String::new());
         assert_eq!(title(&p), format!("Terminal – 123 456 789 – {APP_NAME}"));
+    }
+
+    #[test]
+    fn stored_password_is_sent_once() {
+        let new = || Stored { password: "geheim".to_string().into(), sent: false };
+        let ask = Status { phase: Phase::Password { wrong: false }, encrypted: Some(true), ..Default::default() };
+        let mut s = new();
+        assert!(s.take(&Status { phase: Phase::Connecting, ..ask.clone() }).is_none());
+        assert!(s.take(&Status { encrypted: None, ..ask.clone() }).is_none(), "noch unklar, ob verschlüsselt");
+        assert_eq!(s.take(&ask).unwrap().as_str(), "geheim");
+        assert!(s.sent && s.take(&ask).is_none(), "auch nach erneutem Verbinden nicht noch einmal");
+        assert!(new().take(&Status { phase: Phase::Password { wrong: true }, ..ask.clone() }).is_none());
+        // anderer Geräteschlüssel oder unverschlüsselt: gar nicht mehr, auch wenn der Nutzer danach zustimmt
+        for bad in [Status { key_changed: true, ..ask.clone() }, Status { encrypted: Some(false), ..ask.clone() }] {
+            let mut s = new();
+            assert!(s.take(&bad).is_none() && s.take(&ask).is_none());
+        }
     }
 
     #[test]

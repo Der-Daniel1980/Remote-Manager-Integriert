@@ -99,7 +99,9 @@ impl Side for Desk {
             return Stand::Ended("Die Verbindung wäre nicht verschlüsselt. Im Hintergrund wird sie dann nicht aufgebaut.".into());
         }
         match s.phase {
-            P::Connecting | P::WaitForImage => Stand::Connecting,
+            P::Connecting => Stand::Connecting,
+            P::WaitForImage => Stand::SignedIn,
+            P::Password { .. } if s.encrypted != Some(true) => Stand::Ended("Die Verbindung ist nicht verschlüsselt.".into()),
             P::Password { wrong } => Stand::Password { wrong },
             P::SecondFactor { wrong } => Stand::Code { wrong },
             P::WaitForAccept => Stand::Accept,
@@ -118,7 +120,7 @@ impl Side for Desk {
                 }
                 if self.kind == Kind::Terminal {
                     return match lock(&self.shell).shell.clone() {
-                        Shell::Starting => Stand::Connecting,
+                        Shell::Starting => Stand::SignedIn,
                         Shell::Running => Stand::Running,
                         Shell::Ended(code) => Stand::Ended(format!("Die Shell am Gerät wurde beendet (Rückgabewert {code}).")),
                         Shell::Failed(e) => Stand::Ended(format!("Meldung des Geräts: {e}")),
@@ -126,6 +128,8 @@ impl Side for Desk {
                 }
                 Stand::Running
             }
+            P::Failed { text, .. } if text == viewer::NOBODY => Stand::Ended(rmcore::ki::leitung::NOBODY.into()),
+            P::Failed { text, .. } if text == viewer::FORBIDDEN => Stand::Ended(rmcore::ki::leitung::FORBIDDEN.into()),
             P::Failed { title, text, .. } => Stand::Ended(if text.is_empty() { title } else { text }),
             P::Closed => Stand::Ended("Die Sitzung wurde beendet.".into()),
             P::Insecure { .. } => unreachable!("oben behandelt"),

@@ -378,6 +378,12 @@ pub struct ConnEditor {
     name_follows_host: bool,
     port: String,
     error: String,
+    /// RustDesk-Kennwort im Tresor speichern (`None`: noch nicht aus dem Tresor geholt)
+    store_password: Option<bool>,
+    /// Server, für den die Angaben zum Kennwort hier gelten
+    server_key: String,
+    password: Zeroizing<String>,
+    show_pw: bool,
 }
 
 /// Anzeige in Auswahllisten: Name, dazu SSH-Schlüssel bzw. Passwortmanager
@@ -425,10 +431,11 @@ impl ConnEditor {
     pub fn new(conn: Connection, is_new: bool) -> Self {
         let port = if conn.port > 0 { conn.port.to_string() } else { String::new() };
         let follows = is_new && conn.name.is_empty();
-        ConnEditor { original: conn.clone(), conn, is_new, tab: 0, name_follows_host: follows, port, error: String::new() }
+        ConnEditor { original: conn.clone(), conn, is_new, tab: 0, name_follows_host: follows, port, error: String::new(), store_password: None, server_key: String::new(), password: Zeroizing::default(), show_pw: false }
     }
 
     fn show(&mut self, ctx: &egui::Context, data: &VaultData) -> Outcome {
+        self.load_password(data);
         let title = if self.is_new { "Neue Verbindung".to_string() } else { format!("Verbindung bearbeiten – {}", self.conn.name) };
         modal(ctx, "conn", 680.0, &title, |ui| {
             // für RustDesk gibt es keine eigenen Einstellungen
@@ -459,14 +466,49 @@ impl ConnEditor {
                     out = Outcome::Close;
                 }
                 if ui.button("Speichern & verbinden").aid("btnConnSaveConnect").clicked() {
-                    out = self.validate(true);
+                    out = self.validate(data, true);
                 }
                 if primary_button(ui, "Speichern").aid("btnConnSave").clicked() {
-                    out = self.validate(false);
+                    out = self.validate(data, false);
                 }
             });
             out
         })
+    }
+
+    fn load_password(&mut self, data: &VaultData) {
+        // Kommt während des Bearbeitens ein anderer Server herein (Abgleich), gilt das Kennwort dort nicht
+        if self.store_password.is_none() || self.server_key != data.rustdesk_session.key {
+            self.server_key = data.rustdesk_session.key.clone();
+            self.password = Zeroizing::new(data.rustdesk_password(&self.conn).unwrap_or_default().to_string());
+            self.store_password = Some(!self.password.is_empty());
+        }
+    }
+
+    /// „Kennwort im Tresor speichern“; anfangs aus
+    fn stored_password(&mut self, ui: &mut egui::Ui, data: &VaultData, w: f32) {
+        let mut on = self.store_password == Some(true);
+        let may = data.rustdesk_session.is_set();
+        if ui.add_enabled(may, egui::Checkbox::new(&mut on, "Kennwort im Tresor speichern")).aid("chkStorePassword").changed() {
+            self.store_password = Some(on);
+            self.password = Zeroizing::default();
+        }
+        if !may {
+            hint(ui, "Das Kennwort wird beim Verbinden abgefragt. Speichern geht, sobald in den Einstellungen unter „RustDesk“ der eigene Server eingetragen ist.");
+            return;
+        }
+        if on {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(line_edit(&mut self.password).password(!self.show_pw).hint_text("Kennwort des Geräts").desired_width(w - 38.0)).secret().aid("txtConnPassword");
+                if icon_button(ui, Icon::Eye, if self.show_pw { "Kennwort verbergen" } else { "Kennwort anzeigen" }).aid("btnShowConnPassword").clicked() {
+                    self.show_pw = !self.show_pw;
+                }
+            });
+            hint(ui, "Das feste Kennwort des Geräts, verschlüsselt im Tresor und mit ihm abgeglichen. Einmalkennwörter passen hier nicht: Sie gelten nur für eine Verbindung.");
+        } else {
+            hint(ui, "Das Kennwort wird beim Verbinden abgefragt und nicht gespeichert, oder jemand nimmt die Verbindung am Gerät an.");
+        }
     }
 
     fn general(&mut self, ui: &mut egui::Ui, data: &VaultData) -> Outcome {
@@ -508,6 +550,10 @@ impl ConnEditor {
                 if r.changed() && self.name_follows_host {
                     self.conn.name = self.conn.host.trim().to_string();
                 }
+                if r.changed() && rustdesk {
+                    // Das Kennwort des bisherigen Geräts darf nicht aus Versehen beim neuen landen
+                    self.password = Zeroizing::default();
+                }
             });
             if !rustdesk {
                 labeled(ui, "Port", 110.0, |ui| {
@@ -540,8 +586,7 @@ impl ConnEditor {
         });
         labeled(ui, "Anmeldung", w, |ui| {
             if rustdesk {
-                ui.label("Das Kennwort wird beim Verbinden abgefragt und nicht gespeichert – oder die Verbindung wird am Gerät bestätigt.");
-                return;
+                return self.stored_password(ui, data, w);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -560,7 +605,8 @@ impl ConnEditor {
         out
     }
 
-    fn validate(&mut self, connect: bool) -> Outcome {
+    fn validate(&mut self, data: &VaultData, connect: bool) -> Outcome {
+        self.load_password(data);
         let rustdesk = self.conn.is_rustdesk();
         self.conn.host = if rustdesk { clean_rustdesk_id(&self.conn.host) } else { self.conn.host.trim().to_string() };
         if let Some(p) = target_problem(&self.conn.kind, &self.conn.host) {
@@ -570,6 +616,27 @@ impl ConnEditor {
         }
         if rustdesk {
             self.conn.credential_id = CRED_DEFAULT.into();
+            let store = self.store_password == Some(true);
+            let problem = if !store {
+                None
+            } else if self.password.is_empty() {
+                Some("Bitte das Kennwort eingeben oder den Haken bei „Kennwort im Tresor speichern“ entfernen.")
+            } else if self.password.chars().count() > MOST_PASSWORD {
+                Some("Das Kennwort ist zu lang.")
+            } else if rmcore::session::id_problem(&self.conn.host).is_some() {
+                Some("Mit dieser ID öffnet sich der installierte RustDesk-Client. Er bekommt kein Kennwort, daher lässt es sich hier nicht speichern.")
+            } else {
+                None
+            };
+            if let Some(p) = problem {
+                self.error = p.into();
+                return Outcome::Keep;
+            }
+            // Unverändert bleibt es, wie es ist, auch wenn es zu einem anderen Server gehört als dem gerade eingestellten
+            let now = if store { self.password.as_str() } else { "" };
+            if data.rustdesk_password(&self.conn).unwrap_or_default() != now {
+                self.conn.set_rustdesk_password(&data.rustdesk_session.key, now);
+            }
         }
         let p = self.port.trim();
         let port: u16 = if p.is_empty() || rustdesk {
@@ -2098,7 +2165,7 @@ mod tests {
         let rdp_ask = |what: rmcore::freerdp::Question| {
             let conn = data.connections[0].clone();
             let opts = options::Resolved::new(&data, &conn);
-            let job = rmcore::launch::Job { conn, cred: None, opts, cleanup: String::new(), launch_mode: String::new(), action: Default::default(), session: Default::default() };
+            let job = rmcore::launch::Job { conn, cred: None, opts, cleanup: String::new(), launch_mode: String::new(), action: Default::default(), session: Default::default(), password: Default::default() };
             Dialog::RdpAsk(Box::new(RdpAsk::new(rmcore::launch::Ask { job, what })))
         };
         let changed = rmcore::freerdp::Question::Certificate { fingerprint: vec!["a8"; 32].join(":"), store: PathBuf::new() };
@@ -2162,6 +2229,55 @@ mod tests {
     /// Tippen und Enter schickt eine Eingabe ab (das Feld hat von allein den Fokus)
     /// Anmeldung am RustDesk-Server mit allem, was dazugehört, gegen einen Testserver auf diesem Rechner (siehe `free_server_live` in tests/rustdesk.rs).
     /// Es öffnet sich der Standardbrowser.
+    /// RustDesk-Kennwort: gespeichert nur auf Wunsch, und ein anderes Gerät bekommt es nie
+    #[test]
+    fn stores_a_rustdesk_password_only_on_request() {
+        let mut data = VaultData::default();
+        data.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "KEY=".into(), ..Default::default() };
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        let edit = |data: &VaultData, c: &Connection, f: &dyn Fn(&mut ConnEditor)| {
+            let mut e = ConnEditor::new(c.clone(), false);
+            e.load_password(data);
+            f(&mut e);
+            match e.validate(data, false) {
+                Outcome::SaveConnection { conn, .. } => Ok(conn),
+                _ => Err(e.error),
+            }
+        };
+        let c = edit(&data, &c, &|_| {}).unwrap();
+        assert!(c.options.is_empty(), "anfangs nicht gespeichert");
+        assert!(edit(&data, &c, &|e| e.store_password = Some(true)).unwrap_err().contains("Kennwort eingeben"));
+        let c = edit(&data, &c, &|e| (e.store_password, e.password) = (Some(true), "geheim".to_string().into())).unwrap();
+        assert_eq!(data.rustdesk_password(&c), Some("geheim"));
+        // nur umbenannt: bleibt
+        let same = edit(&data, &c, &|e| e.conn.name = "Anders".into()).unwrap();
+        assert_eq!(same.options, c.options);
+        // Art hin und zurück: gilt weiter, was im Fenster steht
+        let back = edit(&data, &c, &|e| e.conn.options.clear()).unwrap();
+        assert_eq!(data.rustdesk_password(&back), Some("geheim"));
+        // andere ID, Haken weg, andere Art: entfernt
+        for f in [
+            &(|e: &mut ConnEditor| (e.conn.host, e.store_password) = ("987654321".into(), Some(false))) as &dyn Fn(&mut ConnEditor),
+            &|e| e.store_password = Some(false),
+            &|e| e.conn.kind = SSH.into(),
+        ] {
+            assert!(edit(&data, &c, f).unwrap().options.is_empty());
+        }
+        // Geräte, die der installierte Client öffnet, bekommen keins
+        assert!(edit(&data, &c, &|e| e.conn.host = "10.0.0.1".into()).unwrap_err().contains("installierte"));
+        // während des Bearbeitens kommt ein anderer Server herein: nicht an ihn binden
+        let mut e = ConnEditor::new(c.clone(), false);
+        e.load_password(&data);
+        let mut other = data.clone();
+        other.rustdesk_session.key = "ANDERER=".into();
+        assert!(matches!(e.validate(&other, false), Outcome::SaveConnection { conn, .. } if conn.options == c.options));
+        // ein anderer Server ist eingestellt: weder anzeigen noch still wegwerfen
+        data.rustdesk_session.key = "ANDERER=".into();
+        assert!(data.rustdesk_password(&c).is_none());
+        assert_eq!(edit(&data, &c, &|e| e.conn.name = "Anders".into()).unwrap().options, c.options);
+    }
+
     #[test]
     #[ignore]
     fn rustdesk_login_live() {

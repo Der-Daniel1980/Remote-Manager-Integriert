@@ -1,13 +1,14 @@
 //! Eingebaute RustDesk-Sitzung (docs/KERN.md): Serverangaben prüfen und das Sitzungsfenster als eigenen Prozess dieses Programms
 //! starten (`remote-manager-integriert --session`). Eigener Prozess, damit die Bilddaten einer fremden Gegenstelle nie in dem
 //! Prozess ankommen, der den entsperrten Tresor hält – und damit Sitzungen offen bleiben, wenn das Hauptfenster geschlossen wird.
-//! Die Angaben gehen über die Standardeingabe, nicht über die Befehlszeile; ein Kennwort ist nie dabei, das fragt das Fenster.
+//! Die Angaben, auch ein im Tresor gespeichertes Kennwort, gehen über die Standardeingabe, nie über die Befehlszeile.
 
 use crate::rustdesk::Action;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
 
 /// Schalter, mit dem das Programm als Sitzungsfenster startet
 pub const SWITCH: &str = "--session";
@@ -96,23 +97,26 @@ impl Kind {
     }
 }
 
-/// Was das Sitzungsfenster wissen muss
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Was das Sitzungsfenster wissen muss. Absichtlich ohne `Debug`, damit das Kennwort in keiner Ausgabe landet
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Params {
     pub kind: Kind,
     pub id: String,
     /// Name der Verbindung für die Titelzeile
     pub name: String,
     pub server: SessionServer,
+    /// im Tresor gespeichertes Kennwort; leer = fragen
+    pub password: Zeroizing<String>,
 }
 
 impl Params {
-    pub(crate) fn to_json(&self) -> String {
+    pub(crate) fn to_json(&self) -> Zeroizing<String> {
         let s = &self.server;
-        serde_json::json!({
-            "kind": self.kind.name(), "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay
-        })
-        .to_string()
+        let v = serde_json::json!({
+            "kind": self.kind.name(), "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay,
+            "password": self.password.as_str()
+        });
+        Zeroizing::new(v.to_string())
     }
 
     pub fn from_json(text: &str) -> Option<Params> {
@@ -121,13 +125,13 @@ impl Params {
         let server = SessionServer { address: t("address"), relay: t("relay"), key: t("key"), always_relay: v["always_relay"] == true }.check().ok()?;
         // unbekannte Art: lieber gar kein Fenster als das falsche
         let kind = if v["kind"].is_null() { Kind::Screen } else { Kind::ALL.iter().find(|k| v["kind"] == k.1)?.0 };
-        let p = Params { kind, id: t("id"), name: t("name"), server };
+        let p = Params { kind, id: t("id"), name: t("name"), server, password: Zeroizing::new(t("password")) };
         (p.server.is_set() && id_problem(&p.id).is_none()).then_some(p)
     }
 
     /// Im Sitzungsprozess: Angaben von der Standardeingabe
     pub fn read() -> Option<Params> {
-        let mut text = String::new();
+        let mut text = Zeroizing::new(String::new());
         std::io::stdin().take(64 * 1024).read_to_string(&mut text).ok()?;
         Self::from_json(&text)
     }
@@ -225,14 +229,13 @@ mod tests {
     fn params_round_trip() {
         let mut s = server("rd.example", "", KEY);
         s.always_relay = true;
-        let p = Params { kind: Kind::Screen, id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s };
+        let p = Params { kind: Kind::Screen, id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s, password: " \"ä\\ ".to_string().into() };
         for (kind, _) in Kind::ALL {
             let p = Params { kind, ..p.clone() };
-            assert_eq!(Params::from_json(&p.to_json()).unwrap(), p);
+            assert!(Params::from_json(&p.to_json()).unwrap() == p);
         }
-        assert_eq!(Params::from_json(&p.to_json().replace("\"kind\":\"screen\",", "")).unwrap(), p);
+        assert!(Params::from_json(&p.to_json().replace("\"kind\":\"screen\",", "")).unwrap() == p);
         assert!(Params::from_json(&p.to_json().replace("\"screen\"", "\"tunnel\"")).is_none());
-        assert!(!p.to_json().to_lowercase().contains("password"));
         for id in ["", "12", "1@public", "10.0.0.1", "-abc", "123456789/r"] {
             assert!(Params::from_json(&Params { id: id.into(), ..p.clone() }.to_json()).is_none(), "{id}");
         }

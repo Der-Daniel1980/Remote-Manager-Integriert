@@ -267,7 +267,8 @@ impl App {
                 self.search.clear();
             }
         }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // Verbraucht, sonst verbände dasselbe Enter als Tastenkürzel gleich noch einmal
+        if r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             if self.selected.is_empty() {
                 self.select_first_hit();
             }
@@ -757,7 +758,7 @@ impl App {
             let (top, below) = if recent && !c.group.is_empty() {
                 (pretty_path(&c.group), String::new())
             } else if c.is_rustdesk() {
-                ("fragt nach Kennwort".to_string(), String::new())
+                (if data.rustdesk_password(c).is_some() { "Kennwort gespeichert" } else { "fragt nach Kennwort" }.to_string(), String::new())
             } else if c.credential_id == CRED_NONE {
                 ("fragt nach Anmeldung".to_string(), String::new())
             } else if let Some(k) = cred {
@@ -771,7 +772,7 @@ impl App {
         }
 
         resp.widget_info(|| {
-            let login = if c.is_rustdesk() { "nachfragen".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
+            let login = if data.rustdesk_password(c).is_some() { "Kennwort gespeichert".to_string() } else if c.is_rustdesk() { "nachfragen".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
             let folder = if c.group.is_empty() { "–" } else { c.group.as_str() };
             let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}", c.name, c.host_display(), c.kind);
             egui::WidgetInfo::labeled(egui::Role::Button, true, text)
@@ -868,6 +869,11 @@ impl App {
             act = Some(Act::Menu("copy-host", None));
         }
         match data.resolve_credential(c) {
+            _ if data.rustdesk_password(c).is_some() => {
+                if detail(ui, "Kennwort", "••••••••", Some("Kennwort kopieren (30 s, nicht im Verlauf)")) {
+                    act = Some(Act::Menu("copy-pw", None));
+                }
+            }
             _ if c.is_rustdesk() => {
                 detail(ui, "Anmeldung", "Kennwort wird beim Verbinden abgefragt, oder das Gerät bestätigt", None);
             }
@@ -1452,6 +1458,94 @@ mod tests {
         assert!(hub.handle(ME, "list_connections", &json!({})).unwrap_err().contains("locked"));
     }
 
+    /// Mehreres zusammen angefragt: eine Karte zum Anhaken, ein Kennwort, und gespeichert wird es nur mit Haken
+    #[test]
+    #[cfg(all(ki_kern, feature = "rustdesk"))]
+    fn claude_asks_once_for_everything() {
+        use rmcore::ki::hub::Zustand;
+        use rmcore::ki::leitung::{Antwort, Meldung, Order, Stand, Start};
+        use rmcore::ki::{Art, Recht};
+        use std::io::{BufRead, BufReader, Write};
+        let mut ui = Ui::new();
+        if !rmcore::session::available() {
+            return;
+        }
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        {
+            let d = &mut ui.app.vault.as_mut().unwrap().data;
+            d.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "KEY=".into(), ..Default::default() };
+            d.connections.push(c.clone());
+        }
+        const ME: &str = "0123456789abcdef";
+        let hub = ui.app.ki.hub().clone();
+        hub.hello(ME, "claude-code");
+        ui.click_text("Claude-Zugriff");
+        ui.claude_switch();
+        ui.click_text("Schließen");
+        ui.app.ki_release(&c, true);
+        ui.frames(2);
+        for keep in [false, true] {
+            let (h, id) = (hub.clone(), c.id.clone());
+            let t = std::thread::spawn(move || h.handle(ME, "open_session", &serde_json::json!({"connection": id, "purpose": "Nachsehen", "modes": ["screen", "terminal", "files"]})));
+            let asking = || hub.views().iter().filter(|v| v.state == Zustand::Ask).count();
+            (0..400).find(|_| (asking() == 3).then_some(()).or_else(|| Some(std::thread::sleep(Duration::from_millis(5))).filter(|_| false)).is_some()).expect("Fragen");
+            ui.frames(2);
+            assert_eq!(ui.all_text("Claude möchte auf „Werkstatt“ zugreifen").len(), 1, "eine Karte für alles");
+            std::thread::sleep(Duration::from_millis(1300));
+            // Nichts ist vorab angehakt, und ohne Haken lässt sich nichts erlauben
+            ui.click_text("nur vom Gerät holen");
+            ui.click_text("Ausgewählte erlauben");
+            assert_eq!(asking(), 3);
+            ui.click_text("Bild, Maus und Tastatur");
+            ui.click_text("Dateien lesen und schreiben");
+            ui.click_text("nur vom Gerät holen");
+            ui.click_text("Ausgewählte erlauben");
+            let now = |art: Art| hub.views().into_iter().filter(|v| v.art == art).max_by_key(|v| v.id).unwrap();
+            assert!(now(Art::Screen).right == Recht::Control && now(Art::Files).right == Recht::View && matches!(now(Art::Terminal).state, Zustand::Ended(_)));
+            for id in [now(Art::Screen).id, now(Art::Files).id] {
+                let ((input, to), (from, mut out)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+                std::thread::spawn(move || {
+                    let mut say = |s: Stand| writeln!(out, "{}", Meldung::Stand(s).to_line()).unwrap();
+                    for l in BufReader::new(input).lines().map_while(Result::ok) {
+                        match Order::from_line(&l) {
+                            Some(Order::Answer(Antwort::Password(p))) => say(if p.as_str() == "geheim" { Stand::Running } else { Stand::Password { wrong: true } }),
+                            Some(_) => {}
+                            None => say(Stand::Password { wrong: false }),
+                        }
+                    }
+                });
+                hub.attach_pipes(id, &Start::Rdp(Default::default()), Box::new(to), Box::new(BufReader::new(from)), Box::new(()));
+            }
+            let until = |ui: &mut Ui, text: &str, n: usize| {
+                for _ in 0..200 {
+                    if ui.all_text(text).len() == n {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("„{text}“ nicht {n}-mal zu sehen");
+            };
+            until(&mut ui, "Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):", 1);
+            if keep {
+                ui.click_text("Im Tresor speichern");
+            }
+            ui.click_text("Kennwort");
+            ui.text("geheim");
+            ui.key(Key::Enter, Modifiers::NONE);
+            until(&mut ui, "Zusehen", 2);
+            assert_eq!(t.join().unwrap().unwrap().text.matches(": ready").count(), 2);
+            ui.frames(2);
+            assert_eq!(ui.app.data().rustdesk_password(ui.app.data().connections.last().unwrap()), keep.then_some("geheim"));
+            hub.views().iter().for_each(|v| hub.stop(v.id));
+            // sonst gälte die Ablehnung des Terminals auch für den zweiten Durchgang
+            hub.forget_refusals();
+        }
+        // Gesperrt und wieder offen steht es in der Datei
+        let path = ui.app.vault_path.clone();
+        assert!(!std::fs::read(&path).unwrap().windows(6).any(|w| w == b"geheim"), "nur verschlüsselt");
+    }
+
     /// Zusehen: nur auf Klick, nur ansehen, und das Bild ist mit der Sitzung weg
     #[test]
     #[cfg(ki_kern)]
@@ -1726,6 +1820,15 @@ mod tests {
         let rect = ui.ctx.read_response(egui::Id::unique(("verbindung", &id))).unwrap().rect;
         assert_eq!(twice(&mut ui, egui::pos2(rect.right() - 60.0, rect.center().y)), 1, "Doppelklick auf den Knopf");
         assert_eq!(ui.selected(), ["Alpha"]);
+        // Enter in der Suche: Zwei Starts wären auch zwei Anmeldungen mit demselben gespeicherten Kennwort.
+        // Gezählt wird, was auf den Passwortmanager wartet; eine Meldung würde den zweiten Start verdecken.
+        let p = rmcore::pm::Provider::Passbolt;
+        ui.app.vault.as_mut().unwrap().data.credentials.iter_mut().for_each(|c| c.source = p.source().into());
+        ui.app.pm_unlocking.insert(p);
+        ui.text("alpha");
+        ui.key(Key::Enter, Modifiers::NONE);
+        ui.frames(2);
+        assert_eq!(ui.app.pm_waiting.get(&p).map(Vec::len), Some(1), "Enter in der Suche");
     }
 
     /// Startbildschirm ohne eigenen Tresor; gezeichnet wird das ganze Programm

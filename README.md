@@ -14,7 +14,7 @@ nicht mit ihnen verbunden. Es gibt zwei Setups, **mit und ohne RustDesk**, aus d
 | Auswahl für alle RDP-Verbindungen | links unten „RDP mit …“ oder Einstellungen → RDP; ohne mstsc automatisch IronRDP | ebenso; ohne FreeRDP automatisch IronRDP |
 | SSH | OpenSSH im Windows Terminal | OpenSSH in Konsole (neuer Tab), sonst x-terminal-emulator/gnome-terminal/xterm |
 | RustDesk | eigene Fenster für Fernsteuerung, Dateien und Terminal, ohne installiertes RustDesk | ebenso (x86_64; Fernsteuerung unter Wayland über XWayland) |
-| Kennwort/Passphrase | SSH_ASKPASS, je höchstens einmal; bei RustDesk fragt das Sitzungsfenster | ebenso; bei RDP fragt das Programm, wenn kein Kennwort gespeichert ist |
+| Kennwort/Passphrase | SSH_ASKPASS, je höchstens einmal; bei RustDesk aus dem Tresor, sonst fragt das Sitzungsfenster | ebenso; bei RDP fragt das Programm, wenn kein Kennwort gespeichert ist |
 | Automatisch entsperren | DPAPI (Windows-Konto) | Secret Service – KWallet / GNOME Keyring (`secret-tool`) |
 | Ablage | `%APPDATA%\RemoteManagerIntegriert\vault.rmv` | `~/.config/remote-manager-integriert/vault.rmv` |
 
@@ -61,7 +61,7 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
   eigene ID und Einmalkennwort. Wer kein Kennwort hat, fragt an: Ein Fenster bietet „Annehmen“ und „Ablehnen“, danach „Trennen“. Voraussetzung ist der eigene
   Server unter „Einstellungen → RustDesk“. Das geht, solange der Remote Manager läuft; Dateien und Terminal werden nicht freigegeben ([docs/KERN.md](docs/KERN.md)).
 - **Claude-Zugriff** (links unten, anfangs aus): Claude darf einzeln freigegebene Geräte im Hintergrund ansehen und bedienen, ohne deine Maus und Tastatur. Vor
-  jeder Sitzung fragt das Hauptfenster, danach steht dort, was Claude tut, mit „Beenden“ und „Zusehen“ (Fenster mit dem Bild, das Claude gerade sieht). Einrichtung, Sicherheit und Grenzen: [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md).
+  jeder Sitzung fragt das Hauptfenster (Bild, Terminal und Dateien auf Wunsch zusammen, mit Haken je Art), danach steht dort, was Claude tut, mit „Beenden“ und „Zusehen“ (Fenster mit dem Bild, das Claude gerade sieht). Einrichtung, Sicherheit und Grenzen: [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md).
 - **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick. Beides öffnet eigene Fenster.
 - **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
 - **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
@@ -95,7 +95,12 @@ Leerzeichen).
 **Verbinden** öffnet ein eigenes Sitzungsfenster. Vorher einmal unter „Einstellungen → RustDesk“ den **eigenen** Server eintragen:
 Adresse, öffentlicher Schlüssel und, falls abweichend, die Relay-Adresse. Die öffentlichen RustDesk-Server werden nie benutzt.
 
-- Das Kennwort fragt das Fenster ab. Es wird nicht gespeichert und steht nie auf einer Befehlszeile oder in einem Protokoll.
+- Das Kennwort fragt das Fenster ab und behält es nur für diese Sitzung. Auf Wunsch steht das **feste Kennwort** des Geräts verschlüsselt im Tresor:
+  „Verbindung bearbeiten → Kennwort im Tresor speichern“, anfangs aus. Es gilt für Bild, Dateien und Terminal, wird mit dem Tresor abgeglichen und gehört zu genau
+  dieser ID und diesem Server: Ändert sich eins davon, wird wieder gefragt.
+- Das gespeicherte Kennwort geht je Fenster einmal von selbst an das Gerät. Ist es falsch, fragt das Fenster. Bei geändertem Geräteschlüssel oder ohne
+  Verschlüsselung geht es gar nicht hinaus. Es steht nie auf einer Befehlszeile, in einem Protokoll oder in der Ausgabe der Kommandozeile. Einmalkennwörter
+  gelten in RustDesk nur für eine Verbindung und lohnen das Speichern nicht.
 - Oben: Zustand der Verbindung (verschlüsselt, direkt oder über Relay, Verzögerung), Bildgröße („Eingepasst“ oder 50 bis 300 %, 100 % = 1:1), bei mehreren Bildschirmen die Auswahl 1, 2, …, „Strg+Alt+Entf“, gemeinsame Zwischenablage, Vollbild, „Trennen“.
 - **Vollbild:** Die Leiste blendet sich nach drei Sekunden aus. Der kleine Griff in der Mitte des oberen Rands holt sie zurück, dort lässt sich das
   Vollbild auch beenden oder das Fenster minimieren.
@@ -300,7 +305,7 @@ Knöpfe „Ja“ und „Nein“.
 | Seitenleiste | `treeAll`, `treeRecent`, `treeLoose` (ohne Ordner), `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
 | Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …` |
 | Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
-| Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
+| Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `chkStorePassword`, `txtConnPassword` und `btnShowConnPassword` (nur RustDesk), `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Einstellungen, Reiter RDP | `optRdpSystem`, `optRdpBuiltin`, `cmbDefaultCredentialRdp`, `btnApply` |
 | Einstellungen, Reiter RustDesk | `chkUseRustDesk` (ausgeschaltet gibt es die übrigen Felder nicht), `txtRustDeskServer`, `chkRustDeskHttp`, `btnRustDeskLogin` (bei mehreren Anmeldediensten `btnRustDeskLogin:<Dienst>`), `btnRustDeskLoginCancel`, `btnRustDeskLoginForm`, `txtRustDeskUser`, `txtRustDeskPassword`, `btnRustDeskPasswordLogin`, `lblRustDeskLogin`, `txtRustDeskToken`, `txtRustDeskIdServer`, `txtRustDeskRelay`, `txtRustDeskKey`, `chkRustDeskRelay`, `txtRustDeskClient`, `btnApply` |
 | Sitzungsfenster (eigener Prozess) | `lblSessionState`, `cmbZoom`, `optDisplay1` … `optDisplay4` (ab fünf Bildschirmen `cmbDisplay`), `btnCtrlAltDel`, `chkClipboard`, `btnFullscreen`, `btnDisconnect`; im Vollbild zusätzlich `btnMinimize` und bei eingeklappter Leiste `btnShowBar`; Anmeldung: `txtRemotePassword` bzw. `txtRemoteCode`, `btnLogin`, `btnCancel`; Fehler: `btnReconnect`, `btnRelay`, `btnClose`; unverschlüsselt: `btnInsecure`, `btnCancel`; anderer Schlüssel: `lblOldKey`, `lblNewKey`, `btnTrustKey`, `btnCancel`; am Gerät angenommen: `btnContinue`; Windows-Sitzung wählen: `optSession<Nummer>`, `btnCancel`. Anmeldung und Rückfragen sind in den beiden folgenden Fenstern dieselben |

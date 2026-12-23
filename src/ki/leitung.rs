@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
+/// Gründe für das Ende, die auch Claude erfahren darf: Sie enthalten nichts vom Gerät und helfen weiter. Mit dem Kennwort haben sie nichts zu tun.
+pub const FORBIDDEN: &str = "Die Einstellungen von RustDesk am Gerät erlauben das nicht.";
+pub const NOBODY: &str = "Am Gerät ist gerade niemand angemeldet. Terminal und Dateien gehen erst, wenn dort ein Benutzer angemeldet ist. Das Bild geht auch so.";
+
 /// Erste Zeile: womit verbinden?
 pub enum Start {
     Rdp(rdpsession::Params),
@@ -17,7 +21,7 @@ impl Start {
     pub fn to_line(&self) -> Zeroizing<String> {
         Zeroizing::new(match self {
             Start::Rdp(p) => format!("{{\"rdp\":{}}}", p.to_json().as_str()),
-            Start::RustDesk { params, exchange } => format!("{{\"rustdesk\":{},\"exchange\":{}}}", params.to_json(), json!(exchange.to_string_lossy())),
+            Start::RustDesk { params, exchange } => format!("{{\"rustdesk\":{},\"exchange\":{}}}", params.to_json().as_str(), json!(exchange.to_string_lossy())),
         })
     }
 
@@ -104,6 +108,8 @@ pub enum Stand {
     Login { user: String, error: String },
     /// Am Gerät muss jemand zustimmen
     Accept,
+    /// Angemeldet, aber noch ohne Bild bzw. Shell
+    SignedIn,
     Running,
     Ended(String),
 }
@@ -123,6 +129,7 @@ impl Stand {
             Stand::Certificate { host, fingerprint, changed, reason } => json!({ "is": "certificate", "host": host, "fingerprint": fingerprint, "changed": changed, "reason": reason }),
             Stand::Login { user, error } => json!({ "is": "login", "user": user, "error": error }),
             Stand::Accept => json!({ "is": "accept" }),
+            Stand::SignedIn => json!({ "is": "signed-in" }),
             Stand::Running => json!({ "is": "running" }),
             Stand::Ended(text) => json!({ "is": "ended", "text": text }),
         }
@@ -140,6 +147,7 @@ impl Stand {
             "certificate" => Stand::Certificate { host: t("host"), fingerprint: t("fingerprint"), changed: yes("changed"), reason: t("reason") },
             "login" => Stand::Login { user: t("user"), error: t("error") },
             "accept" => Stand::Accept,
+            "signed-in" => Stand::SignedIn,
             "running" => Stand::Running,
             "ended" => Stand::Ended(t("text")),
             _ => return None,
@@ -236,6 +244,7 @@ mod tests {
         }
         for s in [
             Stand::Connecting,
+            Stand::SignedIn,
             Stand::Password { wrong: true },
             Stand::Choose(vec![(1, "a".into())]),
             Stand::Certificate { host: "h".into(), fingerprint: "00:11".into(), changed: true, reason: "r".into() },
