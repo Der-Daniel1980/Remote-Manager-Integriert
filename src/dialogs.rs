@@ -1125,6 +1125,7 @@ struct RdLogin {
     choices: Vec<String>,
     /// Anmeldung im Browser läuft (sonst mit Kennwort)
     browser: bool,
+    url: LoginUrl,
     /// Felder für Benutzername und Kennwort sind aufgeklappt
     form: bool,
     user: String,
@@ -1149,7 +1150,7 @@ impl RdLogin {
         }
         let slot: Arc<Mutex<Option<Result<RdStep, String>>>> = Arc::default();
         l.running = Some(slot.clone());
-        let (cancel, ctx) = (l.cancel.clone(), ctx.clone());
+        let (cancel, url, ctx) = (l.cancel.clone(), l.url.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = (|| {
                 let provider = match how {
@@ -1171,7 +1172,7 @@ impl RdLogin {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("abgebrochen".into());
                 }
-                rmcore::http::open_browser(&login.url)?;
+                open_login_page(&login.url, &url, &ctx)?;
                 for _ in 0..300 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     if cancel.load(Ordering::SeqCst) {
@@ -1214,8 +1215,12 @@ impl RdLogin {
                 ui.spinner();
                 ui.label(if self.browser { "Bitte im geöffneten Browserfenster anmelden …" } else { "Anmeldung läuft …" });
                 stop = ui.button("Abbrechen").aid("btnRustDeskLoginCancel").clicked();
+                if self.browser {
+                    copy_login_url(ui, &self.url);
+                }
             });
             if self.browser {
+                error_line(ui, &self.url.lock().unwrap().problem);
                 hint(ui, "Der Browser zeigt am Ende nur „OK“. Geht es hier trotzdem nicht weiter, ist dein Konto auf dem Server vermutlich noch nicht freigeschaltet.");
             }
             if stop {
@@ -1639,6 +1644,38 @@ fn confirm_master(ui: &mut egui::Ui, data: &VaultData, master_password: &str, im
     }
 }
 
+/// Anmeldeseite eines laufenden Hintergrundauftrags
+#[derive(Default)]
+struct LoginPage {
+    /// None, solange der Server sie noch nicht genannt hat
+    url: Option<String>,
+    /// warum sich der Browser nicht öffnen ließ
+    problem: String,
+}
+
+type LoginUrl = Arc<Mutex<LoginPage>>;
+
+/// Anmeldeseite im Browser öffnen. Klappt das nicht, geht die Anmeldung trotzdem weiter: Der Dialog zeigt den Grund und bietet die Adresse
+/// zum Kopieren an. Ein Fehler ist nur eine unzulässige Adresse.
+fn open_login_page(url: &str, page: &LoginUrl, ctx: &egui::Context) -> Result<(), String> {
+    rmcore::http::check_login_url(url)?;
+    page.lock().unwrap().url = Some(url.into());
+    ctx.request_repaint();
+    if let Err(e) = rmcore::http::open_browser(url) {
+        page.lock().unwrap().problem = format!("{e}. Bitte die Adresse kopieren und selbst im Browser öffnen.");
+        ctx.request_repaint();
+    }
+    Ok(())
+}
+
+/// Ausweg, wenn sich kein Browser öffnet
+fn copy_login_url(ui: &mut egui::Ui, page: &LoginUrl) {
+    let url = page.lock().unwrap().url.clone();
+    if ui.add_enabled(url.is_some(), egui::Button::new("Adresse kopieren")).aid("btnCopyLoginUrl").on_hover_text("Kein Browserfenster? Adresse kopieren und selbst im Browser einfügen").clicked() {
+        ui.ctx().copy_text(url.unwrap_or_default());
+    }
+}
+
 // ---------------- Nextcloud verbinden / laden ----------------
 
 enum LoginState {
@@ -1656,6 +1693,7 @@ pub struct NcConnect {
     import_keys: bool,
     pub error: String,
     state: LoginState,
+    url: LoginUrl,
     result: Arc<Mutex<Option<Result<rmcore::nextcloud::LoginResult, String>>>>,
     cancel: Arc<AtomicBool>,
 }
@@ -1676,6 +1714,7 @@ impl NcConnect {
             import_keys: true,
             error: String::new(),
             state: LoginState::Idle,
+            url: LoginUrl::default(),
             result: Arc::new(Mutex::new(None)),
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -1697,11 +1736,12 @@ impl NcConnect {
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.result = Arc::new(Mutex::new(None));
-        let (result, cancel, ctx) = (self.result.clone(), self.cancel.clone(), ctx.clone());
+        self.url = LoginUrl::default();
+        let (result, cancel, url, ctx) = (self.result.clone(), self.cancel.clone(), self.url.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = (|| -> Result<rmcore::nextcloud::LoginResult, String> {
                 let ls = rmcore::nextcloud::login_start(&server)?;
-                rmcore::nextcloud::open_browser(&ls.login_url)?;
+                open_login_page(&ls.login_url, &url, &ctx)?;
                 for _ in 0..300 {
                     if cancel.load(Ordering::SeqCst) {
                         return Err("abgebrochen".into());
@@ -1760,8 +1800,12 @@ impl NcConnect {
                         ui.spinner();
                         ui.label("Bitte im geöffneten Browserfenster bei der Nextcloud anmelden und den Zugriff erlauben …");
                     });
+                    error_line(ui, &self.url.lock().unwrap().problem);
                     let mut cancel = false;
-                    footer(ui, |ui| cancel = ui.button("Abbrechen").clicked());
+                    footer(ui, |ui| {
+                        cancel = ui.button("Abbrechen").clicked();
+                        copy_login_url(ui, &self.url);
+                    });
                     if cancel {
                         self.cancel.store(true, Ordering::SeqCst);
                         self.state = LoginState::Idle;
@@ -1836,6 +1880,7 @@ pub struct OdConnect {
     import_keys: bool,
     pub error: String,
     login: OdLogin,
+    url: LoginUrl,
     result: Arc<Mutex<Option<OdLoginResult>>>,
     cancel: Arc<AtomicBool>,
 }
@@ -1861,6 +1906,7 @@ impl OdConnect {
             import_keys: true,
             error: String::new(),
             login: OdLogin::Idle,
+            url: LoginUrl::default(),
             result: Arc::new(Mutex::new(None)),
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -1868,7 +1914,7 @@ impl OdConnect {
 
     fn start_login(&mut self, ctx: &egui::Context) {
         self.error.clear();
-        let login = match onedrive::login_begin(&self.client_id, &self.tenant).and_then(|l| rmcore::http::open_browser(&l.url).map(|_| l)) {
+        let login = match onedrive::login_begin(&self.client_id, &self.tenant) {
             Ok(l) => l,
             Err(e) => {
                 self.error = e;
@@ -1876,12 +1922,13 @@ impl OdConnect {
             }
         };
         self.login = OdLogin::Waiting;
+        self.url = LoginUrl::default();
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.result = Arc::new(Mutex::new(None));
-        let (result, cancel, ctx) = (self.result.clone(), self.cancel.clone(), ctx.clone());
+        let (result, cancel, url, ctx) = (self.result.clone(), self.cancel.clone(), self.url.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = login.wait(&cancel).map(|t| {
+            let res = open_login_page(&login.url, &url, &ctx).and_then(|_| login.wait(&cancel)).map(|t| {
                 let account = onedrive::account_name(&t.access).unwrap_or_default();
                 (t, account)
             });
@@ -1912,8 +1959,12 @@ impl OdConnect {
                     ui.spinner();
                     ui.label("Bitte im geöffneten Browserfenster bei Microsoft anmelden und den Zugriff erlauben …");
                 });
+                error_line(ui, &self.url.lock().unwrap().problem);
                 let mut cancel = false;
-                footer(ui, |ui| cancel = ui.button("Abbrechen").clicked());
+                footer(ui, |ui| {
+                    cancel = ui.button("Abbrechen").clicked();
+                    copy_login_url(ui, &self.url);
+                });
                 if cancel {
                     self.cancel.store(true, Ordering::SeqCst);
                     self.login = OdLogin::Idle;

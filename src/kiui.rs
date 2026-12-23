@@ -411,7 +411,10 @@ impl App {
             if !path.exists() {
                 self.message("Protokoll", "Es gibt noch keine Einträge.");
             } else {
-                let _ = std::process::Command::new(if cfg!(windows) { "notepad" } else { "xdg-open" }).arg(path).spawn();
+                #[cfg(windows)]
+                let _ = std::process::Command::new("notepad").arg(path).spawn();
+                #[cfg(not(windows))]
+                let _ = rmcore::platform::xdg_open(path.as_os_str(), std::time::Duration::ZERO);
             }
         }
         if close {

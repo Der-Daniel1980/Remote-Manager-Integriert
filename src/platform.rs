@@ -488,6 +488,53 @@ mod unix {
         }
     }
 
+    /// Welche `KDE_SESSION_VERSION` `xdg-open` braucht. None: nichts zu ergänzen.
+    /// Fehlt sie in einer KDE-Sitzung (Start aus einem Programm, das die Umgebung nicht ganz weitergibt), ruft `xdg-open` das
+    /// `kfmclient` aus KDE 3 auf. Das gibt es nicht mehr: Es öffnet sich nichts, und trotzdem meldet `xdg-open` Erfolg.
+    fn missing_kde_version(desktop: &str, version: &str, installed: impl Fn(&str) -> bool) -> Option<&'static str> {
+        if !version.is_empty() || !desktop.split(':').any(|d| d == "KDE") {
+            return None;
+        }
+        [("kde-open", "6"), ("kde-open5", "5")].into_iter().find(|(program, _)| installed(program)).map(|(_, v)| v)
+    }
+
+    /// Datei, Ordner oder Adresse mit dem Standardprogramm öffnen. Wartet höchstens `wait` darauf, ob `xdg-open` einen Fehler meldet;
+    /// läuft es dann noch (manche Browser bleiben daran hängen), gilt das als geöffnet.
+    pub fn xdg_open(target: &std::ffi::OsStr, wait: std::time::Duration) -> Result<(), String> {
+        let env = |name| std::env::var(name).unwrap_or_default();
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(v) = missing_kde_version(&env("XDG_CURRENT_DESKTOP"), &env("KDE_SESSION_VERSION"), |p| crate::launch::find_in_path(p).is_some()) {
+            cmd.env("KDE_SESSION_VERSION", v).env("KDE_FULL_SESSION", "true");
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("xdg-open: {e}"))?;
+        let end = std::time::Instant::now() + wait;
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) if s.success() => return Ok(()),
+                Ok(Some(s)) => return Err(format!("xdg-open meldet einen Fehler ({s})")),
+                Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
+                _ => break,
+            }
+        }
+        // abholen, sobald es endet, sonst bliebe ein Zombie-Prozess
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn kde_version_for_xdg_open() {
+        let plasma6 = |p: &str| p == "kde-open" || p == "kde-open5";
+        assert_eq!(missing_kde_version("KDE", "", plasma6), Some("6"));
+        assert_eq!(missing_kde_version("ubuntu:KDE", "", |p| p == "kde-open5"), Some("5"));
+        // vorhandene Angabe, andere Oberfläche und fehlendes Programm: nichts ändern
+        assert_eq!(missing_kde_version("KDE", "6", plasma6), None);
+        assert_eq!(missing_kde_version("GNOME", "", plasma6), None);
+        assert_eq!(missing_kde_version("", "", plasma6), None);
+        assert_eq!(missing_kde_version("KDE", "", |_| false), None);
+    }
+
     pub fn secret_tool_available() -> bool {
         Command::new("secret-tool").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
     }

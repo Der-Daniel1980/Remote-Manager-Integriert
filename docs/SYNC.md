@@ -100,7 +100,8 @@ Nur `https://` zulassen (Ausnahme `http://localhost`/`http://127.0.0.1` für Tes
 
 ### 4.2 Anmeldung (Nextcloud Login Flow v2)
 1. `POST {Server}/index.php/login/v2` (Header `User-Agent: RemoteManagerIntegriert`) → JSON `{"poll":{"token":"…","endpoint":"…"},"login":"…"}`.
-2. `login`-URL im Browser öffnen.
+2. `login`-URL im Browser öffnen (Linux: `xdg-open`; fehlt in einer KDE-Sitzung `KDE_SESSION_VERSION`, ergänzt sie das Programm). Der Dialog
+   bietet die Adresse zusätzlich zum Kopieren an.
 3. Alle 2 s `POST {endpoint}` mit Formular `token=<token>` (Content-Type `application/x-www-form-urlencoded`), bis HTTP 200 →
    JSON `{"server":"…","loginName":"…","appPassword":"…"}`; HTTP 404 = noch nicht angemeldet. Abbruch nach 10 Minuten
    oder durch den Benutzer.

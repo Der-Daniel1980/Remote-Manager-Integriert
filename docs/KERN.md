@@ -112,6 +112,7 @@ Aufgaben (Vorgabe 8; mit weniger als 16 GB Arbeitsspeicher kleiner wählen). Lie
 **Für Linux** (x86_64): `./build-linux.sh`, mit dem Compiler des Systems, ohne zig. Fehlende Pakete nennt das Skript mit dem passenden Befehl.
 Es baut die C-Bibliotheken mit `kern/native/bauen.sh linux` in denselben Ordner. Auf anderen Prozessoren entsteht das Programm ohne Kern
 (`cfg(rustdesk_kern)` aus `build.rs`, siehe [MODULE.md](MODULE.md)); „Verbinden“ öffnet dort den installierten RustDesk-Client.
+Die C++-Einstellung in `.cargo/config.toml` braucht der Bau ab GCC 15. Wer selbst `CXXFLAGS_x86_64_unknown_linux_gnu` setzt, muss `-include cstdint` dort ergänzen.
 
 Nur für Linux gibt es `kern/ersatz/linux.rs` (Ersatz für PulseAudio und Bildschirmaufnahme) und `kern/xdo` (lädt `libxdo` erst, wenn
 jemand diesen PC steuert, damit niemand sie sonst installieren muss). Zum Bauen kommen `libxcb-shm0-dev` und `libxcb-randr0-dev` dazu.

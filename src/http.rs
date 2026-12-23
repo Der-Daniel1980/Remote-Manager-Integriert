@@ -261,16 +261,19 @@ pub fn is_local_http(url: &str) -> bool {
     (host == "127.0.0.1" || host == "localhost") && port.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Adresse im Standardbrowser öffnen (nur https; http ausschließlich für localhost)
+/// Anmeldeadressen kommen vom Server: nur https, http ausschließlich für localhost
+pub fn check_login_url(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") || is_local_http(url) { Ok(()) } else { Err("Ungültige Anmeldeadresse".into()) }
+}
+
+/// Adresse im Standardbrowser öffnen (nur https; http ausschließlich für localhost).
+/// Wartet unter Linux bis zu 3 s auf eine Fehlermeldung, deshalb nicht aus der Oberfläche heraus aufrufen.
 pub fn open_browser(url: &str) -> Result<(), String> {
-    if !(url.starts_with("https://") || is_local_http(url)) {
-        return Err("Ungültige Anmeldeadresse".into());
-    }
+    check_login_url(url)?;
     #[cfg(windows)]
-    let r = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
+    return Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn().map(|_| ()).map_err(|e| format!("Browser konnte nicht geöffnet werden: {e}"));
     #[cfg(not(windows))]
-    let r = Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ()).map_err(|e| format!("Browser konnte nicht geöffnet werden: {e}"))
+    crate::platform::xdg_open(url.as_ref(), std::time::Duration::from_secs(3)).map_err(|e| format!("Browser konnte nicht geöffnet werden: {e}"))
 }
 
 #[cfg(test)]
@@ -300,6 +303,10 @@ mod tests {
         assert!(proxy_bypassed("intranet", "<local>") && !proxy_bypassed("nc.example.de", "<local>"));
         assert!(proxy_bypassed("srv.firma.example", "*.firma.example;<local>") && proxy_bypassed("10.1.2.3", "10.*") && !proxy_bypassed("nc.example.de", "*.firma.example;10.*"));
         assert!(proxy_bypassed("graph.microsoft.com", "https://graph.microsoft.com") && proxy_bypassed("a.b", "*"));
+        assert!(check_login_url("https://nc.example.de/login").is_ok() && check_login_url("http://127.0.0.1:18555/x").is_ok());
+        for bad in ["http://nc.example.de/login", "file:///etc/passwd", "javascript:alert(1)", ""] {
+            assert!(check_login_url(bad).is_err() && open_browser(bad).is_err(), "{bad}");
+        }
         for bad in ["http://localhost.fremd.example", "http://127.0.0.1.fremd.example/", "http://localhost:1@fremd.example/", "http://localhost@fremd.example", "https://localhost", "http://fremd.example"] {
             assert!(!is_local_http(bad), "{bad}");
         }

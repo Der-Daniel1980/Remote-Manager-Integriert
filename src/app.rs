@@ -769,7 +769,10 @@ impl App {
         }
         if ui.button("Tresor-Ordner öffnen").clicked() {
             if let Some(dir) = self.vault_path.parent() {
-                let _ = if cfg!(windows) { std::process::Command::new("explorer").arg(dir).spawn() } else { std::process::Command::new("xdg-open").arg(dir).spawn() };
+                #[cfg(windows)]
+                let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                #[cfg(not(windows))]
+                let _ = rmcore::platform::xdg_open(dir.as_os_str(), std::time::Duration::ZERO);
             }
             ui.close();
         }

@@ -1,0 +1,3 @@
+# webm-sys (über den RustDesk-Kern) bindet <cstdint> nicht ein; ab GCC 15 bricht der Bau sonst ab. Gilt nur für das Ziel Linux
+[env]
+CXXFLAGS_x86_64_unknown_linux_gnu = "-include cstdint"
