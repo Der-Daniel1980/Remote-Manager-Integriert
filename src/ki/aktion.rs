@@ -127,6 +127,10 @@ impl Aktion {
                     if command.trim_end().contains(['\n', '\r']) {
                         return Err("One line per call, please. Join commands with ; or && if they belong together.".into());
                     }
+                    // Die Shell führte sie als Tasten aus: Was dann läuft, wäre ein anderer Befehl als der im Protokoll
+                    if command.trim_end().contains(char::is_control) {
+                        return Err("The command contains control characters or tabs. Send plain text only; for keys like ctrl+c or tab use press_keys.".into());
+                    }
                     Aktion::Run { command: command.trim_end().into(), seconds: seconds(20.0, 45.0)? }
                 }
                 "list_files" => Aktion::List { path: if v["path"].is_null() { String::new() } else { text(v, "path", 4000)? } },
@@ -240,6 +244,10 @@ mod tests {
         assert_eq!(a("wait", json!({"seconds": 999})).unwrap(), Aktion::Wait { seconds: 30.0 });
         assert!(a("scroll", json!({"x": 1, "y": 1})).is_err());
         assert!(a("run_command", json!({"command": "a\nb"})).is_err() && a("run_command", json!({"command": "a\n"})).is_ok());
+        for c in ["\u{15}", "\u{f}", "\u{3}", "\u{1b}[A", "\t", "\u{7f}", "\u{9b}"] {
+            assert!(a("run_command", json!({"command": format!("ls {c}shutdown")})).unwrap_err().contains("press_keys"), "{c:?}");
+        }
+        assert!(a("run_command", json!({"command": "echo Grüße „ä“ | sort"})).is_ok());
         assert!(a("type_text", json!({"text": "x".repeat(10_001)})).is_err());
         assert!(a("type_text", json!({"text": "x".repeat(3000)})).is_ok() && a("type_text", json!({"text": "x".repeat(3000), "as_key_presses": true})).is_err());
         assert!(a("type_text", json!({"text": "a\n".repeat(501)})).is_err());

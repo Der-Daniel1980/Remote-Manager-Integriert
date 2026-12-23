@@ -22,6 +22,10 @@ pub const LAUNCH_FILE: &str = "file";
 /// Element ginge ihnen verloren. Mit ID und Server, damit es nach einer Änderung (auch durch eine frühere Version) nie an ein anderes
 /// Gerät geht.
 const RUSTDESK_PASSWORD: &str = "rustdesk-password";
+/// Angaben zum gespeicherten Kennwort als „<ID> <zuletzt geändert> <Schlüssel des Geräts>“, der Schlüssel als Fingerabdruck und leer, solange
+/// er nicht bekannt ist. Ein eigener Eintrag, damit 0.12.0 das Kennwort weiter lesen kann. Er bleibt auch, wenn das Kennwort entfernt wird:
+/// Sonst brächte der Abgleich es zurück ([`Connection::merge_password`]).
+const RUSTDESK_PASSWORD_INFO: &str = "rustdesk-password-info";
 pub const MOST_PASSWORD: usize = 500;
 
 /// Zeitstempel für „nie“ im .NET-Format
@@ -133,8 +137,19 @@ pub fn now_utc() -> String {
 pub fn now_after(previous: &str) -> String {
     let now = chrono::Utc::now().timestamp_micros();
     let before = ts(previous);
-    let at = if before != i64::MIN && before >= now { before + 1 } else { now };
-    chrono::DateTime::from_timestamp_micros(at).unwrap_or_else(chrono::Utc::now).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+    time(if before != i64::MIN && before >= now { before + 1 } else { now })
+}
+
+/// Kleinstmögliche Änderung: Frühere Versionen übernehmen den Eintrag, gegen jede andere Änderung auf einem anderen PC verliert er aber
+pub fn just_after(previous: &str) -> String {
+    match ts(previous) {
+        i64::MIN => now_utc(),
+        t => time(t.saturating_add(1)),
+    }
+}
+
+fn time(micros: i64) -> String {
+    chrono::DateTime::from_timestamp_micros(micros).unwrap_or_else(chrono::Utc::now).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
 /// Zeitstempel als Mikrosekunden seit 1970 (UTC); fehlend/„nie“ = i64::MIN
@@ -279,7 +294,7 @@ pub struct ServerCopy {
     pub notes: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Connection {
     pub id: String,
     pub name: String,
@@ -330,7 +345,7 @@ impl Connection {
         }
         // Dasselbe gilt für das gespeicherte Kennwort
         let mine = |s: &Setting| self.kind == RUSTDESK && s.value.split(' ').next() == Some(clean_rustdesk_id(&self.host).as_str());
-        let keep = self.options.iter().filter(|s| s.key != RUSTDESK_PASSWORD || mine(s)).cloned().collect();
+        let keep = self.options.iter().filter(|s| ![RUSTDESK_PASSWORD, RUSTDESK_PASSWORD_INFO].contains(&s.key.as_str()) || mine(s)).cloned().collect();
         self.options = keep;
     }
 
@@ -338,7 +353,57 @@ impl Connection {
     pub fn set_rustdesk_password(&mut self, server_key: &str, password: &str) {
         let value = Zeroizing::new(format!("{} {server_key} {password}", clean_rustdesk_id(&self.host)));
         let set = self.is_rustdesk() && !password.is_empty() && !server_key.is_empty();
+        // Nur wer nie eines hatte, braucht auch keinen Vermerk
+        if set || get_setting(&self.options, RUSTDESK_PASSWORD).is_some() || get_setting(&self.options, RUSTDESK_PASSWORD_INFO).is_some() {
+            let (when, key) = self.password_info().unwrap_or_default();
+            let info = format!("{} {} {}", clean_rustdesk_id(&self.host), now_after(when), if set { key } else { "" });
+            set_setting(&mut self.options, RUSTDESK_PASSWORD_INFO, Some(&info));
+        }
         set_setting(&mut self.options, RUSTDESK_PASSWORD, set.then_some(value.as_str()));
+    }
+
+    /// Zuletzt geändert und Schlüssel des Geräts, wenn beides zu dieser ID gehört
+    fn password_info(&self) -> Option<(&str, &str)> {
+        let mut parts = get_setting(&self.options, RUSTDESK_PASSWORD_INFO).filter(|_| self.is_rustdesk())?.splitn(3, ' ');
+        let mine = parts.next() == Some(clean_rustdesk_id(&self.host).as_str());
+        Some((parts.next()?, parts.next().unwrap_or_default())).filter(|_| mine)
+    }
+
+    /// Schlüssel des Geräts, für das das gespeicherte Kennwort gilt; leer = noch nicht bekannt
+    pub fn rustdesk_device_key(&self) -> &str {
+        self.password_info().map_or("", |i| i.1)
+    }
+
+    /// Ändert den Zeitpunkt des Kennworts nicht: Sonst brächte schon das Verbinden ein anderswo entferntes zurück
+    /// (Kennwörter aus 0.12.0 haben keinen und bekommen [`NEVER`]).
+    pub fn set_rustdesk_device_key(&mut self, key: &str) {
+        let when = self.password_info().map(|i| i.0).filter(|w| ts(w) != i64::MIN).unwrap_or(NEVER);
+        let info = format!("{} {when} {key}", clean_rustdesk_id(&self.host));
+        set_setting(&mut self.options, RUSTDESK_PASSWORD_INFO, Some(&info));
+    }
+
+    /// Beim Zusammenführen: `self` ist der neuere Eintrag. Wurde das Kennwort in `other` später geändert oder entfernt, gilt das von dort,
+    /// auch wenn hier danach etwas anderes geändert wurde.
+    pub fn merge_password(&mut self, other: &Connection) {
+        let when = |c: &Connection| c.password_info().map_or(i64::MIN, |i| ts(i.0));
+        if !(self.is_rustdesk() && other.is_rustdesk()) || clean_rustdesk_id(&self.host) != clean_rustdesk_id(&other.host) || when(other) < when(self) {
+            return;
+        }
+        let (mine, theirs) = (self.rustdesk_device_key(), other.rustdesk_device_key());
+        // Zwei verschiedene bei gleichem Stand: Auf jedem PC gewinnt derselbe, sonst schöben sie sich ihren gegenseitig zu
+        let better = !theirs.is_empty() && (mine.is_empty() || theirs > mine && ts(&self.modified) == ts(&other.modified));
+        if when(other) > when(self) {
+            for key in [RUSTDESK_PASSWORD, RUSTDESK_PASSWORD_INFO] {
+                set_setting(&mut self.options, key, get_setting(&other.options, key));
+            }
+        } else if better && get_setting(&self.options, RUSTDESK_PASSWORD).is_some() {
+            // Dasselbe Kennwort, nur drüben schon mit dem Schlüssel des Geräts
+            self.set_rustdesk_device_key(theirs);
+        } else {
+            return;
+        }
+        // Neuer als beide Seiten, damit auch frühere Versionen diesen Stand übernehmen; auf jedem PC derselbe Zeitpunkt
+        self.modified = time(ts(&self.modified).max(ts(&other.modified)).saturating_add(1));
     }
 
     pub fn is_rustdesk(&self) -> bool {
@@ -690,7 +755,7 @@ mod tests {
         for pw in ["geheim", " mit  Leerzeichen ", "ä<&>\"'"] {
             c.set_rustdesk_password("KEY=", pw);
             assert_eq!(d.rustdesk_password(&c), Some(pw));
-            assert!(c.options.len() == 1 && !format!("{c:?}").contains(pw));
+            assert!(c.options.len() == 2 && !format!("{c:?}").contains(pw));
         }
         // anders geschrieben, aber dasselbe Gerät
         c.host = "123456789".into();
@@ -710,7 +775,30 @@ mod tests {
             assert!(x.options.is_empty());
         }
         c.set_rustdesk_password("KEY=", "");
-        assert!(c.options.is_empty());
+        assert!(d.rustdesk_password(&c).is_none() && get_setting(&c.options, RUSTDESK_PASSWORD).is_none());
+        assert_eq!(c.options.len(), 1, "der Vermerk, dass es entfernt wurde");
+    }
+
+    #[test]
+    fn the_key_belongs_to_the_device() {
+        let mut c = Connection::new(RUSTDESK);
+        c.host = "123456789".into();
+        c.set_rustdesk_password("KEY=", "geheim");
+        assert_eq!(c.rustdesk_device_key(), "");
+        c.set_rustdesk_device_key("aabb ccdd");
+        assert_eq!(c.rustdesk_device_key(), "aabb ccdd");
+        c.set_rustdesk_password("KEY=", "neu");
+        assert_eq!(c.rustdesk_device_key(), "aabb ccdd", "neues Kennwort, dasselbe Gerät");
+        let other = Connection { host: "123456780".into(), ..c.clone() };
+        assert_eq!(other.rustdesk_device_key(), "");
+        c.set_rustdesk_password("KEY=", "");
+        assert_eq!(c.rustdesk_device_key(), "");
+        // Kennwort aus 0.12.0, noch ohne Vermerk
+        c.options.retain(|s| s.key != RUSTDESK_PASSWORD_INFO);
+        set_setting(&mut c.options, RUSTDESK_PASSWORD, Some("123456789 KEY= alt"));
+        assert_eq!(c.rustdesk_device_key(), "");
+        c.set_rustdesk_device_key("ee");
+        assert!(c.rustdesk_device_key() == "ee" && c.password_info().is_some_and(|i| ts(i.0) == i64::MIN));
     }
 
     #[test]

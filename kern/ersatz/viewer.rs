@@ -250,6 +250,8 @@ struct Shared {
     sender: RwLock<Option<Arc<RwLock<Option<UnboundedSender<Data>>>>>>,
     /// Schlüssel (Fingerabdruck) des Geräts: der gemerkte und der jetzige
     keys: Mutex<(String, String)>,
+    /// Der gemerkte Schlüssel stammt aus einer früheren Anmeldung oder aus dem Tresor, nicht erst aus dieser Verbindung
+    proven: AtomicBool,
     files: Mutex<dateien::Files>,
     terminal: RwLock<Option<TerminalSink>>,
 }
@@ -284,6 +286,16 @@ impl Screen {
     /// Verbindung zu Ende: Aufträge laufen nicht weiter
     fn ended(&self) {
         lock(&self.s.files).disconnected();
+    }
+
+    fn expect_key(&self, key: &str) {
+        lock(&self.s.keys).0 = key.into();
+        self.s.proven.store(!key.is_empty(), Ordering::SeqCst);
+    }
+
+    fn key_known(&self) -> bool {
+        let keys = lock(&self.s.keys);
+        self.s.proven.load(Ordering::SeqCst) && !keys.1.is_empty() && keys.0 == keys.1
     }
 
     fn reset(&self) {
@@ -689,13 +701,14 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    /// Verbindung öffnen. `wake` wird aus Threads des Kerns gerufen, sobald sich etwas geändert hat.
-    pub fn connect(kind: Kind, id: &str, always_relay: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
-        Self::open(kind, id, always_relay, Arc::new(wake), true)
+    /// Verbindung öffnen. `key`: Schlüssel, den das Gerät haben muss (Fingerabdruck, leer = der auf diesem PC gemerkte). `wake` wird aus Threads
+    /// des Kerns gerufen, sobald sich etwas geändert hat.
+    pub fn connect(kind: Kind, id: &str, always_relay: bool, key: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+        Self::open(kind, id, always_relay, key, Arc::new(wake), true)
     }
 
     /// `keyboard`: den Tastaturhaken einrichten
-    fn open(kind: Kind, id: &str, always_relay: bool, wake: Wake, keyboard: bool) -> Result<Self, String> {
+    fn open(kind: Kind, id: &str, always_relay: bool, key: &str, wake: Wake, keyboard: bool) -> Result<Self, String> {
         if config::PROD_RENDEZVOUS_SERVER.read().unwrap().as_str() != NO_SERVER {
             return Err("Der Sitzungskern ist nicht eingerichtet.".into());
         }
@@ -728,7 +741,7 @@ impl Viewer {
             if known.options.remove("force-always-relay").is_some() {
                 known.store(id);
             }
-            lock(&session.ui_handler.s.keys).0 = known.options.get(KEY).cloned().unwrap_or_default();
+            session.ui_handler.expect_key(if key.is_empty() { known.options.get(KEY).map_or("", String::as_str) } else { key });
             lc.initialize(id.to_string(), conn_type, None, always_relay, None, None, None, "");
             // Ton und Dateien über die Zwischenablage gibt es noch nicht: der Gegenstelle gleich bei der Anmeldung sagen.
             // „disable-clipboard“ bleibt, wie es für dieses Gerät zuletzt gewählt war (Vorgabe: gemeinsam).
@@ -780,6 +793,11 @@ impl Viewer {
         lock(&self.shared().keys).clone()
     }
 
+    /// Ist es das Gerät, mit dem man schon früher verbunden war? Nur dann darf ein gespeichertes Kennwort von selbst hinaus.
+    pub fn key_known(&self) -> bool {
+        self.session.ui_handler.key_known()
+    }
+
     /// Der andere Schlüssel ([`Status::key_changed`]) gehört zum Gerät. Bis dahin wartet die Verbindung.
     pub fn accept_key(&self) {
         let mut keys = lock(&self.shared().keys);
@@ -798,6 +816,9 @@ impl Viewer {
         if !keys.1.is_empty() && !lock(&self.shared().status).key_changed && lc.get_option(KEY) != keys.1 {
             lc.set_option(KEY.into(), keys.1.clone());
             keys.0 = keys.1.clone();
+        }
+        if !keys.1.is_empty() && keys.0 == keys.1 {
+            self.shared().proven.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1246,6 +1267,23 @@ pub mod selbsttest {
         v.reset();
         v.set_fingerprint("bb".into());
         assert!(v.key_undecided());
+        // Bekannt ist ein Gerät erst nach einer Anmeldung, nicht schon durch erneutes Verbinden
+        let v = Screen::default();
+        v.expect_key("");
+        for _ in 0..2 {
+            v.set_fingerprint("aa".into());
+            assert!(!v.key_known() && !v.key_undecided());
+            v.reset();
+        }
+        let v = Screen::default();
+        v.expect_key("aa");
+        assert!(!v.key_known(), "noch nicht verbunden: der Schlüssel dieser Verbindung steht noch aus");
+        v.set_fingerprint("aa".into());
+        assert!(v.key_known());
+        v.set_fingerprint("bb".into());
+        assert!(!v.key_known() && v.key_undecided());
+        v.set_fingerprint("".into());
+        assert!(!v.key_known(), "unverschlüsselt");
     }
 
     /// Solange die Frage nach dem Schlüssel offen ist, wird vom Gerät nichts gelesen; nur die Antwort des Nutzers beendet das Warten
@@ -1291,12 +1329,12 @@ pub mod selbsttest {
         // ohne Server geht nichts, und nie zum öffentlichen
         assert!(Config::get_rendezvous_server().starts_with(NO_SERVER));
         assert!(Config::get_rendezvous_servers().iter().all(|s| s == NO_SERVER));
-        assert!(Viewer::connect(Kind::Files, "123456789", false, || {}).is_err());
+        assert!(Viewer::connect(Kind::Files, "123456789", false, "", || {}).is_err());
 
         set_server(&ServerConfig { address: "127.0.0.1:9".into(), key: "x".into(), ..Default::default() });
         assert_eq!(Config::get_rendezvous_server(), "127.0.0.1:9");
         for id in ["", "12", "123456789@public", "9@host?key=x", "10.0.0.1", "123 456", "123456789/r"] {
-            assert!(Viewer::connect(Kind::Screen, id, false, || {}).is_err(), "{id}");
+            assert!(Viewer::connect(Kind::Screen, id, false, "", || {}).is_err(), "{id}");
         }
     }
 

@@ -24,6 +24,7 @@ pub fn run() {
             .show();
         return;
     };
+    rmcore::session::take_output();
     // vor jedem Zugriff des Kerns auf seine Einstellungen: eigener Name, eigener Ordner, nie der öffentliche Server
     if let Err(e) = viewer::prepare(CORE_NAME) {
         rfd::MessageDialog::new().set_title(APP_NAME).set_description(e).set_level(rfd::MessageLevel::Error).show();

@@ -2216,7 +2216,7 @@ mod tests {
         let rdp_ask = |what: rmcore::freerdp::Question| {
             let conn = data.connections[0].clone();
             let opts = options::Resolved::new(&data, &conn);
-            let job = rmcore::launch::Job { conn, cred: None, opts, cleanup: String::new(), launch_mode: String::new(), action: Default::default(), session: Default::default(), password: Default::default() };
+            let job = rmcore::launch::Job { conn, cred: None, opts, cleanup: String::new(), launch_mode: String::new(), action: Default::default(), session: Default::default(), password: Default::default(), device_key: Default::default() };
             Dialog::RdpAsk(Box::new(RdpAsk::new(rmcore::launch::Ask { job, what })))
         };
         let changed = rmcore::freerdp::Question::Certificate { fingerprint: vec!["a8"; 32].join(":"), store: PathBuf::new() };
@@ -2313,7 +2313,8 @@ mod tests {
             &|e| e.store_password = Some(false),
             &|e| e.conn.kind = SSH.into(),
         ] {
-            assert!(edit(&data, &c, f).unwrap().options.is_empty());
+            let gone = edit(&data, &c, f).unwrap();
+            assert!(data.rustdesk_password(&gone).is_none() && !gone.options.iter().any(|s| s.value.contains("geheim")));
         }
         // Geräte, die der installierte Client öffnet, bekommen keins
         assert!(edit(&data, &c, &|e| e.conn.host = "10.0.0.1".into()).unwrap_err().contains("installierte"));

@@ -119,6 +119,13 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
   ist niemand angemeldet, und die Einstellungen von RustDesk am Gerät erlauben das nicht.
 - **Prüfungen bleiben:** NLA und Zertifikat bei RDP, Geräteschlüssel und Verschlüsselungspflicht bei RustDesk. Ändert sich der
   Geräteschlüssel, bricht die Sitzung ab; entscheiden kannst du das nur in einer gewöhnlichen Sitzung.
+- **Gespeichertes RustDesk-Kennwort:** Es geht nur an ein Gerät, dessen Schlüssel schon bekannt ist. Sonst zeigt das Fenster den Fingerabdruck, und du
+  gibst das Kennwort selbst ein. „Im Tresor speichern“ gilt erst, wenn das Gerät das Kennwort geprüft hat. Hat dort stattdessen jemand auf „Annehmen“ geklickt,
+  wird es nicht gespeichert.
+- **Der Sitzungsprozess** verarbeitet Daten des entfernten Geräts. Das Hauptprogramm nimmt von ihm nur Fragen an, die zur Art der Verbindung passen, und
+  Nachrichten bis 8 MB; sonst endet die Sitzung.
+- **Befehle** (`run_command`) sind eine Zeile ohne Steuerzeichen und Tabulatoren, dafür gibt es `press_keys`. Unsichtbare Zeichen stehen im Verlauf als „�“, und gekürzte
+  Befehle sind dort als gekürzt gekennzeichnet.
 - **Zwischenablage, Ton, Laufwerke und Drucker** gibt es in diesen Sitzungen nicht.
 - **Protokoll** („Protokoll öffnen“, `claude-protokoll.txt` im lokalen Datenordner): Zeit, Gerät, Aktion. Von getipptem Text steht dort
   nur die Länge, von Befehlen nur der Name bekannter Programme. Lässt es sich nicht schreiben, geschieht auch nichts, und eine Sitzung, die gerade beginnt, endet.
@@ -176,6 +183,6 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `btnClaudeCopy`,
 `btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`,
 bei mehreren zusammen `chkClaudeScreen`, `chkClaudeScreenView`, `chkClaudeTerminal`, `chkClaudeFiles`, `chkClaudeFilesView`; laufend `lblClaudeRunning`,
-`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
+`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `lblClaudeKey`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
 „Zusehen“ ist für Bedienhilfen und Screenreader leer, weil die Fensterbibliothek sie nur im Hauptfenster anbietet. Beenden geht dort
 jederzeit mit `btnClaudeStop`.

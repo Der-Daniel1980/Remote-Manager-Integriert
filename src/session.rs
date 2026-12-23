@@ -5,9 +5,11 @@
 
 use crate::rustdesk::Action;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 /// Schalter, mit dem das Programm als Sitzungsfenster startet
@@ -107,6 +109,57 @@ pub struct Params {
     pub server: SessionServer,
     /// im Tresor gespeichertes Kennwort; leer = fragen
     pub password: Zeroizing<String>,
+    /// Schlüssel des Geräts, zu dem das Kennwort gehört (Fingerabdruck); leer = im Tresor noch nicht vermerkt
+    pub device_key: String,
+    /// Im Tresor steht ein Kennwort, das erst auf Nachfrage kommt (Claude-Zugriff)
+    pub stored: bool,
+}
+
+/// Fingerabdruck, wie ihn der Kern bildet: Hexziffern in Vierergruppen
+pub fn is_device_key(key: &str) -> bool {
+    (1..=200).contains(&key.len()) && key.chars().all(|c| c.is_ascii_hexdigit() || c == ' ')
+}
+
+/// Zeile, mit der das Fenster nach der Anmeldung den Schlüssel des Geräts meldet
+fn device_key_line(key: &str) -> String {
+    serde_json::json!({ "device-key": key }).to_string()
+}
+
+fn device_key_from(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    v["device-key"].as_str().filter(|k| is_device_key(k)).map(str::to_string)
+}
+
+/// Leitung vom Sitzungsfenster zum Hauptprogramm
+static REPORT: Mutex<Option<File>> = Mutex::new(None);
+
+/// Im Sitzungsfenster, ganz am Anfang: die Standardausgabe für [`report_device_key`] beiseitenehmen und durch „nichts“ ersetzen. Das Fenster
+/// überlebt das Hauptprogramm, und danach bräche jedes `println!` einer Bibliothek es mit einem Fehler ab.
+pub fn take_output() {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsFd, AsRawFd};
+        let Ok(copy) = std::io::stdout().as_fd().try_clone_to_owned() else { return };
+        *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy.into());
+        if let Ok(null) = File::options().write(true).open("/dev/null") {
+            unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::System::Console::{STD_OUTPUT_HANDLE, SetStdHandle};
+        let Ok(copy) = std::io::stdout().as_handle().try_clone_to_owned() else { return };
+        *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy.into());
+        unsafe { SetStdHandle(STD_OUTPUT_HANDLE, std::ptr::null_mut()) };
+    }
+}
+
+/// Dem Hauptprogramm den Schlüssel nennen. Ist es schon beendet, liest ihn niemand mehr.
+pub fn report_device_key(key: &str) {
+    if let Some(out) = REPORT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = out.write_all(format!("{}\n", device_key_line(key)).as_bytes());
+    }
 }
 
 impl Params {
@@ -114,7 +167,7 @@ impl Params {
         let s = &self.server;
         let v = serde_json::json!({
             "kind": self.kind.name(), "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay,
-            "password": self.password.as_str()
+            "password": self.password.as_str(), "device_key": self.device_key, "stored": self.stored
         });
         Zeroizing::new(v.to_string())
     }
@@ -125,8 +178,8 @@ impl Params {
         let server = SessionServer { address: t("address"), relay: t("relay"), key: t("key"), always_relay: v["always_relay"] == true }.check().ok()?;
         // unbekannte Art: lieber gar kein Fenster als das falsche
         let kind = if v["kind"].is_null() { Kind::Screen } else { Kind::ALL.iter().find(|k| v["kind"] == k.1)?.0 };
-        let p = Params { kind, id: t("id"), name: t("name"), server, password: Zeroizing::new(t("password")) };
-        (p.server.is_set() && id_problem(&p.id).is_none()).then_some(p)
+        let p = Params { kind, id: t("id"), name: t("name"), server, password: Zeroizing::new(t("password")), device_key: t("device_key"), stored: v["stored"] == true };
+        (p.server.is_set() && id_problem(&p.id).is_none() && (p.device_key.is_empty() || is_device_key(&p.device_key))).then_some(p)
     }
 
     /// Im Sitzungsprozess: Angaben von der Standardeingabe
@@ -168,12 +221,12 @@ pub const fn available() -> bool {
     cfg!(rustdesk_kern)
 }
 
-/// Sitzungsfenster öffnen
-pub fn start(p: &Params) -> Result<(), String> {
-    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p)
+/// Sitzungsfenster öffnen. `learned` bekommt den Schlüssel des Geräts, sobald die Anmeldung geklappt hat (nur, wenn ein Kennwort mitging)
+pub fn start(p: &Params, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
+    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p, learned)
 }
 
-pub fn start_with(exe: &Path, p: &Params) -> Result<(), String> {
+pub fn start_with(exe: &Path, p: &Params, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
     if let Some(e) = id_problem(&p.id) {
         return Err(e);
     }
@@ -181,16 +234,35 @@ pub fn start_with(exe: &Path, p: &Params) -> Result<(), String> {
         return Err("Für eingebaute Sitzungen ist noch kein RustDesk-Server eingetragen.\n\nBitte unter „Einstellungen → RustDesk“ ID-Server und Schlüssel angeben.".into());
     }
     let fail = |e: std::io::Error| format!("Das Sitzungsfenster konnte nicht gestartet werden: {e}");
-    let mut child = Command::new(exe).arg(SWITCH).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(fail)?;
+    let mut child = Command::new(exe).arg(SWITCH).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(fail)?;
     let sent = child.stdin.take().map(|mut s| s.write_all(p.to_json().as_bytes()));
     if let Some(Err(e)) = sent {
         let _ = child.kill();
         return Err(fail(e));
     }
+    let output = child.stdout.take();
     std::thread::spawn(move || {
+        if let Some(o) = output {
+            listen(BufReader::new(o), learned);
+        }
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Meldungen eines Fensters bis zu seinem Ende. Überlanges wird stückweise verworfen: Es verarbeitet Daten eines fremden Geräts.
+fn listen(mut from: impl BufRead, learned: impl Fn(String)) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut from).take(1024).read_until(b'\n', &mut line) {
+            Ok(n) if n > 0 => {}
+            _ => return,
+        }
+        if let Some(key) = std::str::from_utf8(&line).ok().and_then(device_key_from) {
+            learned(key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,7 +301,7 @@ mod tests {
     fn params_round_trip() {
         let mut s = server("rd.example", "", KEY);
         s.always_relay = true;
-        let p = Params { kind: Kind::Screen, id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s, password: " \"ä\\ ".to_string().into() };
+        let p = Params { kind: Kind::Screen, id: "123456789".into(), name: "Kasse „1“ \\ \"x\"".into(), server: s, password: " \"ä\\ ".to_string().into(), device_key: "00ff 12ab".into(), stored: true };
         for (kind, _) in Kind::ALL {
             let p = Params { kind, ..p.clone() };
             assert!(Params::from_json(&p.to_json()).unwrap() == p);
@@ -240,6 +312,7 @@ mod tests {
             assert!(Params::from_json(&Params { id: id.into(), ..p.clone() }.to_json()).is_none(), "{id}");
         }
         assert!(Params::from_json(&Params { server: SessionServer::default(), ..p }.to_json()).is_none());
+        assert!(Params::from_json(&Params { device_key: "x\ny".into(), server: server("rd.example", "", KEY), id: "123456789".into(), ..Default::default() }.to_json()).is_none());
         assert!(Params::from_json("{}").is_none() && Params::from_json("x").is_none());
     }
 
@@ -262,10 +335,51 @@ mod tests {
     }
 
     #[test]
+    fn windows_report_only_keys() {
+        let told = std::cell::RefCell::new(Vec::new());
+        let text = format!("{}\nirgendwas\n{}\n{}\n{}\n", device_key_line("00ff 12ab"), device_key_line("kein Schlüssel"), "x".repeat(5000), device_key_line("aa"));
+        listen(text.as_bytes(), |k| told.borrow_mut().push(k));
+        assert_eq!(*told.borrow(), ["00ff 12ab", "aa"]);
+    }
+
+    /// Der Weg vom Fenster zurück, mit diesem Testprogramm als Fenster
+    #[test]
+    fn windows_report_through_their_own_pipe() {
+        const ROLE: &str = "RM_TEST_FENSTER";
+        if std::env::var_os(ROLE).is_some() {
+            take_output();
+            println!("Ausgabe einer Bibliothek");
+            report_device_key("00ff 12ab");
+            // bis das „Hauptprogramm“ weg ist; danach darf nichts mehr abbrechen
+            let _ = std::io::stdin().read(&mut [0]);
+            println!("Ausgabe einer Bibliothek");
+            return report_device_key("00ff 12ab");
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session::tests::windows_report_through_their_own_pipe", "--nocapture"])
+            .env(ROLE, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut seen = String::new();
+        while !seen.contains("device-key") {
+            assert!(out.read_line(&mut seen).unwrap() > 0, "{seen}");
+        }
+        assert!(!seen.contains("Bibliothek"), "{seen}");
+        assert_eq!(seen.lines().last().and_then(device_key_from).as_deref(), Some("00ff 12ab"));
+        drop(out);
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
     fn start_needs_a_server() {
         let p = Params { id: "123456789".into(), ..Default::default() };
-        assert!(start(&p).unwrap_err().contains("Einstellungen → RustDesk"));
+        assert!(start(&p, |_| {}).unwrap_err().contains("Einstellungen → RustDesk"));
         let p = Params { id: "10.0.0.1".into(), server: server("rd.example", "", KEY), ..Default::default() };
-        assert!(start(&p).unwrap_err().contains("installierte RustDesk-Client"));
+        assert!(start(&p, |_| {}).unwrap_err().contains("installierte RustDesk-Client"));
     }
 }

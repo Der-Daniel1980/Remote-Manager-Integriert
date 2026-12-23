@@ -77,15 +77,26 @@ pub fn state_text(s: &Status) -> (String, bool) {
 struct Stored {
     password: Zeroizing<String>,
     sent: bool,
+    /// Es gab eines, auch wenn es inzwischen verschickt oder verworfen ist
+    given: bool,
 }
 
 impl Stored {
-    /// Jetzt schicken? Nur an das bekannte Gerät und nur verschlüsselt
-    fn take(&mut self, s: &Status) -> Option<Zeroizing<String>> {
+    fn new(password: Zeroizing<String>) -> Self {
+        Stored { given: !password.is_empty(), password, sent: false }
+    }
+
+    /// Fragt das Gerät jetzt danach, und darf es hinaus? Nur verschlüsselt und nie an ein Gerät mit einem anderen Schlüssel
+    fn wanted(&mut self, s: &Status) -> bool {
         if s.key_changed || s.encrypted == Some(false) {
             self.password = Zeroizing::default();
         }
-        if s.phase != (Phase::Password { wrong: false }) || s.encrypted != Some(true) || self.password.is_empty() {
+        s.phase == (Phase::Password { wrong: false }) && s.encrypted == Some(true) && !self.password.is_empty()
+    }
+
+    /// Jetzt schicken? `known`: Das Gerät ist bekannt, oder der Nutzer hat gerade zugestimmt
+    fn take(&mut self, s: &Status, known: bool) -> Option<Zeroizing<String>> {
+        if !self.wanted(s) || !known {
             return None;
         }
         self.sent = true;
@@ -105,13 +116,15 @@ pub struct Link {
     /// Am Gerät angenommen, während hier gefragt wurde: erst nach einem Klick weiter
     hold: bool,
     pub closing: bool,
-    /// Schlüssel des Geräts ist gemerkt
+    /// Um den Schlüssel des Geräts hat sich [`Link::ready`] gekümmert
     remembered: bool,
+    /// In dieser Verbindung ging ein Kennwort an das Gerät
+    trusted: bool,
 }
 
 impl Link {
     pub fn new(ctx: &egui::Context, mut params: Params) -> Self {
-        let stored = Stored { password: std::mem::take(&mut params.password), sent: false };
+        let stored = Stored::new(std::mem::take(&mut params.password));
         viewer::set_server(&server_config(&params.server));
         let kind = match params.kind {
             Kind::Screen => viewer::Kind::Screen,
@@ -119,8 +132,8 @@ impl Link {
             Kind::Terminal => viewer::Kind::Terminal,
         };
         let wake = ctx.clone();
-        let viewer = Viewer::connect(kind, &params.id, params.server.always_relay, move || wake.request_repaint());
-        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), stored, asked: false, hold: false, closing: false, remembered: false }
+        let viewer = Viewer::connect(kind, &params.id, params.server.always_relay, &params.device_key, move || wake.request_repaint());
+        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), stored, asked: false, hold: false, closing: false, remembered: false, trusted: false }
     }
 
     pub fn status(&self) -> Status {
@@ -140,7 +153,14 @@ impl Link {
         }
         let ready = s.phase == Phase::Running && !s.key_changed && !self.hold;
         if ready && !self.remembered && let Ok(v) = &self.viewer {
-            v.remember_key();
+            // Nimmt ein noch unbekanntes Gerät die Verbindung an, ohne nach dem gespeicherten Kennwort zu fragen, bekäme es das sonst beim
+            // nächsten Mal ungefragt
+            if !self.stored.given || self.trusted || v.key_known() {
+                v.remember_key();
+                if self.stored.given && s.encrypted == Some(true) {
+                    rmcore::session::report_device_key(&v.key_fingerprints().1);
+                }
+            }
             self.remembered = true;
         }
         ready
@@ -171,12 +191,18 @@ impl Link {
 
     /// Fragen und Fehler anzeigen; true = es wird neu verbunden
     pub fn dialogs(&mut self, ctx: &egui::Context, s: &Status) -> bool {
-        if let (Some(pw), Ok(v)) = (self.stored.take(s), &self.viewer) {
+        let known = self.viewer.as_ref().is_ok_and(Viewer::key_known);
+        if let (Some(pw), Ok(v)) = (self.stored.take(s, known), &self.viewer) {
             v.login(&pw);
+            self.trusted = true;
             return false;
         }
         if s.key_changed && !s.phase.ended() {
             self.other_key(ctx);
+            return false;
+        }
+        if self.stored.wanted(s) {
+            self.new_device(ctx, s);
             return false;
         }
         match &s.phase {
@@ -194,6 +220,7 @@ impl Link {
                     self.stored.sent = false;
                     if let Ok(v) = &self.viewer {
                         v.login(&pw);
+                        self.trusted = true;
                     }
                 }
             }
@@ -248,6 +275,39 @@ impl Link {
         if let (Some(yes), Ok(v)) = (answer, &self.viewer) {
             v.accept_insecure(yes);
             self.closing |= !yes;
+        }
+    }
+
+    /// Gespeichertes Kennwort für ein Gerät, mit dem noch niemand verbunden war: erst nach Zustimmung
+    fn new_device(&mut self, ctx: &egui::Context, s: &Status) {
+        let key = self.viewer.as_ref().map(|v| v.key_fingerprints().1).unwrap_or_default();
+        let answer = modal(ctx, "newdevice", 480.0, "Gerät noch nicht bekannt", |ui| {
+            ui.label(format!("Das Gerät {} ist hier noch nicht bekannt. Soll das gespeicherte Kennwort dorthin geschickt werden?", grouped(&self.params.id)));
+            hint(ui, "Den Fingerabdruck zeigt RustDesk am Gerät unter „Über“. Ist es dort ein anderer, meldet sich ein fremdes Gerät: Dann abbrechen. Gefragt wird nur beim ersten Mal.");
+            field_label(ui, "Fingerabdruck");
+            ui.add(egui::Label::new(RichText::new(&key).monospace().size(12.0)).wrap()).aid("lblNewKey");
+            let mut answer = None;
+            footer(ui, |ui| {
+                if ui.button("Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
+                    answer = Some(false);
+                }
+                if primary_button(ui, "Kennwort schicken").aid("btnSendPassword").clicked() {
+                    answer = Some(true);
+                }
+            });
+            answer
+        });
+        // Nimmt inzwischen jemand am Gerät an, geht es erst nach einem Klick weiter
+        self.asked = answer.is_none();
+        match (answer, &self.viewer) {
+            (Some(true), Ok(v)) => {
+                if let Some(pw) = self.stored.take(s, true) {
+                    v.login(&pw);
+                    self.trusted = true;
+                }
+            }
+            (Some(_), _) => self.closing = true,
+            _ => {}
         }
     }
 
@@ -320,7 +380,7 @@ impl Link {
         match (answer, &mut self.viewer) {
             (Some((true, via_relay)), Ok(v)) => {
                 v.reconnect(via_relay || self.params.server.always_relay);
-                (self.remembered, self.hold, self.asked) = (false, false, false);
+                (self.remembered, self.hold, self.asked, self.trusted) = (false, false, false, false);
                 return true;
             }
             (Some(_), _) => self.closing = true,
@@ -405,19 +465,70 @@ mod tests {
 
     #[test]
     fn stored_password_is_sent_once() {
-        let new = || Stored { password: "geheim".to_string().into(), sent: false };
+        let new = || Stored::new("geheim".to_string().into());
         let ask = Status { phase: Phase::Password { wrong: false }, encrypted: Some(true), ..Default::default() };
         let mut s = new();
-        assert!(s.take(&Status { phase: Phase::Connecting, ..ask.clone() }).is_none());
-        assert!(s.take(&Status { encrypted: None, ..ask.clone() }).is_none(), "noch unklar, ob verschlüsselt");
-        assert_eq!(s.take(&ask).unwrap().as_str(), "geheim");
-        assert!(s.sent && s.take(&ask).is_none(), "auch nach erneutem Verbinden nicht noch einmal");
-        assert!(new().take(&Status { phase: Phase::Password { wrong: true }, ..ask.clone() }).is_none());
+        assert!(s.take(&Status { phase: Phase::Connecting, ..ask.clone() }, true).is_none());
+        assert!(s.take(&Status { encrypted: None, ..ask.clone() }, true).is_none(), "noch unklar, ob verschlüsselt");
+        assert!(s.take(&ask, false).is_none() && s.wanted(&ask), "unbekanntes Gerät: erst fragen");
+        assert_eq!(s.take(&ask, true).unwrap().as_str(), "geheim");
+        assert!(s.sent && s.given && !s.wanted(&ask) && s.take(&ask, true).is_none(), "auch nach erneutem Verbinden nicht noch einmal");
+        assert!(new().take(&Status { phase: Phase::Password { wrong: true }, ..ask.clone() }, true).is_none());
         // anderer Geräteschlüssel oder unverschlüsselt: gar nicht mehr, auch wenn der Nutzer danach zustimmt
         for bad in [Status { key_changed: true, ..ask.clone() }, Status { encrypted: Some(false), ..ask.clone() }] {
             let mut s = new();
-            assert!(s.take(&bad).is_none() && s.take(&ask).is_none());
+            assert!(s.take(&bad, true).is_none() && !s.wanted(&bad) && s.take(&ask, true).is_none());
         }
+    }
+
+    /// Unbekanntes Gerät: Das gespeicherte Kennwort bleibt hier, bis der Nutzer zustimmt
+    #[test]
+    fn asks_before_a_new_device_gets_the_password() {
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        let p = Params { id: "123456789".into(), ..Default::default() };
+        let mut link = Link {
+            params: p,
+            viewer: Err("ohne Kern".into()),
+            password: Zeroizing::default(),
+            code: Zeroizing::default(),
+            stored: Stored::new("geheim".to_string().into()),
+            asked: false,
+            hold: false,
+            closing: false,
+            remembered: false,
+            trusted: false,
+        };
+        let ask = Status { phase: Phase::Password { wrong: false }, encrypted: Some(true), ..Default::default() };
+        let mut frame = |link: &mut Link, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                link.dialogs(ui.ctx(), &ask);
+            });
+            out.textures_delta.clear();
+            let mut texts = String::new();
+            fn collect(s: &egui::Shape, to: &mut String) {
+                match s {
+                    egui::Shape::Text(t) => *to += &format!("{}\n", t.galley.text()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, to)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+            texts
+        };
+        let mut seen = String::new();
+        for _ in 0..4 {
+            seen = frame(&mut link, vec![]);
+        }
+        assert!(seen.contains("123 456 789 ist hier noch nicht bekannt") && seen.contains("Kennwort schicken") && !seen.contains("geheim"), "{seen}");
+        assert!(link.asked && !link.trusted && !link.stored.sent && !link.closing);
+        // Enter stimmt nicht zu, Esc bricht ab
+        let press = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        frame(&mut link, press(egui::Key::Enter));
+        assert!(!link.trusted && !link.stored.sent && !link.closing);
+        frame(&mut link, press(egui::Key::Escape));
+        assert!(link.closing && !link.stored.sent);
     }
 
     #[test]

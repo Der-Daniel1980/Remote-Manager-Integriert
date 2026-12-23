@@ -43,7 +43,8 @@ offen, wenn das Hauptfenster geschlossen oder der Tresor gesperrt wird.
 - Der Kern speichert kein Kennwort. Ein im Tresor gespeichertes ([RUSTDESK.md](RUSTDESK.md) §1) bekommt das Fenster über die Standardeingabe. Je Gerät merkt sich der Kern in seinem Datenordner nur Anzeigeeinstellungen
   (`peers\<ID>.toml`).
 - **Geräteschlüssel:** Je Gerät merkt sich der Kern den Schlüssel, mit dem es sich gemeldet hat. Kommt ein anderer, zeigt das Fenster beide Fingerabdrücke; bis zur
-  Entscheidung wird nichts vom Gerät gelesen und kein Kennwort geschickt. Ohne Verschlüsselung geht es nur bei Geräten ohne gemerkten Schlüssel und nach Rückfrage.
+  Entscheidung wird nichts vom Gerät gelesen und kein Kennwort geschickt. Steht beim gespeicherten Kennwort ein Schlüssel im Tresor
+  ([RUSTDESK.md](RUSTDESK.md) §1), gilt der statt des hier gemerkten. Ohne Verschlüsselung geht es nur bei Geräten ohne gemerkten Schlüssel und nach Rückfrage.
 - **Tastatur:** Der Kern hängt sich dafür systemweit ein, sonst kämen Windows-Taste und Alt+Tab nicht an. Das ist nur an, solange unser
   Fenster vorn ist, der Zeiger über dem Bild steht und kein Dialog offen ist. Ein Wächter gibt die Tastatur frei, sobald ein anderes Fenster
   nach vorn kommt.

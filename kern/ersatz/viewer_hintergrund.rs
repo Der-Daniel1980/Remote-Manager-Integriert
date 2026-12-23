@@ -76,10 +76,10 @@ fn event(key: Key, held: Held) -> Option<KeyEvent> {
 
 impl Viewer {
     /// Wie [`Viewer::connect`], aber ohne Tastaturhaken und – für den ganzen Prozess – ohne Zwischenablage
-    pub fn connect_background(kind: Kind, id: &str, always_relay: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+    pub fn connect_background(kind: Kind, id: &str, always_relay: bool, key: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         crate::extras::ablage::off();
         let wake: Wake = Arc::new(wake);
-        Self::open(kind, id, always_relay, wake, false)
+        Self::open(kind, id, always_relay, key, wake, false)
     }
 
     /// Maus; Koordinaten wie bei [`Viewer::mouse`]. Nur die genannten Umschalttasten zählen.

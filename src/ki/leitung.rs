@@ -174,6 +174,8 @@ pub enum Meldung {
     Reply { number: u64, result: Result<Ergebnis, String> },
     /// Bild für den Nutzer, der zusieht: JPEG in Base64
     Bild(String),
+    /// Schlüssel des RustDesk-Geräts (Fingerabdruck), und ob es der aus einer früheren Anmeldung ist. Kommt vor jeder Frage nach dem Kennwort.
+    Geraet { key: String, known: bool },
 }
 
 impl Meldung {
@@ -183,6 +185,7 @@ impl Meldung {
             Meldung::Reply { number, result: Ok(e) } => json!({ "reply": number, "text": e.text, "image": e.image }),
             Meldung::Reply { number, result: Err(e) } => json!({ "reply": number, "error": e }),
             Meldung::Bild(data) => json!({ "picture": data }),
+            Meldung::Geraet { key, known } => json!({ "device": key, "known": known }),
         }
         .to_string()
     }
@@ -194,6 +197,9 @@ impl Meldung {
         }
         if let Some(p) = v["picture"].as_str() {
             return Some(Meldung::Bild(p.into()));
+        }
+        if let Some(k) = v["device"].as_str() {
+            return session::is_device_key(k).then(|| Meldung::Geraet { key: k.into(), known: v["known"] == true });
         }
         let number = v["reply"].as_u64()?;
         let result = match v["error"].as_str() {
@@ -258,6 +264,8 @@ mod tests {
         assert!(matches!(Meldung::from_line(&Meldung::Reply { number: 3, result: Ok(e.clone()) }.to_line()), Some(Meldung::Reply { number: 3, result: Ok(f) }) if f == e));
         assert!(matches!(Meldung::from_line(&Meldung::Reply { number: 3, result: Err("n".into()) }.to_line()), Some(Meldung::Reply { result: Err(f), .. }) if f == "n"));
         assert!(matches!(Meldung::from_line(&Meldung::Bild("AA==".into()).to_line()), Some(Meldung::Bild(d)) if d == "AA=="));
+        assert!(matches!(Meldung::from_line(&Meldung::Geraet { key: "00ff 12ab".into(), known: true }.to_line()), Some(Meldung::Geraet { key, known: true }) if key == "00ff 12ab"));
+        assert!(Meldung::from_line(&Meldung::Geraet { key: "kein Schlüssel".into(), known: true }.to_line()).is_none());
         for bad in ["", "x", "{}", "{\"state\":{}}", "{\"reply\":1}"] {
             assert!(Meldung::from_line(bad).is_none() && Order::from_line(bad).is_none() && Start::from_line(bad).is_none(), "{bad}");
         }

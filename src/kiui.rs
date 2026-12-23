@@ -140,6 +140,8 @@ impl App {
 
     /// Vom Gerät angenommene Kennwörter, bei denen der Nutzer „Im Tresor speichern“ angehakt hat
     fn ki_keep(&mut self) {
+        // Zuerst geholt, zuletzt eingetragen: Der Schlüssel gehört zum Kennwort, das vielleicht jetzt erst gespeichert wird
+        let keys = self.ki.hub.take_device_keys();
         for m in self.ki.hub.take_keep() {
             let Some(v) = self.vault.as_mut() else { return };
             let key = v.data.rustdesk_session.key.clone();
@@ -152,6 +154,9 @@ impl App {
             c.modified = now_after(&c.modified);
             self.status = format!("Kennwort für „{}“ im Tresor gespeichert", c.name);
             self.save();
+        }
+        for k in keys {
+            self.learn_device_key(k);
         }
     }
 
@@ -203,9 +208,18 @@ impl App {
             if !server.is_set() {
                 return self.ki.hub.fail(view.id, "Es ist noch kein eigener RustDesk-Server eingetragen (Einstellungen, RustDesk).");
             }
-            let params = rmcore::session::Params { kind, id: clean_rustdesk_id(&c.host), name: c.name.clone(), server, password: Zeroizing::default() };
+            let stored = v.data.rustdesk_password(&c);
+            let params = rmcore::session::Params {
+                kind,
+                id: clean_rustdesk_id(&c.host),
+                name: c.name.clone(),
+                server,
+                password: Zeroizing::default(),
+                device_key: stored.map_or(String::new(), |_| c.rustdesk_device_key().to_string()),
+                stored: stored.is_some(),
+            };
             // Nicht mit den Angaben, sondern erst auf die Frage des Geräts und nur von einer Sitzung zugleich
-            if let Some(p) = v.data.rustdesk_password(&c) {
+            if let Some(p) = stored {
                 self.ki.hub.offer(view.id, Zeroizing::new(p.to_string()));
             }
             return self.ki_attach(view.id, &Start::RustDesk { params, exchange: mcp::exchange_folder() });
@@ -577,7 +591,7 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut Eingabe) -> Option<Act> {
                 });
             });
             if let Zustand::Live(Stand::Password { wrong }) = state {
-                if let Some((p, keep)) = ask_password(ui, *wrong, v.note, typed) {
+                if let Some((p, keep)) = ask_password(ui, *wrong, v, typed) {
                     act = Some(Act::Password(id, p, keep));
                 }
             } else if let Zustand::Live(l) = state {
@@ -607,11 +621,14 @@ fn field(ui: &mut egui::Ui, text: &mut Zeroizing<String>, hint: &str, hidden: bo
 }
 
 /// Kennwort und ob es gespeichert werden soll
-fn ask_password(ui: &mut egui::Ui, wrong: bool, note: &str, typed: &mut Eingabe) -> Option<(Zeroizing<String>, bool)> {
-    let mut out = None;
+fn ask_password(ui: &mut egui::Ui, wrong: bool, v: &Ansicht, typed: &mut Eingabe) -> Option<(Zeroizing<String>, bool)> {
+    let (mut out, note) = (None, v.note);
     ui.label("Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):");
     if !note.is_empty() || wrong {
         ui.add(egui::Label::new(RichText::new(if note.is_empty() { "Das Kennwort stimmt nicht." } else { note }).color(err_color(ui))).wrap());
+    }
+    if note == rmcore::ki::hub::UNKNOWN {
+        ui.add(egui::Label::new(RichText::new(format!("Fingerabdruck: {}", v.device_key)).monospace().size(12.0)).wrap()).aid("lblClaudeKey").on_hover_text("RustDesk zeigt ihn am Gerät unter „Über“. Ist es dort ein anderer, meldet sich ein fremdes Gerät.");
     }
     ui.horizontal(|ui| {
         let enter = field(ui, &mut typed.secret, "Kennwort", true);

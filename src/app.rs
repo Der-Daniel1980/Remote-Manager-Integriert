@@ -1126,8 +1126,24 @@ impl App {
         }
         let opts = Resolved::new(&v.data, &c);
         let password = Zeroizing::new(v.data.rustdesk_password(&c).unwrap_or_default().to_string());
+        // Ohne Kennwort für den eingestellten Server gilt, was dieser PC sich gemerkt hat
+        let device_key = if password.is_empty() { String::new() } else { c.rustdesk_device_key().to_string() };
         self.status = format!("Starte {} „{}“ …", c.kind, c.name);
-        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action, session: v.data.rustdesk_session.clone(), password });
+        self.launcher.start(Job { conn: c, cred, opts, cleanup: v.data.credential_cleanup.clone(), launch_mode: v.data.rdp_launch_mode.clone(), action, session: v.data.rustdesk_session.clone(), password, device_key });
+    }
+
+    /// Schlüssel des Geräts zum gespeicherten Kennwort vermerken. Auf jedem anderen PC geht es dann nur noch an dieses Gerät.
+    fn learn_device_key(&mut self, k: rmcore::launch::DeviceKey) {
+        let Some(v) = self.vault.as_mut().filter(|v| v.data.rustdesk_session.key == k.server) else { return };
+        let Some(at) = v.data.connections.iter().position(|c| c.id == k.connection && clean_rustdesk_id(&c.host) == clean_rustdesk_id(&k.host)) else { return };
+        if v.data.rustdesk_password(&v.data.connections[at]).is_none() || v.data.connections[at].rustdesk_device_key() == k.key {
+            return;
+        }
+        let c = &mut v.data.connections[at];
+        c.set_rustdesk_device_key(&k.key);
+        // Verbinden ist keine Bearbeitung: Was anderswo geändert und noch nicht abgeglichen wurde, geht vor
+        c.modified = just_after(&c.modified);
+        self.save();
     }
 
     // ---------------- Passwortmanager (docs/PASSWORTMANAGER.md) ----------------
@@ -2076,6 +2092,7 @@ impl eframe::App for App {
                 Msg::Error(e) => self.message("Start fehlgeschlagen", e),
                 // inzwischen gesperrt: nichts mehr über dem Sperrbildschirm fragen
                 Msg::Ask(_) if self.vault.is_none() => {}
+                Msg::DeviceKey(k) => self.learn_device_key(k),
                 Msg::Ask(ask) => self.dialogs.push(Dialog::RdpAsk(Box::new(RdpAsk::new(*ask)))),
             }
         }

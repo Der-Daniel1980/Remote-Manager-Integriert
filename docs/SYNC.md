@@ -42,7 +42,8 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
 ### 1.3 Wann `Modified` gesetzt wird
 - Neu anlegen, bearbeiten (Dialog „Speichern“), duplizieren, importieren, Ordner verschieben/umbenennen (betroffene Verbindungen),
   Anmeldung im Zugangsdaten-Dialog geändert (nur tatsächlich geänderte Einträge; Vergleich aller Felder außer Modified).
-- Verbinden (LastUsed) ändert `Modified` NICHT.
+- Verbinden (LastUsed) ändert `Modified` NICHT. Ausnahme: Kommt dabei der Schlüssel eines RustDesk-Geräts zum gespeicherten Kennwort dazu, ist es der alte Wert
+  + 1 µs. So übernehmen ihn auch frühere Versionen, und jede Bearbeitung auf einem anderen PC geht trotzdem vor.
 - Der neue Zeitstempel liegt immer **nach** dem bisherigen des Eintrags: jetzt, mindestens aber alter Wert + 1 µs. Sonst
   verliert eine Änderung gegen einen Stand von einem Rechner, dessen Uhr vorgeht. Gilt für alle Änderungen, auch
   Verschieben, Ordner umbenennen und `SettingsModified`.
@@ -69,6 +70,11 @@ Reihenfolge in `Connection`: … `LastUsed`, `Modified`. In `Credential`: … `N
    - auf beiden Seiten: der Eintrag mit neuerem `Modified` gewinnt (Gleichstand: lokal). Bei Verbindungen danach
      `LastUsed = max(lokal, entfernt)`. Bei Gleichstand gilt für `CredentialId`: ist sie nur auf einer Seite `""`, gilt die
      der anderen (dort wurde der Verweis nur nach Regel 6 zurückgesetzt, ohne `Modified` zu ändern). Danach dieselbe Löschmarken-Prüfung wie oben.
+   - Das gespeicherte RustDesk-Kennwort hat einen eigenen Zeitpunkt ([RUSTDESK.md](RUSTDESK.md) §1). Ist es bei gleicher ID auf der Seite, die nach `Modified`
+     verliert, später geändert oder entfernt worden, gilt es von dort; bei gleichem Zeitpunkt wird nur ein fehlender Geräteschlüssel übernommen (bei zwei verschiedenen und
+     gleichem `Modified` der alphabetisch letzte). In beiden Fällen
+     ist `Modified` danach das spätere von beiden plus 1 µs: auf jedem PC derselbe Wert, und auch frühere Versionen übernehmen den Eintrag. Ohne diese Angabe (0.12.0)
+     gilt sie als älter als jede andere.
    - Reihenfolge der Liste: lokale Reihenfolge, neue entfernte Einträge hinten anhängen.
 3. Einstellungen (RdpDefaults, SshDefaults, DefaultRdpCredentialId, DefaultSshCredentialId, CredentialCleanup,
    RdpLaunchMode, RustDeskServer, RustDeskToken, RustDeskAllowHttp, RustDeskIdServer, RustDeskRelayServer, RustDeskKey, RustDeskAlwaysRelay, SettingsModified): komplett von der Seite mit neuerem `SettingsModified` (Gleichstand: lokal,

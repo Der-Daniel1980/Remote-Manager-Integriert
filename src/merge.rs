@@ -73,7 +73,8 @@ pub fn merge(local: &VaultData, remote: &VaultData) -> VaultData {
         |c| &c.id,
         |c| &c.modified,
         |l, r| {
-            let mut win = if ts(&r.modified) > ts(&l.modified) { r.clone() } else { l.clone() };
+            let (mut win, other) = if ts(&r.modified) > ts(&l.modified) { (r.clone(), l) } else { (l.clone(), r) };
+            win.merge_password(other);
             if ts(&r.modified) == ts(&l.modified) {
                 keep_ref(&mut win.credential_id, &r.credential_id);
             }
@@ -147,6 +148,68 @@ mod tests {
         c.host = "h".into();
         c.modified = at(modified);
         c
+    }
+
+    /// Das RustDesk-Kennwort hat einen eigenen Zeitpunkt: Eine spätere Änderung an der Notiz holt ein entferntes nicht zurück
+    #[test]
+    fn a_removed_password_stays_away() {
+        let mut d = VaultData::default();
+        d.rustdesk_session.key = "KEY=".into();
+        let mut c = conn("x", "Werkstatt", "10:00:00");
+        (c.kind, c.host) = (RUSTDESK.into(), "700100200".into());
+        c.set_rustdesk_password("KEY=", "altes");
+        // so steht es auch in einem Tresor aus 0.12.0: ohne Vermerk
+        let mut old = c.clone();
+        old.options.truncate(1);
+        old.options[0] = c.options.iter().find(|s| s.key == "rustdesk-password").unwrap().clone();
+        let with = |c: Connection| VaultData { connections: vec![c], ..d.clone() };
+        for before in [c, old] {
+            for new in ["", "neues"] {
+                let (mut a, mut b) = (before.clone(), before.clone());
+                a.set_rustdesk_password("KEY=", new);
+                a.modified = at("11:00:00");
+                (b.notes, b.modified) = ("nur die Notiz".into(), at("12:00:00"));
+                let (a, b) = (with(a), with(b));
+                let (m, n) = (merge(&a, &b), merge(&b, &a));
+                let x = &m.connections[0];
+                assert!(d.rustdesk_password(x).unwrap_or_default() == new && x.notes == "nur die Notiz");
+                assert_eq!(m.connections, n.connections, "auf beiden PCs dasselbe");
+                assert!(ts(&x.modified) > ts(&at("12:00:00")), "frühere Versionen übernehmen den neueren Eintrag");
+                // danach ist Ruhe
+                for y in [&a, &b, &m] {
+                    assert!(merge(&m, y).connections == m.connections && merge(y, &m).connections == m.connections);
+                }
+            }
+        }
+        // Den Schlüssel des Geräts kennt erst ein PC, am anderen wurde danach die Notiz geändert
+        let mut a = conn("x", "Werkstatt", "10:00:00");
+        (a.kind, a.host) = (RUSTDESK.into(), "700100200".into());
+        a.set_rustdesk_password("KEY=", "eins");
+        let mut b = a.clone();
+        a.set_rustdesk_device_key("00ff");
+        a.modified = at("11:00:00");
+        (b.notes, b.modified) = ("nur die Notiz".into(), at("12:00:00"));
+        let (a, b) = (with(a), with(b));
+        let m = merge(&a, &b);
+        assert!(m.connections[0].rustdesk_device_key() == "00ff" && m.connections[0].notes == "nur die Notiz" && m.connections == merge(&b, &a).connections);
+        assert!(merge(&m, &b).connections == m.connections && merge(&a, &m).connections == m.connections);
+        // Zwei PCs haben gleichzeitig verschiedene Schlüssel vermerkt: Es bleibt einer
+        let (mut x, mut y) = (b.connections[0].clone(), b.connections[0].clone());
+        x.set_rustdesk_device_key("aa");
+        y.set_rustdesk_device_key("bb");
+        let (x, y) = (with(x), with(y));
+        let (m, n) = (merge(&x, &y), merge(&y, &x));
+        assert!(m.connections[0].rustdesk_device_key() == "bb" && n.connections[0].rustdesk_device_key() == "bb");
+        assert_eq!(merge(&m, &n).connections, merge(&n, &m).connections);
+        // Mit 0.12.0 geändert, das den Vermerk nicht nachführt: Es gilt der neuere Eintrag
+        let mut a = conn("x", "Werkstatt", "10:00:00");
+        (a.kind, a.host) = (RUSTDESK.into(), "700100200".into());
+        a.set_rustdesk_password("KEY=", "eins");
+        let mut b = a.clone();
+        b.options.iter_mut().find(|s| s.key == "rustdesk-password").unwrap().value = "700100200 KEY= zwei".into();
+        b.modified = at("11:00:00");
+        let m = merge(&with(a), &with(b));
+        assert_eq!(d.rustdesk_password(&m.connections[0]), Some("zwei"));
     }
 
     #[test]

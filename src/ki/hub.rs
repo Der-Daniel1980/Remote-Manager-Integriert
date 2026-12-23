@@ -6,10 +6,11 @@ use super::aktion::Aktion;
 use super::leitung::{Antwort, Ergebnis, FORBIDDEN, Meldung, NOBODY, Order, Stand, Start};
 use super::protokoll::Protokoll;
 use super::{Art, Recht, plain};
+use crate::launch::DeviceKey;
 use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -27,6 +28,8 @@ const MOST_SESSIONS: usize = 4;
 const MOST_CLIENTS: usize = 16;
 /// Verlauf zum Zusehen, in Bytes
 const MOST_HISTORY: usize = 100_000;
+/// Längste Zeile eines Sitzungsprozesses, in Bytes. Bilder sind höchstens 1 MB groß (`MOST_BYTES` in src/kibild.rs).
+const MOST_LINE: u64 = 8 * 1024 * 1024;
 
 /// Freigegebene Verbindung
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,6 +73,8 @@ pub struct Ansicht {
     pub since: Instant,
     /// Hinweis zur Frage nach dem Kennwort
     pub note: &'static str,
+    /// Schlüssel des RustDesk-Geräts (Fingerabdruck), sobald bekannt
+    pub device_key: String,
 }
 
 /// Was der Nutzer beim Zusehen zu sehen bekommt ([`Hub::glance`]); die Nummer ändert sich mit jedem neuen Stand
@@ -110,6 +115,7 @@ impl Gruppe {
 }
 
 const STORED_WRONG: &str = "Das im Tresor gespeicherte Kennwort stimmt nicht.";
+pub const UNKNOWN: &str = "Dieses Gerät ist hier noch nicht bekannt. Das gespeicherte Kennwort wurde deshalb nicht geschickt.";
 const ONLY_ONCE: &str = "Das Gerät nimmt das Kennwort kein zweites Mal an. Einmalkennwörter gelten nur für eine Verbindung: Bitte das neue eingeben, das dort jetzt steht.";
 
 /// Angenommenes Kennwort, das der Nutzer gespeichert haben möchte
@@ -135,6 +141,12 @@ struct Sitzung {
     asked: Option<bool>,
     /// Am Kennwort vorbei
     signed_in: bool,
+    /// Am Gerät musste jemand zustimmen: Das Kennwort hat es dann nicht geprüft
+    accepted: bool,
+    /// Der Schlüssel des Geräts stammt aus einer früheren Anmeldung
+    known: bool,
+    /// ... und wurde an die Oberfläche weitergegeben ([`Hub::take_device_keys`])
+    told: bool,
     /// Der Grund für das Ende kann Namen und Adressen aus dem Tresor oder Meldungen anderer Programme enthalten: nur für das Fenster
     private: bool,
     /// Sieht der Nutzer zu? Nur dann kommen Bilder.
@@ -169,17 +181,19 @@ impl Inner {
             let mut all: Vec<&mut Sitzung> = sessions.iter_mut().filter(|s| s.view.group == g.id && s.open()).collect();
             let mut note = "";
             if let Some(t) = g.trying {
-                match all.iter().find(|s| s.view.id == t).map(|s| (s.signed_in, s.asked)) {
-                    Some((true, _)) => {
+                match all.iter().find(|s| s.view.id == t).map(|s| (s.signed_in, s.asked, s.accepted)) {
+                    // Ungeprüft: weder speichern noch für richtig halten
+                    Some((true, _, true)) => g.trying = None,
+                    Some((true, ..)) => {
                         (g.trying, g.good) = (None, true);
                         let device = &all[0].view.device;
                         if let Some(p) = g.password.clone().filter(|_| std::mem::take(&mut g.keep)) {
                             keep.push(Merken { device: device.id.clone(), host: device.host.clone(), server: device.server.clone(), password: p });
                         }
                     }
-                    Some((false, None)) => {}
+                    Some((false, None, _)) => {}
                     // Falsch, oder die Sitzung endete dabei, etwa nach zu vielen Fehlversuchen: nicht mit der nächsten weiterprobieren
-                    Some((false, Some(_))) => {
+                    Some((false, Some(_), _)) => {
                         note = match (g.good, g.stored) {
                             (true, _) => ONLY_ONCE,
                             (_, true) => STORED_WRONG,
@@ -193,6 +207,11 @@ impl Inner {
             }
             if all.iter().all(|s| s.signed_in) {
                 return false;
+            }
+            // Das gespeicherte bekommt nur das Gerät, zu dem es gehört
+            if g.stored && g.trying.is_none() && all.iter().find(|s| s.asked.is_some()).is_some_and(|s| !s.known) {
+                note = UNKNOWN;
+                g.forget();
             }
             if let Some(p) = &g.password {
                 if let Some(s) = all.iter_mut().find(|s| s.asked.is_some()).filter(|_| g.trying.is_none()) {
@@ -224,6 +243,7 @@ pub struct Hub {
 
 type Reply = Result<Ergebnis, String>;
 
+const WRONG_QUESTION: &str = "Die Sitzung hat etwas gefragt, was es bei dieser Verbindung nicht gibt.";
 const NO_LOG: &str = "Das Protokoll lässt sich nicht schreiben.";
 
 const OFF: &str = "Access for Claude is switched off in Remote Manager. Only the user can switch it on there (entry \"Claude-Zugriff\" in the side bar).";
@@ -379,6 +399,18 @@ impl Hub {
         std::mem::take(&mut self.lock().keep)
     }
 
+    /// Geräte, an denen die Anmeldung geklappt hat, jedes einmal je Sitzung
+    pub fn take_device_keys(&self) -> Vec<DeviceKey> {
+        let mut i = self.lock();
+        let new = i.sessions.iter_mut().filter(|s| s.signed_in && s.known && !s.told);
+        new.map(|s| {
+            s.told = true;
+            let d = &s.view.device;
+            DeviceKey { connection: d.id.clone(), host: d.host.clone(), server: d.server.clone(), key: s.view.device_key.clone() }
+        })
+        .collect()
+    }
+
     pub fn answer(&self, id: u64, answer: Antwort) {
         if let Antwort::Password(p) = answer {
             return self.password(id, p, false);
@@ -457,7 +489,7 @@ impl Hub {
     }
 
     /// Sitzung über eine vorhandene Leitung; `process` wird mit dem Ende der Sitzung fallen gelassen
-    pub fn attach_pipes(self: &Arc<Self>, id: u64, start: &Start, mut line: Box<dyn Write + Send>, output: Box<dyn BufRead + Send>, process: Box<dyn Any + Send>) {
+    pub fn attach_pipes(self: &Arc<Self>, id: u64, start: &Start, mut line: Box<dyn Write + Send>, mut output: Box<dyn BufRead + Send>, process: Box<dyn Any + Send>) {
         let sent = line.write_all(start.to_line().as_bytes()).and_then(|()| line.write_all(b"\n")).and_then(|()| line.flush());
         if let Err(e) = sent {
             return self.fail(id, &format!("Die Sitzung konnte nicht gestartet werden: {e}"));
@@ -483,7 +515,19 @@ impl Hub {
         });
         let hub = self.clone();
         std::thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
+            // Der Prozess verarbeitet Daten eines fremden Geräts: Ihm wird nicht mehr geglaubt als nötig
+            let mut reason = "Die Sitzung ist unerwartet beendet worden.";
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match Read::take(&mut output, MOST_LINE).read_line(&mut line) {
+                    Ok(n) if n as u64 == MOST_LINE && !line.ends_with('\n') => {
+                        reason = "Die Sitzung hat zu viel auf einmal geschickt.";
+                        break;
+                    }
+                    Ok(n) if n > 0 => {}
+                    _ => break,
+                }
                 match Meldung::from_line(&line) {
                     // Holt sich das Fenster selbst ab, die Hauptansicht muss dafür nicht neu gezeichnet werden
                     Some(Meldung::Bild(data)) => {
@@ -495,7 +539,7 @@ impl Hub {
                     None => {}
                 }
             }
-            hub.with(id, |h, s| h.end(s, "Die Sitzung ist unerwartet beendet worden."));
+            hub.with(id, |h, s| h.end(s, reason));
         });
     }
 
@@ -503,11 +547,15 @@ impl Hub {
         match m {
             Meldung::Stand(Stand::Ended(reason)) if reason == NOBODY || reason == FORBIDDEN => self.end(s, if reason == NOBODY { NOBODY } else { FORBIDDEN }),
             Meldung::Stand(Stand::Ended(reason)) => self.end_private(s, &reason),
+            // Jede Art Verbindung hat ihre eigenen Fragen. Eine fremde wollte dem Nutzer nur ein Kennwort entlocken, das hier nicht hingehört.
+            Meldung::Stand(Stand::Login { .. } | Stand::Certificate { .. }) if !s.view.device.rdp => self.end(s, WRONG_QUESTION),
+            Meldung::Stand(Stand::Password { .. } | Stand::Code { .. } | Stand::Choose(_)) if s.view.device.rdp => self.end(s, WRONG_QUESTION),
             // Ob und wo gefragt wird, entscheidet die Gruppe
             Meldung::Stand(Stand::Password { .. }) if s.signed_in => self.end(s, "Das Gerät verlangt das Kennwort erneut."),
-            Meldung::Stand(Stand::Password { wrong }) => s.asked = Some(wrong),
+            Meldung::Stand(Stand::Password { wrong }) => (s.asked, s.accepted) = (Some(wrong), false),
             Meldung::Stand(stand) => {
                 s.asked = None;
+                s.accepted |= stand == Stand::Accept;
                 s.signed_in |= matches!(stand, Stand::SignedIn | Stand::Running | Stand::Code { .. } | Stand::Choose(_));
                 if stand == Stand::Running && s.view.last.is_empty() && self.log.write(&s.view.device.name, "Verbunden").is_err() {
                     return self.end(s, NO_LOG);
@@ -515,7 +563,8 @@ impl Hub {
                 s.state(Zustand::Live(stand));
             }
             Meldung::Reply { number, result } if s.waiting == Some(number) => s.reply = Some(result),
-            Meldung::Reply { .. } | Meldung::Bild(_) => {}
+            Meldung::Geraet { key, known } if !s.view.device.rdp => (s.view.device_key, s.known) = (key, known),
+            Meldung::Reply { .. } | Meldung::Bild(_) | Meldung::Geraet { .. } => {}
         }
     }
 
@@ -655,7 +704,7 @@ impl Hub {
             i.next += 1;
             let id = i.next;
             ids.push(id);
-            let view = Ansicht { id, group, client: name.clone(), device: device.clone(), art, purpose: purpose.clone(), right: Recht::View, state: Zustand::Ask, last: String::new(), since: now, note: "" };
+            let view = Ansicht { id, group, client: name.clone(), device: device.clone(), art, purpose: purpose.clone(), right: Recht::View, state: Zustand::Ask, last: String::new(), since: now, note: "", device_key: String::new() };
             i.sessions.push(Sitzung {
                 view,
                 client: client.into(),
@@ -667,6 +716,9 @@ impl Hub {
                 reply: None,
                 asked: None,
                 signed_in: false,
+                accepted: false,
+                known: false,
+                told: false,
                 private: false,
                 watched: false,
                 shown: String::new(),
@@ -735,7 +787,7 @@ impl Hub {
                 // Ohne Protokoll geschieht nichts
                 self.log.write(&s.view.device.name, &text).map_err(|_| "The activity log cannot be written, so nothing was done. Tell the user.")?;
                 match &a {
-                    Aktion::Run { command, .. } if !command.is_empty() => s.tell(&format!("› {}", plain(command, 2000))),
+                    Aktion::Run { command, .. } if !command.is_empty() => s.tell(&format!("› {}", shown(command))),
                     _ => s.tell(&format!("› {text}")),
                 }
                 s.view.last = text;
@@ -812,6 +864,17 @@ fn list(devices: &[Geraet]) -> String {
         .map(|d| json!({ "id": d.id, "name": d.name, "folder": d.folder, "type": if d.rdp { "rdp" } else { "rustdesk" }, "modes": if d.rdp { json!(["screen"]) } else { json!(["screen", "terminal", "files"]) } }))
         .collect();
     serde_json::to_string_pretty(&all).unwrap_or_default()
+}
+
+/// Befehl für den Verlauf: Was nicht zu sehen wäre, ist erkennbar, ebenso, dass etwas fehlt
+fn shown(command: &str) -> String {
+    const MOST: usize = 2000;
+    let mut out: String = command.chars().take(MOST).map(|c| if crate::host::hidden(c) { '\u{fffd}' } else { c }).collect();
+    let all = command.chars().count();
+    if all > MOST {
+        out += &format!(" … (gekürzt, zusammen {all} Zeichen)");
+    }
+    out
 }
 
 impl Sitzung {
@@ -936,6 +999,7 @@ pub(crate) mod tests {
             let mut lines = BufReader::new(input).lines().map_while(Result::ok);
             assert!(Start::from_line(&lines.next().unwrap()).is_some());
             let mut say = |m: Meldung| writeln!(out, "{}", m.to_line()).unwrap();
+            say(Meldung::Geraet { key: "00ff".into(), known: true });
             say(Meldung::Stand(Stand::Password { wrong: false }));
             for l in lines {
                 match Order::from_line(&l).unwrap() {
@@ -999,7 +1063,7 @@ pub(crate) mod tests {
     fn a_session_from_request_to_end() {
         let (h, log) = hub("ablauf");
         h.hello(ME, "claude-code");
-        h.set(true, true, vec![device("a", true), device("b", false)]);
+        h.set(true, true, vec![device("a", false), device("b", false)]);
         let asked = open(&h, json!({"connection": "Gerät A", "purpose": "Dienst\u{202e} neu starten"}));
         // gefunden wird nur, was genau so heißt (Groß und klein egal)
         until("Frage", || h.views().len() == 1);
@@ -1213,6 +1277,114 @@ pub(crate) mod tests {
         }
     }
 
+    /// Eine Sitzung, die nur aus `say` besteht
+    fn one(h: &Arc<Hub>, rdp: bool, stored: Option<&str>) -> (u64, std::thread::JoinHandle<Reply>) {
+        h.hello(ME, "claude-code");
+        h.set(true, true, vec![device("a", rdp)]);
+        let asked = open(h, json!({"connection": "a", "purpose": "x"}));
+        until("Frage", || h.views().len() == 1);
+        let id = h.views()[0].id;
+        allow(h, id, Recht::Control);
+        h.take_allowed();
+        if let Some(p) = stored {
+            h.offer(id, p.to_string().into());
+        }
+        (id, asked)
+    }
+
+    fn say(h: &Arc<Hub>, id: u64, m: Meldung) {
+        h.with(id, |h, s| h.take(s, m));
+    }
+
+    /// Das Kennwort aus dem Tresor bekommt nur ein bekanntes Gerät; den Schlüssel erfährt die Oberfläche erst nach der Anmeldung
+    #[test]
+    fn stored_password_needs_a_known_device() {
+        for known in [None, Some(false), Some(true)] {
+            let (h, log) = hub("fremd");
+            let (id, asked) = one(&h, false, Some("geheim"));
+            if let Some(known) = known {
+                say(&h, id, Meldung::Geraet { key: "00ff".into(), known });
+            }
+            say(&h, id, Meldung::Stand(Stand::Password { wrong: false }));
+            let v = h.views().remove(0);
+            if known == Some(true) {
+                assert!(v.state == Zustand::Live(Stand::Connecting) && h.lock().groups[0].trying == Some(id));
+            } else {
+                assert!(v.state == Zustand::Live(Stand::Password { wrong: false }) && v.note == UNKNOWN && h.lock().groups[0].password.is_none());
+                assert_eq!(v.device_key, if known.is_some() { "00ff" } else { "" });
+                h.password(id, "geheim".to_string().into(), false);
+            }
+            assert!(h.take_device_keys().is_empty(), "noch nicht angemeldet");
+            say(&h, id, Meldung::Geraet { key: "00ff".into(), known: true });
+            say(&h, id, Meldung::Stand(Stand::Running));
+            let keys = h.take_device_keys();
+            assert!(keys.len() == 1 && keys[0].key == "00ff" && keys[0].connection == "a" && keys[0].server == "KEY=" && h.take_device_keys().is_empty());
+            asked.join().unwrap().unwrap();
+            std::fs::remove_file(log).unwrap();
+        }
+    }
+
+    /// Hat am Gerät jemand zugestimmt, sagt die Anmeldung nichts über das Kennwort
+    #[test]
+    fn only_a_checked_password_is_kept() {
+        for clicked in [false, true] {
+            let (h, log) = hub("klick");
+            let (id, asked) = one(&h, false, None);
+            // Vorher schon auf jemanden gewartet: sagt nichts über das Kennwort danach
+            say(&h, id, Meldung::Stand(Stand::Accept));
+            say(&h, id, Meldung::Stand(Stand::Password { wrong: false }));
+            h.password(id, "vertippt".to_string().into(), true);
+            if clicked {
+                say(&h, id, Meldung::Stand(Stand::Accept));
+            }
+            say(&h, id, Meldung::Stand(Stand::Running));
+            assert_eq!(h.take_keep().len(), usize::from(!clicked));
+            assert!(h.lock().groups.is_empty());
+            asked.join().unwrap().unwrap();
+            std::fs::remove_file(log).unwrap();
+        }
+    }
+
+    /// Ein übernommener Sitzungsprozess kann weder nach fremden Kennwörtern fragen noch den Speicher füllen
+    #[test]
+    fn sessions_are_kept_in_bounds() {
+        let login = || Stand::Login { user: "u".into(), error: String::new() };
+        let certificate = || Stand::Certificate { host: "h".into(), fingerprint: "00".into(), changed: false, reason: String::new() };
+        for (rdp, stand, fits) in [
+            (false, login(), false),
+            (false, certificate(), false),
+            (true, login(), true),
+            (true, certificate(), true),
+            (true, Stand::Password { wrong: false }, false),
+            (true, Stand::Code { wrong: false }, false),
+            (false, Stand::Code { wrong: false }, true),
+        ] {
+            let (h, log) = hub("frage");
+            let (id, asked) = one(&h, rdp, None);
+            say(&h, id, Meldung::Stand(stand.clone()));
+            assert_eq!(h.views()[0].state, if fits { Zustand::Live(stand) } else { Zustand::Ended(WRONG_QUESTION.into()) });
+            h.stop(id);
+            asked.join().unwrap().unwrap();
+            std::fs::remove_file(log).unwrap();
+        }
+        // Zeile ohne Ende
+        let (h, log) = hub("lang");
+        let (id, asked) = one(&h, true, None);
+        let endless = BufReader::new(std::io::repeat(b'x'));
+        h.attach_pipes(id, &Start::Rdp(Params::default()), Box::new(std::io::sink()), Box::new(endless), Box::new(()));
+        until("zu lang", || matches!(&h.views()[0].state, Zustand::Ended(t) if t.contains("zu viel")));
+        asked.join().unwrap().unwrap();
+        std::fs::remove_file(log).unwrap();
+    }
+
+    #[test]
+    fn history_hides_nothing() {
+        assert_eq!(shown("dir  /b"), "dir  /b");
+        assert_eq!(shown("echo a\u{202e}b\u{200b}"), "echo a\u{fffd}b\u{fffd}");
+        let long = shown(&"x".repeat(2001));
+        assert!(long.starts_with(&"x".repeat(2000)) && long.ends_with("… (gekürzt, zusammen 2001 Zeichen)"));
+    }
+
     /// Schließt Claude während der Frage einen Teil davon, ist die ganze Anfrage weg
     #[test]
     fn a_question_does_not_change() {
@@ -1241,6 +1413,7 @@ pub(crate) mod tests {
             h.take_allowed();
             h.offer(v[0].id, "richtig".to_string().into());
             let say = |id: u64, s: Stand| h.with(id, |h, x| h.take(x, Meldung::Stand(s)));
+            v.iter().for_each(|x| h.with(x.id, |h, x| h.take(x, Meldung::Geraet { key: "00ff".into(), known: true })));
             v.iter().for_each(|x| say(x.id, Stand::Password { wrong: false }));
             assert_eq!(h.lock().groups[0].trying, Some(v[0].id));
             say(v[0].id, Stand::Ended(reason.into()));

@@ -54,7 +54,7 @@ pub fn run() {
     });
     let Some(start) = rx.recv().ok().and_then(|l| Start::from_line(&l)) else { return };
     let mut s = match open(start) {
-        Ok(side) => Session { side, told: None, sight: Sight::default() },
+        Ok(side) => Session { side, told: None, device: None, sight: Sight::default() },
         Err(e) => return report(&Meldung::Stand(Stand::Ended(e))),
     };
     s.serve(&rx);
@@ -108,6 +108,10 @@ trait Side {
     fn notice(&self) -> Option<String> {
         None
     }
+    /// Schlüssel des Geräts, und ob es damit schon bekannt ist (nur RustDesk)
+    fn device(&self) -> Option<(String, bool)> {
+        None
+    }
     #[cfg(rustdesk_kern)]
     fn desk(&mut self) -> Option<&mut rustdesk::Desk> {
         None
@@ -134,6 +138,8 @@ fn open(start: Start) -> Done<Box<dyn Side>> {
 struct Session {
     side: Box<dyn Side>,
     told: Option<Stand>,
+    /// zuletzt gemeldet
+    device: Option<(String, bool)>,
     sight: Sight,
 }
 
@@ -219,6 +225,14 @@ impl Session {
         self.side.tick();
         let state = self.side.state();
         let over = matches!(state, Stand::Ended(_));
+        // Zuerst: Davon hängt ab, ob das Hauptprogramm auf die Frage nach dem Kennwort das gespeicherte schickt
+        let device = self.side.device();
+        if self.device != device {
+            if let Some((key, known)) = device.clone() {
+                report(&Meldung::Geraet { key, known });
+            }
+            self.device = device;
+        }
         if self.told.as_ref() != Some(&state) {
             report(&Meldung::Stand(state.clone()));
             self.told = Some(state);

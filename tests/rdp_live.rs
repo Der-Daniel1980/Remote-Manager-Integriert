@@ -32,11 +32,11 @@ fn rdp_live() {
     let (tx, rx) = std::sync::mpsc::channel();
     let l = Launcher::new(tx, std::sync::Arc::new(|| {}));
     let opts = Resolved::new(&d, &c);
-    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default() });
+    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default(), device_key: Default::default() });
     match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
         rmcore::launch::Msg::Status(s) => println!("{s}"),
         rmcore::launch::Msg::Error(e) => panic!("{e}"),
-        rmcore::launch::Msg::Ask(_) => panic!("unter Windows fragt mstsc selbst"),
+        _ => panic!("unter Windows fragt mstsc selbst"),
     }
     let e = rmcore::platform::cred_read("TERMSRV/192.0.2.10", rmcore::platform::TYPE_GENERIC).expect("TERMSRV-Anmeldung");
     assert_eq!(e.user, "TEST\\selbsttest");
@@ -79,13 +79,14 @@ fn rdp_linux_live() {
     let l = Launcher::new(tx, std::sync::Arc::new(|| {}));
     let opts = Resolved::new(&d, &c);
     let start = Instant::now();
-    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default() });
+    l.start(Job { conn: c, cred: Some(cred), opts, cleanup: CLEANUP_ON_EXIT.into(), launch_mode: LAUNCH_DEFAULT_RDP.into(), action: Default::default(), session: Default::default(), password: Default::default(), device_key: Default::default() });
     let mut answers: Vec<String> = var("RM_RDP_ANSWER").split(';').map(String::from).collect();
     let time = Duration::from_secs(var("RM_RDP_SECONDS").parse().unwrap_or(8));
     while let Ok(m) = rx.recv_timeout(time.saturating_sub(start.elapsed())) {
         match m {
             Msg::Status(s) => println!("{:>5} ms  Status: {s}", start.elapsed().as_millis()),
             Msg::Error(e) => println!("{:>5} ms  Fehler: {e}", start.elapsed().as_millis()),
+            Msg::DeviceKey(_) => unreachable!("nur RustDesk"),
             Msg::Ask(ask) => {
                 println!("{:>5} ms  Frage: {:?}", start.elapsed().as_millis(), ask.what);
                 let kind = match &ask.what {

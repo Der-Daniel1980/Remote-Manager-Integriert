@@ -1506,7 +1506,10 @@ mod tests {
             for id in [now(Art::Screen).id, now(Art::Files).id] {
                 let ((input, to), (from, mut out)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
                 std::thread::spawn(move || {
-                    let mut say = |s: Stand| writeln!(out, "{}", Meldung::Stand(s).to_line()).unwrap();
+                    let mut say = |s: Stand| {
+                        let known = s == Stand::Running;
+                        writeln!(out, "{}\n{}", Meldung::Geraet { key: "00ff 12ab".into(), known }.to_line(), Meldung::Stand(s).to_line()).unwrap();
+                    };
                     for l in BufReader::new(input).lines().map_while(Result::ok) {
                         match Order::from_line(&l) {
                             Some(Order::Answer(Antwort::Password(p))) => say(if p.as_str() == "geheim" { Stand::Running } else { Stand::Password { wrong: true } }),
@@ -1537,6 +1540,7 @@ mod tests {
             assert_eq!(t.join().unwrap().unwrap().text.matches(": ready").count(), 2);
             ui.frames(2);
             assert_eq!(ui.app.data().rustdesk_password(ui.app.data().connections.last().unwrap()), keep.then_some("geheim"));
+            assert_eq!(ui.app.data().connections.last().unwrap().rustdesk_device_key(), if keep { "00ff 12ab" } else { "" }, "der Schlüssel nur zusammen mit einem Kennwort");
             hub.views().iter().for_each(|v| hub.stop(v.id));
             // sonst gälte die Ablehnung des Terminals auch für den zweiten Durchgang
             hub.forget_refusals();
@@ -1544,6 +1548,38 @@ mod tests {
         // Gesperrt und wieder offen steht es in der Datei
         let path = ui.app.vault_path.clone();
         assert!(!std::fs::read(&path).unwrap().windows(6).any(|w| w == b"geheim"), "nur verschlüsselt");
+    }
+
+    /// Meldet ein Sitzungsfenster den Schlüssel des Geräts, kommt er zum gespeicherten Kennwort, sonst nirgendwohin
+    #[test]
+    fn device_keys_belong_to_a_password() {
+        use rmcore::launch::DeviceKey;
+        let mut ui = Ui::new();
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        let d = &mut ui.app.vault.as_mut().unwrap().data;
+        d.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "KEY=".into(), ..Default::default() };
+        d.connections.push(c.clone());
+        let mut learn = |host: &str, server: &str, key: &str| {
+            ui.app.learn_device_key(DeviceKey { connection: c.id.clone(), host: host.into(), server: server.into(), key: key.into() });
+            ui.app.data().connections.last().unwrap().clone()
+        };
+        assert!(learn("123456789", "KEY=", "00ff").options.is_empty(), "nichts gespeichert, nichts zu merken");
+        ui.app.vault.as_mut().unwrap().data.connections.last_mut().unwrap().set_rustdesk_password("KEY=", "geheim");
+        let mut learn = |host: &str, server: &str, key: &str| {
+            ui.app.learn_device_key(DeviceKey { connection: c.id.clone(), host: host.into(), server: server.into(), key: key.into() });
+            ui.app.data().connections.last().unwrap().clone()
+        };
+        assert_eq!(learn("987654321", "KEY=", "00ff").rustdesk_device_key(), "", "inzwischen eine andere ID");
+        assert_eq!(learn("123456789", "ANDERER=", "00ff").rustdesk_device_key(), "", "inzwischen ein anderer Server");
+        let before = learn("123456789", "ANDERER=", "00ff").modified;
+        let new = learn("123 456 789", "KEY=", "00ff");
+        assert!(new.rustdesk_device_key() == "00ff" && ts(&new.modified) == ts(&before) + 1, "verliert gegen jede Bearbeitung");
+        assert_eq!(learn("123456789", "KEY=", "00ff"), new, "bekannt: kein erneutes Speichern");
+        assert_eq!(Vault::unlock(&ui.app.vault_path, "Nur-ein-Test-1").unwrap().data.connections.last().unwrap().rustdesk_device_key(), "00ff");
+        // Gesperrt: nichts
+        ui.app.vault = None;
+        ui.app.learn_device_key(DeviceKey { connection: c.id.clone(), host: "123456789".into(), server: "KEY=".into(), key: "11".into() });
     }
 
     /// Zusehen: nur auf Klick, nur ansehen, und das Bild ist mit der Sitzung weg

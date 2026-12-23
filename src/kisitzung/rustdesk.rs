@@ -26,6 +26,10 @@ pub struct Desk {
     exchange: PathBuf,
     picture: Picture,
     trusted: bool,
+    /// Im Tresor steht ein Kennwort für das Gerät
+    stored: bool,
+    /// In dieser Sitzung ging ein Kennwort an das Gerät
+    sent: bool,
     shell: Arc<Mutex<Screen>>,
     /// letzte Ausgabe der Shell
     heard: Arc<Mutex<Instant>>,
@@ -47,7 +51,7 @@ pub fn open(params: &session::Params, exchange: PathBuf) -> Done<Box<dyn Side>> 
         session::Kind::Files => Kind::Files,
         session::Kind::Terminal => Kind::Terminal,
     };
-    let viewer = Viewer::connect_background(kind, &params.id, s.always_relay, || {})?;
+    let viewer = Viewer::connect_background(kind, &params.id, s.always_relay, &params.device_key, || {})?;
     let (shell, heard) = (Arc::new(Mutex::new(Screen::new(TERMINAL))), Arc::new(Mutex::new(Instant::now())));
     if kind == Kind::Terminal {
         let (shell, heard, answer) = (shell.clone(), heard.clone(), viewer.terminal_writer());
@@ -64,7 +68,7 @@ pub fn open(params: &session::Params, exchange: PathBuf) -> Done<Box<dyn Side>> 
             }
         }));
     }
-    Ok(Box::new(Desk { viewer, kind, exchange, picture: Picture::default(), trusted: false, shell, heard, opened: false, read: 0, prompt: String::new(), replace: false }))
+    Ok(Box::new(Desk { viewer, kind, exchange, picture: Picture::default(), trusted: false, stored: params.stored, sent: false, shell, heard, opened: false, read: 0, prompt: String::new(), replace: false }))
 }
 
 impl Side for Desk {
@@ -112,7 +116,10 @@ impl Side for Desk {
                 }
                 if !self.trusted {
                     self.trusted = true;
-                    self.viewer.remember_key();
+                    // Wie im Sitzungsfenster: Wer nie nach dem Kennwort gefragt hat, soll es nicht beim nächsten Mal ungefragt bekommen
+                    if !self.stored || self.sent || self.viewer.key_known() {
+                        self.viewer.remember_key();
+                    }
                 }
                 if self.kind == Kind::Terminal && !self.opened {
                     self.opened = true;
@@ -138,11 +145,19 @@ impl Side for Desk {
 
     fn answer(&mut self, a: Antwort) {
         match a {
-            Antwort::Password(p) => self.viewer.login(&p),
+            Antwort::Password(p) => {
+                self.sent = true;
+                self.viewer.login(&p);
+            }
             Antwort::Code(c) => self.viewer.send_code(&c),
             Antwort::Choose(n) => self.viewer.choose_session(n),
             _ => {}
         }
+    }
+
+    fn device(&self) -> Option<(String, bool)> {
+        let key = self.viewer.key_fingerprints().1;
+        (!key.is_empty()).then(|| (key, self.viewer.key_known()))
     }
 
     fn may_control(&self) -> bool {

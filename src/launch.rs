@@ -23,6 +23,17 @@ pub enum Msg {
     Error(String),
     /// Rückfrage; danach mit der Antwort noch einmal starten (nur RDP unter Linux)
     Ask(Box<Ask>),
+    /// Ein RustDesk-Fenster ist angemeldet: Schlüssel des Geräts, für das das gespeicherte Kennwort gilt
+    DeviceKey(DeviceKey),
+}
+
+/// Schlüssel eines Geräts, mit dem die Anmeldung geklappt hat
+pub struct DeviceKey {
+    /// Verbindung, ID und Server, für die das gilt
+    pub connection: String,
+    pub host: String,
+    pub server: String,
+    pub key: String,
 }
 
 /// Warum RDP nicht gestartet ist
@@ -56,6 +67,8 @@ pub struct Job {
     pub session: session::SessionServer,
     /// gespeichertes Kennwort für ein eingebautes RustDesk-Fenster; der installierte Client bekommt nie eins
     pub password: Zeroizing<String>,
+    /// Schlüssel des Geräts, zu dem es gehört, falls schon bekannt
+    pub device_key: String,
 }
 
 /// Weckt die Oberfläche, sobald eine Meldung im Kanal liegt (statt regelmäßig nachzusehen)
@@ -267,7 +280,9 @@ impl Launcher {
                     Ok(()) => Ok(()),
                 }
             } else if job.conn.is_rustdesk() && let Some(kind) = session::kind_for(job.action, &job.conn.host) {
-                session::start(&session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone(), password: job.password.clone() })
+                let params = session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone(), password: job.password.clone(), device_key: job.device_key.clone(), stored: false };
+                let (to, connection, host, server) = (me.clone(), job.conn.id.clone(), job.conn.host.clone(), job.session.key.clone());
+                session::start(&params, move |key| to.send(Msg::DeviceKey(DeviceKey { connection: connection.clone(), host: host.clone(), server: server.clone(), key })))
             } else if job.conn.is_rustdesk() {
                 rustdesk::start(&job.conn.host, job.action)
             } else {
