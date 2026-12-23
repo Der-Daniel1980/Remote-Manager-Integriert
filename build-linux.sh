@@ -64,6 +64,8 @@ if [[ -n "$install" ]]; then
     install -Dm755 "$target/remote-manager-integriert-ssh"  "$HOME/.local/bin/remote-manager-integriert-ssh"
     install -Dm755 "$target/remote-manager-integriert-cli"  "$HOME/.local/bin/remote-manager-integriert-cli"
     install -Dm644 packaging/remote-manager-integriert.desktop   "$HOME/.local/share/applications/remote-manager-integriert.desktop"
+    # Voller Pfad: Nicht jede Sitzung sucht in ~/.local/bin, das Startmenü fände das Programm sonst nicht
+    sed -i "s|^Exec=.*|Exec=\"$HOME/.local/bin/remote-manager-integriert\"|" "$HOME/.local/share/applications/remote-manager-integriert.desktop"
     install -Dm644 packaging/remote-manager-integriert.png       "$HOME/.local/share/icons/hicolor/256x256/apps/remote-manager-integriert.png"
     install -Dm644 -t "$HOME/.local/share/doc/remote-manager-integriert" LICENSE packaging/licenses/*
     if [[ "${#module[@]}" -gt 0 ]]; then
