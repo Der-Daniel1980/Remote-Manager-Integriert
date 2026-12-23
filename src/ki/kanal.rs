@@ -251,8 +251,8 @@ mod system {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-    use windows_sys::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -278,6 +278,34 @@ mod system {
         std::ffi::OsStr::new(s).encode_wide().chain([0]).collect()
     }
 
+    /// `sid` muss gültig sein
+    unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+        unsafe {
+            let mut text = null_mut();
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let n = (0..).take_while(|i| *text.add(*i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    /// Wem die Leitung gehört. Ein anderes Konto kann sich hier nicht als dieses ausgeben.
+    fn owner(pipe: &File) -> io::Result<String> {
+        unsafe {
+            let (mut sid, mut sd) = (null_mut(), null_mut());
+            let r = GetSecurityInfo(pipe.as_raw_handle(), SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut sid, null_mut(), null_mut(), null_mut(), &mut sd);
+            if r != 0 {
+                return Err(io::Error::from_raw_os_error(r as i32));
+            }
+            let text = sid_text(sid);
+            LocalFree(sd);
+            text
+        }
+    }
+
     /// SID des eigenen Benutzerkontos
     fn own_sid() -> io::Result<String> {
         unsafe {
@@ -289,14 +317,10 @@ mod system {
             let (mut buf, mut len) = ([0u64; 32], 0);
             let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, &mut len);
             CloseHandle(token);
-            let mut text = null_mut();
-            if ok == 0 || ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) == 0 {
+            if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let n = (0..).take_while(|i| *text.add(*i) != 0).count();
-            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-            LocalFree(text.cast());
-            Ok(sid)
+            sid_text((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid)
         }
     }
 
@@ -320,7 +344,8 @@ mod system {
             let name = format!("{PREFIX}{}", crate::model::new_id());
             let mut security = null_mut();
             // Zugriff nur für dieses Benutzerkonto, nichts geerbt
-            let sddl = wide(&format!("D:P(A;;GA;;;{})", own_sid()?));
+            let me = own_sid()?;
+            let sddl = wide(&format!("O:{me}D:P(A;;GA;;;{me})"));
             if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut security, null_mut()) } == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -357,7 +382,8 @@ mod system {
         for _ in 0..20 {
             // Die Gegenseite darf uns erkennen, aber nicht in unserem Namen handeln
             match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION).open(&name) {
-                Ok(f) => return Ok(Conn(f)),
+                // Nach einem Absturz könnte ein anderes Konto den alten Namen benutzen
+                Ok(f) => return if owner(&f)? == own_sid()? { Ok(Conn(f)) } else { Err(io::ErrorKind::PermissionDenied.into()) },
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => unsafe {
                     WaitNamedPipeW(wide(&name).as_ptr(), 500);
                 },

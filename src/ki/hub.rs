@@ -74,6 +74,8 @@ struct Sitzung {
     /// Laufender Auftrag und seine Antwort
     waiting: Option<u64>,
     reply: Option<Result<Ergebnis, String>>,
+    /// Der Grund für das Ende kann Namen und Adressen aus dem Tresor oder Meldungen anderer Programme enthalten: nur für das Fenster
+    private: bool,
 }
 
 #[derive(Default)]
@@ -85,7 +87,7 @@ struct Inner {
     clients: HashMap<String, String>,
     sessions: Vec<Sitzung>,
     next: u64,
-    refused: HashMap<(String, Art), Instant>,
+    refused: HashMap<String, Instant>,
 }
 
 pub struct Hub {
@@ -96,6 +98,8 @@ pub struct Hub {
 }
 
 type Reply = Result<Ergebnis, String>;
+
+const NO_LOG: &str = "Das Protokoll lässt sich nicht schreiben.";
 
 const OFF: &str = "Access for Claude is switched off in Remote Manager. Only the user can switch it on there (entry \"Claude-Zugriff\" in the side bar).";
 const LOCKED: &str = "The vault in Remote Manager is locked. Ask the user to unlock it.";
@@ -167,9 +171,11 @@ impl Hub {
     pub fn allow(&self, id: u64, right: Recht) {
         self.with(id, |h, s| {
             if s.view.state == Zustand::Ask {
+                if h.log.write(&s.view.device.name, if right == Recht::Control { "Erlaubt: ansehen und bedienen" } else { "Erlaubt: nur ansehen" }).is_err() {
+                    return h.end(s, NO_LOG);
+                }
                 s.view.right = right;
                 s.state(Zustand::Allowed);
-                h.note(&s.view.device.name, if right == Recht::Control { "Erlaubt: ansehen und bedienen" } else { "Erlaubt: nur ansehen" });
             }
         });
     }
@@ -178,7 +184,7 @@ impl Hub {
         let mut i = self.lock();
         let Inner { sessions, refused, .. } = &mut *i;
         if let Some(s) = sessions.iter_mut().find(|s| s.view.id == id && s.open()) {
-            refused.insert((s.view.device.id.clone(), s.view.art), Instant::now());
+            refused.insert(s.view.device.id.clone(), Instant::now());
             self.end(s, "Der Nutzer hat abgelehnt.");
         }
         drop(i);
@@ -212,8 +218,14 @@ impl Hub {
         self.with(id, |h, s| h.end(s, "Der Nutzer hat die Sitzung beendet."));
     }
 
+    /// `reason` sieht nur der Nutzer
     pub fn fail(&self, id: u64, reason: &str) {
-        self.with(id, |h, s| h.end(s, reason));
+        self.with(id, |h, s| h.end_private(s, reason));
+    }
+
+    /// Wartet diese Sitzung noch auf ihre Anmeldung?
+    pub fn preparing(&self, id: u64) -> bool {
+        self.lock().sessions.iter().any(|s| s.view.id == id && s.view.state == Zustand::Preparing)
     }
 
     /// Beendete Sitzung nicht mehr zeigen
@@ -227,6 +239,10 @@ impl Hub {
     }
 
     pub fn attach_with(self: &Arc<Self>, id: u64, start: &Start, exe: &Path) {
+        // Inzwischen beendet: Die Anmeldung verlässt dieses Programm gar nicht erst
+        if !self.preparing(id) {
+            return;
+        }
         let child = Command::new(exe).arg(super::SWITCH).env_remove("SSLKEYLOGFILE").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         match child {
             Ok(mut c) => {
@@ -250,6 +266,17 @@ impl Hub {
                 s.state(Zustand::Live(Stand::Connecting));
             }
         });
+        // Fristen gelten auch, wenn das Fenster ruht und niemand sonst nachsieht
+        let hub = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                let Some(h) = hub.upgrade() else { return };
+                if !h.views().iter().any(|v| v.id == id && !matches!(v.state, Zustand::Ended(_))) {
+                    return h.tell();
+                }
+            }
+        });
         let hub = self.clone();
         std::thread::spawn(move || {
             for line in output.lines().map_while(Result::ok) {
@@ -263,10 +290,10 @@ impl Hub {
 
     fn take(&self, s: &mut Sitzung, m: Meldung) {
         match m {
-            Meldung::Stand(Stand::Ended(reason)) => self.end(s, &reason),
+            Meldung::Stand(Stand::Ended(reason)) => self.end_private(s, &reason),
             Meldung::Stand(stand) => {
-                if stand == Stand::Running && s.view.last.is_empty() {
-                    self.note(&s.view.device.name, "Verbunden");
+                if stand == Stand::Running && s.view.last.is_empty() && self.log.write(&s.view.device.name, "Verbunden").is_err() {
+                    return self.end(s, NO_LOG);
                 }
                 s.state(Zustand::Live(stand));
             }
@@ -275,10 +302,17 @@ impl Hub {
         }
     }
 
-    fn end(&self, s: &mut Sitzung, reason: &str) {
+    /// `reason`: fester Text, den auch Claude und das Protokoll bekommen
+    fn end(&self, s: &mut Sitzung, reason: &'static str) {
         (s.line, s.process) = (None, None);
         s.state(Zustand::Ended(reason.to_string()));
         self.note(&s.view.device.name, &format!("Beendet: {reason}"));
+    }
+
+    fn end_private(&self, s: &mut Sitzung, reason: &str) {
+        s.private = true;
+        self.end(s, "Verbindung nicht zustande gekommen oder getrennt.");
+        s.view.state = Zustand::Ended(reason.to_string());
     }
 
     fn expire(&self, i: &mut Inner) {
@@ -383,7 +417,7 @@ impl Hub {
         if i.sessions.iter().filter(|s| s.open()).count() >= MOST_SESSIONS {
             return Err(format!("At most {MOST_SESSIONS} sessions at a time. Close one first."));
         }
-        if i.refused.contains_key(&(device.id.clone(), art)) {
+        if i.refused.contains_key(&device.id) {
             return Err("The user has just declined this. Talk to the user before asking again.".into());
         }
         let name = i.clients.get(client).cloned().unwrap_or_default();
@@ -391,7 +425,7 @@ impl Hub {
         i.next += 1;
         let (id, now) = (i.next, Instant::now());
         let view = Ansicht { id, client: name, device, art, purpose, right: Recht::View, state: Zustand::Ask, last: String::new(), since: now };
-        i.sessions.push(Sitzung { view, client: client.into(), used: now, line: None, process: None, next: 0, waiting: None, reply: None });
+        i.sessions.push(Sitzung { view, client: client.into(), used: now, line: None, process: None, next: 0, waiting: None, reply: None, private: false });
         drop(i);
         self.tell();
         self.wait_ready(client, id, Duration::from_secs(25))
@@ -541,8 +575,9 @@ impl Sitzung {
                 Stand::Accept => "somebody at the remote device has to accept the connection".into(),
                 Stand::Running if v.right == Recht::View => "ready, viewing only".into(),
                 Stand::Running => "ready".into(),
-                Stand::Ended(t) => format!("ended: {t}"),
+                Stand::Ended(_) => "ended".into(),
             },
+            Zustand::Ended(_) if self.private => "ended: the connection failed or was closed. Remote Manager shows the user the reason; ask them if you need it.".into(),
             Zustand::Ended(t) => format!("ended: {t}"),
         };
         format!("Session {} ({}, {}): {state}", v.id, v.device.name, v.art.name())
@@ -723,17 +758,44 @@ pub(crate) mod tests {
     fn a_refusal_holds() {
         let (h, log) = hub("nein");
         h.hello(ME, "claude-code");
-        h.set(true, true, vec![device("a", true)]);
+        h.set(true, true, vec![device("a", false)]);
         let asked = open(&h, json!({"connection": "a", "purpose": "x"}));
         until("Frage", || h.views().len() == 1);
         h.deny(h.views()[0].id);
         assert!(asked.join().unwrap().unwrap().text.contains("abgelehnt"));
-        assert!(h.handle(ME, "open_session", &json!({"connection": "a", "purpose": "x"})).unwrap_err().contains("declined"));
+        // auch nicht für eine andere Art von Sitzung
+        for mode in ["screen", "terminal"] {
+            assert!(h.handle(ME, "open_session", &json!({"connection": "a", "purpose": "x", "mode": mode})).unwrap_err().contains("declined"));
+        }
         // Ohne Protokoll keine Sitzung
         let h = Hub::new(Protokoll::new(std::env::temp_dir().join("gibt es nicht/x.txt")), || {});
         h.hello(ME, "claude-code");
         h.set(true, true, vec![device("a", true)]);
         assert!(h.handle(ME, "open_session", &json!({"connection": "a", "purpose": "x"})).unwrap_err().contains("activity log"));
+        std::fs::remove_file(log).unwrap();
+    }
+
+    /// Warum es nicht ging, erfährt der Nutzer. Claude und das Protokoll bekommen nur, dass es nicht ging.
+    #[test]
+    fn reasons_stay_in_the_window() {
+        let (h, log) = hub("grund");
+        h.hello(ME, "claude-code");
+        h.set(true, true, vec![device("a", true)]);
+        let asked = open(&h, json!({"connection": "a", "purpose": "x"}));
+        until("Frage", || h.views().len() == 1);
+        let id = h.views()[0].id;
+        h.allow(id, Recht::View);
+        assert!(h.take_allowed().len() == 1 && h.preparing(id));
+        h.fail(id, "Eintrag „Admin (geheim)“ auf srv.example fehlt");
+        assert_eq!(h.views()[0].state, Zustand::Ended("Eintrag „Admin (geheim)“ auf srv.example fehlt".into()));
+        let told = asked.join().unwrap().unwrap().text;
+        assert!(told.contains("ended") && !told.contains("geheim") && !told.contains("srv.example"), "{told}");
+        // Danach startet kein Prozess mehr; der falsche Pfad fiele sonst als neuer Grund auf
+        assert!(!h.preparing(id));
+        h.attach_with(id, &Start::Rdp(Params::default()), Path::new("gibt es nicht"));
+        assert!(matches!(&h.views()[0].state, Zustand::Ended(t) if t.contains("fehlt")));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("Beendet") && !text.contains("geheim") && !text.contains("srv.example"), "{text}");
         std::fs::remove_file(log).unwrap();
     }
 }

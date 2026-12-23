@@ -37,6 +37,9 @@ pub enum Aktion {
 
 /// Mehr auf einmal ist fast immer ein Versehen
 const MAX_TEXT: usize = 10_000;
+/// Einzelne Tastendrücke und Zeilen brauchen Zeit; so viele sind sicher vor Ablauf von [`Aktion::patience`] geschickt
+const MAX_STROKES: usize = 2000;
+const MAX_LINES: usize = 500;
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     v[key].as_f64().filter(|n| n.is_finite()).ok_or_else(|| format!("Missing or invalid number: {key}"))
@@ -109,7 +112,14 @@ impl Aktion {
                     }
                     Aktion::Scroll { at: at()?, x, y }
                 }
-                "type_text" => Aktion::Type { text: text(v, "text", MAX_TEXT)?, strokes: v["as_key_presses"] == true },
+                "type_text" => {
+                    let (text, strokes) = (text(v, "text", MAX_TEXT)?, v["as_key_presses"] == true);
+                    // Was länger dauert als `patience`, liefe weiter, obwohl Claude schon einen Fehler gemeldet bekam
+                    if strokes && text.chars().count() > MAX_STROKES || text.matches(['\n', '\t']).count() > MAX_LINES {
+                        return Err(format!("Too long for one call. Send at most {MAX_LINES} line breaks and tabs, and at most {MAX_STROKES} characters with as_key_presses, then go on with the next part."));
+                    }
+                    Aktion::Type { text, strokes }
+                }
                 "press_keys" => Aktion::Keys { keys: tasten::parse(&text(v, "keys", 1000)?)? },
                 "wait" => Aktion::Wait { seconds: seconds(1.0, 30.0)? },
                 "run_command" => {
@@ -231,6 +241,8 @@ mod tests {
         assert!(a("scroll", json!({"x": 1, "y": 1})).is_err());
         assert!(a("run_command", json!({"command": "a\nb"})).is_err() && a("run_command", json!({"command": "a\n"})).is_ok());
         assert!(a("type_text", json!({"text": "x".repeat(10_001)})).is_err());
+        assert!(a("type_text", json!({"text": "x".repeat(3000)})).is_ok() && a("type_text", json!({"text": "x".repeat(3000), "as_key_presses": true})).is_err());
+        assert!(a("type_text", json!({"text": "a\n".repeat(501)})).is_err());
         assert!(Aktion::parse("open_session", &json!({})).is_none() && Aktion::parse("allow", &json!({})).is_none());
     }
 
