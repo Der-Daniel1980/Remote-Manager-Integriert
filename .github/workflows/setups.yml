@@ -18,7 +18,10 @@ env:
 jobs:
   programme:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        fassung: [mit, ohne]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,15 +32,20 @@ jobs:
           sudo apt-get install -qy --no-install-recommends cmake ninja-build nasm pkg-config libclang-dev
           rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
           rustup default "$RUST"
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+          # Spiegelserver aus ziglang.org/download/community-mirrors.txt, ziglang.org selbst ist oft sehr langsam; es zählt die Prüfsumme
+          for m in https://pkg.hexops.org/zig https://ziglang.freetls.fastly.net https://pkg.earth/zig "https://ziglang.org/download/$ZIG"; do
+            curl -fsSL --proto '=https' --max-time 180 -o "$RUNNER_TEMP/zig.tar.xz" "$m/zig-x86_64-linux-$ZIG.tar.xz" || continue
+            echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c - && break
+          done
           echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
           cargo install --locked "cargo-zigbuild@$ZIGBUILD"
-      - name: Beide Fassungen bauen
-        run: CARGO_BUILD_JOBS="$(nproc)" ./build-windows-wsl.sh
+      - name: Fassung bauen
+        run: CARGO_BUILD_JOBS="$(nproc)" ./build-windows-wsl.sh ${{ matrix.fassung }}
       - name: Tests für Windows bauen
+        if: matrix.fassung == 'ohne'
         run: |
           mkdir -p dist/tests
           cargo-zigbuild test --no-run --locked --lib --no-default-features --features rdp,mcp --target x86_64-pc-windows-gnu --message-format=json \
@@ -46,12 +54,13 @@ jobs:
           cp "$(cat tests.txt)" dist/tests/rmcore-tests.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: programme
+          name: programme-${{ matrix.fassung }}
           path: dist/
           if-no-files-found: error
           retention-days: 1
       # Weicht auch bei einer anderen Version von zig oder Rust ab, daher nur ein Hinweis
       - name: Lizenzliste noch vollständig?
+        if: matrix.fassung == 'ohne'
         continue-on-error: true
         run: |
           python3 tools/licenses.py
@@ -70,7 +79,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programme
+          pattern: programme-*
+          merge-multiple: true
           path: dist
       - name: Programme starten, Tests ausführen
         shell: powershell
@@ -93,6 +103,7 @@ jobs:
             $out = & "$env:LOCALAPPDATA\Programs\RemoteManagerIntegriert\remote-manager-integriert-cli.exe" --vault "$env:RUNNER_TEMP\gibt-es-nicht.rmv" status
             if ("$out" -notmatch 'no_vault') { throw "$($s.Name): installiertes Programm startet nicht: $out" }
           }
+          exit 0 # ohne Tresor endet die CLI mit 3, das gälte sonst als Fehlschlag
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: setups
