@@ -15,7 +15,7 @@ Neue Felder, jeweils am Ende (Aufbau sonst wie in [SYNC.md](SYNC.md)):
 | `RustDeskServer`, `RustDeskToken`, `RustDeskAllowHttp` | Adresse, API-Token, „unverschlüsselt erlaubt“ (`1` oder leer); gehören beim Zusammenführen zu den Einstellungen (`SettingsModified`) |
 | `RustDeskIdServer`, `RustDeskRelayServer`, `RustDeskKey`, `RustDeskAlwaysRelay` | eigener Server für die eingebaute Sitzung: Adresse, Relay (leer = wie Adresse), öffentlicher Schlüssel, „immer über Relay“ (`1` oder leer); ebenfalls Einstellungen |
 | `Connection/Options/Setting` mit `Key="rustdesk-password"` | gespeichertes Kennwort des Geräts, seit 0.12.0, nur auf Wunsch: `<ID> <öffentlicher Schlüssel des Servers> <Kennwort>` |
-| `Connection/Options/Setting` mit `Key="rustdesk-password-info"` | Angaben dazu, nach 0.12.0: `<ID> <zuletzt geändert, UTC> <Schlüssel des Geräts>`, der Schlüssel als Fingerabdruck und leer, solange er nicht bekannt ist. Bleibt auch nach dem Entfernen des Kennworts stehen ([SYNC.md](SYNC.md) §3) |
+| `Connection/Options/Setting` mit `Key="rustdesk-password-info"` | Angaben dazu, seit 0.12.1: `<ID> <zuletzt geändert, UTC> <Schlüssel des Geräts>`, der Schlüssel als Fingerabdruck und leer, solange er nicht bekannt ist. Bleibt auch nach dem Entfernen des Kennworts stehen ([SYNC.md](SYNC.md) §3) |
 
 **Gespeichertes Kennwort.** Es steht bei den Einstellungen der Verbindung und nicht in einem eigenen Element, weil frühere Versionen und die Fassung ohne
 RustDesk dort auch unbekannte Einträge beim Speichern und Abgleichen behalten. Der Wert ist im Tresor wie alles andere verschlüsselt. Er gilt nur, solange ID

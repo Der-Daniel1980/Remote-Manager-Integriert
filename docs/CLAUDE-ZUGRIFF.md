@@ -151,7 +151,7 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
   Text in gewöhnlichen Fenstern und Tastendrücke in einem Fenster von PowerShell 5.1; über RustDesk 1.5.5 als Dienst (ebenfalls Version 0.11.0): Bild samt
   Anmeldebildschirm, Maus, Tastatur, Text mit Umlauten, Terminal mit PowerShell 5.1 und Dateien in beide Richtungen mit gleichen Prüfsummen. **Dort noch nicht
   geprüft** ist alles, was mit 0.12.0 neu ist: das Tippen über RDP mit Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste, „Zusehen“, die
-  gemeinsame Rückfrage und das Kennwort aus dem Tresor.
+  gemeinsame Rückfrage und das Kennwort aus dem Tresor. Die Änderungen in 0.12.1 sind bisher nur mit den automatischen Tests geprüft.
 
 ## 6. Aufbau
 
