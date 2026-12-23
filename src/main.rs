@@ -19,6 +19,10 @@ mod hostrun;
 #[cfg(sitzungskern)]
 mod hostwin;
 #[cfg(sitzungskern)]
+mod kibild;
+#[cfg(sitzungskern)]
+mod kisitzung;
+#[cfg(sitzungskern)]
 mod rdpwin;
 #[cfg(sitzungskern)]
 mod sessionui;
@@ -44,6 +48,11 @@ fn main() {
     #[cfg(sitzungskern)]
     if args.get(1).is_some_and(|a| a == rmcore::rdpsession::SWITCH) {
         return rdpwin::run();
+    }
+    // Sitzung ohne Fenster für Claude
+    #[cfg(sitzungskern)]
+    if args.get(1).is_some_and(|a| a == rmcore::ki::SWITCH) {
+        return kisitzung::run();
     }
     // Diesen PC freigeben: der Prozess dafür und seine Fenster
     #[cfg(sitzungskern)]

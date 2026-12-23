@@ -158,7 +158,7 @@ impl Timeout for Never {
 
 /// Sammelt, was das Terminal der Shell antworten muss (z. B. die Stelle des Cursors)
 #[derive(Clone, Default)]
-struct Replies(Arc<Mutex<String>>);
+pub struct Replies(Arc<Mutex<String>>);
 
 impl EventListener for Replies {
     fn send_event(&self, event: Event) {
@@ -177,9 +177,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Size {
-    rows: u16,
-    cols: u16,
+pub struct Size {
+    pub rows: u16,
+    pub cols: u16,
 }
 
 impl Dimensions for Size {
@@ -195,7 +195,7 @@ impl Dimensions for Size {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-enum Shell {
+pub enum Shell {
     /// Noch nicht gestartet, oder die Antwort fehlt
     #[default]
     Starting,
@@ -205,17 +205,17 @@ enum Shell {
 }
 
 /// Bildschirm samt Verlauf
-struct Screen {
-    term: Term<Replies>,
+pub struct Screen {
+    pub term: Term<Replies>,
     parser: Processor<Never>,
     filter: Filter,
     replies: Replies,
     title: String,
-    shell: Shell,
+    pub shell: Shell,
 }
 
 impl Screen {
-    fn new(size: Size) -> Screen {
+    pub fn new(size: Size) -> Screen {
         let replies = Replies::default();
         let config = Config { scrolling_history: HISTORY, osc52: Osc52::Disabled, kitty_keyboard: false, ..Default::default() };
         Screen { term: Term::new(config, &size, replies.clone()), parser: Processor::new(), filter: Filter::default(), replies, title: String::new(), shell: Shell::Starting }
@@ -248,7 +248,7 @@ impl Screen {
     }
 
     /// Ausgaben stückweise, damit das Fenster zwischendurch an den Bildschirm kommt und bedienbar bleibt
-    fn output(screen: &Mutex<Screen>, bytes: &[u8]) -> String {
+    pub fn output(screen: &Mutex<Screen>, bytes: &[u8]) -> String {
         let mut answer = String::new();
         for (n, part) in bytes.chunks(4096).enumerate() {
             answer += &lock(screen).feed(part);
@@ -260,7 +260,7 @@ impl Screen {
         answer
     }
 
-    fn event(&mut self, event: Terminal) {
+    pub fn event(&mut self, event: Terminal) {
         match event {
             Terminal::Opened => self.shell = Shell::Running,
             Terminal::Output(bytes) => drop(self.feed(&bytes)),
@@ -290,7 +290,7 @@ fn control(key: Key, shift: bool) -> Option<char> {
 }
 
 /// Sondertasten, wie xterm sie schickt; gewöhnliche Zeichen kommen als Text
-fn key_text(key: Key, m: Modifiers, mode: TermMode) -> Option<String> {
+pub fn key_text(key: Key, m: Modifiers, mode: TermMode) -> Option<String> {
     if m.ctrl && !m.alt && let Some(c) = control(key, m.shift) {
         return Some(c.into());
     }

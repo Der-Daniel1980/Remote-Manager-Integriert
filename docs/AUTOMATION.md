@@ -87,6 +87,7 @@ Auffüllung, mit Vorsatz `SHA256:`), leer wenn keiner im Tresor liegt.
 | `set connection <name\|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>] [--credential "<bezeichnung\|id>" \| --credential-default \| --credential-none] [--notes <t>]` | nur angegebene Felder; `--port 0` = Standardport | `connection`, `backup` |
 | `list rustdesk [--search <t>]` | Geräte und Adressbücher vom Server lesen; nichts ändern | `devices: […]`, `complete`, `warnings: […]` |
 | `import rustdesk --all \| --id <RustDesk-ID> [--folder <pfad>] [--subfolders]` | als Verbindungen anlegen, vorhandene auslassen; `--subfolders`: je Gerätegruppe bzw. Adressbuch | `connections: […]` (die neuen), `skipped`, `warnings`, `backup` |
+| `mcp` | MCP-Server über Standardein-/ausgabe, läuft bis zum Ende der Eingabe; einziger Befehl ohne JSON-Ergebniszeile ([CLAUDE-ZUGRIFF.md](CLAUDE-ZUGRIFF.md)) | – |
 | `sync rustdesk` | übernommene Verbindungen auffrischen ([RUSTDESK.md](RUSTDESK.md) §3.3) | `updated`, `missing: ["<Name>",…]`, `complete`, `warnings`, `backup` |
 | `delete connection <name\|id>` | mit Löschmarke | `deleted: {"id","name"}`, `backup` |
 | `add credential --label <l> --user <u> [--domain <d>] [--key-file <pfad>] [--password-stdin \| --bitwarden <id> \| --passbolt <id>]` | Kennwort nur über stdin (eine Zeile); `--key-file` wird nur verknüpft; mit `--bitwarden`/`--passbolt` ist `--user` freiwillig | `credential`, `backup` |

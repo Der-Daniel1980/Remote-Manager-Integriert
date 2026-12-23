@@ -121,6 +121,8 @@ pub enum Dialog {
     PmPicker(Box<PmPicker>),
     Devices(Box<DeviceDlg>),
     Takeover(Box<TakeoverDlg>),
+    /// braucht mehr als den Tresor und zeichnet sich in kiui.rs selbst
+    Ki(Box<crate::app::KiDialog>),
 }
 
 impl Dialog {
@@ -187,6 +189,7 @@ fn dialog_aid(id: &str) -> &'static str {
         "pmpick" => "dlgPmPicker",
         "devices" => "dlgRustDeskDevices",
         "takeover" => "dlgTakeover",
+        "claude" => "dlgClaude",
         "ask" => "dlgLogin",
         "insecure" => "dlgInsecure",
         "accepted" => "dlgAccepted",
@@ -283,6 +286,7 @@ impl Dialog {
             Dialog::PmPicker(e) => e.show(ctx),
             Dialog::Devices(e) => e.show(ctx, data),
             Dialog::Takeover(e) => e.show(ctx),
+            Dialog::Ki(_) => Outcome::Keep,
             Dialog::SyncPassword { cloud, pw, error } => modal(ctx, "syncpw", 460.0, &format!("{} – anderes Master-Passwort", cloud.label()), |ui| {
                 ui.label(format!(
                     "Die Datei {} ist mit einem anderen Master-Passwort verschlüsselt (wurde es auf einem anderen Rechner geändert?).\n\nBitte dieses Passwort eingeben – es gilt danach auch hier.",

@@ -325,6 +325,9 @@ pub struct ClipboardContext {
 #[allow(unreachable_code)]
 impl ClipboardContext {
     pub fn new() -> ResultType<ClipboardContext> {
+        if crate::extras::ablage::is_off() {
+            bail!("clipboard is switched off");
+        }
         let board;
         #[cfg(not(target_os = "linux"))]
         {
@@ -1036,6 +1039,9 @@ pub mod clipboard_listener {
     }
 
     pub fn subscribe(name: String, tx: Sender<ClipboardEvent>) -> ResultType<()> {
+        if crate::extras::ablage::is_off() {
+            bail!("clipboard is switched off");
+        }
         log::info!("Subscribe clipboard listener: {}", &name);
         let mut listener_lock = CLIPBOARD_LISTENER.lock().unwrap();
         listener_lock

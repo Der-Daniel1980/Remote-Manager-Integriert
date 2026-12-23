@@ -51,6 +51,8 @@ rm-rdp = { path = "rdp" }
 # Terminalfenster (src/terminal.rs): Zustand des Bildschirms und Steuerzeichen; Shell und Fenster kommen nicht daher
 alacritty_terminal = "0.26.0"
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+# Bildschirmfotos für Claude verkleinern und packen (src/kibild.rs)
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -63,9 +65,13 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Dwm",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Console",
     "Win32_System_Threading",

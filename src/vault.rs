@@ -208,6 +208,15 @@ fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
+/// Unterschrift für kleine Dateien außerhalb des Tresors, die nur dieses Programm ändern soll (Schlüssel: [`Vault::device_key`])
+pub fn mac_of(key: &[u8; 32], text: &[u8]) -> String {
+    hmac(key, &[text]).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn mac_fits(key: &[u8; 32], text: &[u8], mac: &str) -> bool {
+    fixed_eq(mac_of(key, text).as_bytes(), mac.as_bytes())
+}
+
 fn split_keys(master: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (hmac(master, &[b"RemoteManager vault enc v1"]), hmac(master, &[b"RemoteManager vault mac v1"]))
 }
@@ -749,6 +758,11 @@ impl Vault {
                 let _ = std::fs::remove_file(old);
             }
         }
+    }
+
+    /// Schlüssel für [`mac_of`]; aus ihm lässt sich der des Tresors nicht zurückrechnen
+    pub fn device_key(&self, purpose: &str) -> [u8; 32] {
+        hmac(&self.master, &[b"RemoteManager device ", purpose.as_bytes()])
     }
 
     pub fn verify_password(&self, password: &str) -> bool {

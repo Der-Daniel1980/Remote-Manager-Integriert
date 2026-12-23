@@ -78,7 +78,7 @@ impl Params {
         })
     }
 
-    fn to_json(&self) -> Zeroizing<String> {
+    pub(crate) fn to_json(&self) -> Zeroizing<String> {
         let v = serde_json::json!({ "name": self.name, "rdp": self.rdp, "user": self.user, "password": self.password.as_str(), "note": self.note });
         Zeroizing::new(v.to_string())
     }

@@ -42,11 +42,16 @@ pub struct Peer {
     pub accepted: bool,
 }
 
+/// Steuerzeichen und unsichtbare Zeichen, auch solche, die die Schreibrichtung ändern
+pub fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// Text von außen: eine Zeile, begrenzte Länge, keine Steuerzeichen (auch keine, die die Schreibrichtung ändern)
 pub fn plain(text: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}');
-    let bad = |c: char| c.is_control() || hidden(c) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    let t: String = text.chars().filter(|c| !bad(*c)).take(60).collect();
+    let t: String = text.chars().filter(|c| !hidden(*c)).take(60).collect();
     t.trim().to_string()
 }
 

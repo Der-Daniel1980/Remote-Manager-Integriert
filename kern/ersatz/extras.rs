@@ -86,6 +86,18 @@ pub mod ablage {
     use arboard::{ClipboardData, ClipboardFormat as Format};
     use base::message_proto::{Clipboard, ClipboardFormat};
 
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static OFF: AtomicBool = AtomicBool::new(false);
+    /// Für den Rest dieses Prozesses weder lesen noch schreiben noch mithören (Sitzungen im Hintergrund, kern/patches/06). Die Einstellung
+    /// des Geräts bleibt, wie sie ist.
+    pub fn off() {
+        OFF.store(true, Ordering::SeqCst);
+    }
+    pub fn is_off() -> bool {
+        OFF.load(Ordering::SeqCst)
+    }
+
     const OWNER: &str = "dyn.com.rustdesk.owner";
     const EXCEL: &str = "XML Spreadsheet";
     /// Beim Freigeben dieses PCs: nur Text

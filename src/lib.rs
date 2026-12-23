@@ -7,6 +7,7 @@ pub mod cmdline;
 pub mod freerdp;
 pub mod host;
 pub mod http;
+pub mod ki;
 pub mod launch;
 pub mod merge;
 pub mod model;

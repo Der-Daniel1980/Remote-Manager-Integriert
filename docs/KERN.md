@@ -11,13 +11,14 @@ Version und Commit der übernommenen Quellen stehen an genau einer Stelle: [`ker
 | Ort | Inhalt |
 |---|---|
 | `kern/rustdesk/` | unveränderte Dateien aus RustDesk, ausgewählt in `kern/dateien.txt`. **Nie von Hand ändern** – das Skript überschreibt sie |
-| `kern/patches/` | Änderungen daran, möglichst wenige: 01 ohne Kamera, 02 annehmende Seite ohne Terminal, Drucker, Kamera u. Ä., 03 nur freigegebene Rechte, 04 steuernde Seite (Dateien, Terminal, Geräteschlüssel, Grenzen), 05 Freigabe nur mit dem Nötigen |
+| `kern/patches/` | Änderungen daran, möglichst wenige: 01 ohne Kamera, 02 annehmende Seite ohne Terminal, Drucker, Kamera u. Ä., 03 nur freigegebene Rechte, 04 steuernde Seite (Dateien, Terminal, Geräteschlüssel, Grenzen), 05 Freigabe nur mit dem Nötigen, 06 Sitzungen ohne Zwischenablage |
 | `kern/ersatz/` | kleine eigene Dateien anstelle der weggelassenen Teile (Dienst, IPC, Oberfläche, Windows-Installation …) |
 | `kern/ersatz/viewer.rs` | Schnittstelle nach außen fürs Steuern: verbinden, Zustand, Bild, Maus, Tastatur; dazu `viewer_dateien.rs` und `viewer_terminal.rs` |
 | `kern/ersatz/host.rs` | Schnittstelle nach außen fürs Freigeben: ID, Einmalkennwort, Anfragen, feste Einstellungen |
 | `kern/wurzel.rs` | Liste der Module, wird zu `kern/rustdesk/src/lib.rs` |
 | `kern/scrap/`, `kern/clipboard/` | eigene Hüllen um zwei RustDesk-Bibliotheken, ohne Kamera, ohne Wayland-Aufnahme und ohne Datei-Zwischenablage |
 | `kern/native/bauen.sh` | C-Bibliotheken: aom, libvpx, libyuv, opus |
+| `kern/ersatz/viewer_hintergrund.rs` | Steuern ohne Fenster und ohne Zwischenablage, für den [Claude-Zugriff](CLAUDE-ZUGRIFF.md) |
 | `src/session.rs` | Serverangaben prüfen, Sitzungsfenster starten |
 | `src/sessionui.rs` | Sitzungsfenster |
 | `src/dateien.rs`, `src/terminal.rs` | Dateifenster und Terminalfenster |

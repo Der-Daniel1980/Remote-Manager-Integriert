@@ -16,8 +16,11 @@ use std::time::{Duration, Instant};
 
 #[path = "viewer_dateien.rs"]
 mod dateien;
+#[path = "viewer_hintergrund.rs"]
+mod hintergrund;
 #[path = "viewer_terminal.rs"]
 mod terminal;
+pub use hintergrund::{Held, Key};
 pub use dateien::{create_local_dir, delete_local, name_problem, read_local_dir, rename_local, same_name, shown_name, Entry, EntryKind, Job, JobKind, JobState, Listing, Paths, Question};
 pub use terminal::{Terminal, TerminalSink};
 
@@ -654,6 +657,23 @@ pub struct Modifiers {
     pub shift: bool,
 }
 
+/// Mausereignis, wie der Kern es verschickt: Art und Taste, dazu Stelle oder Rasten
+fn mouse_mask(event: Mouse, x: i32, y: i32) -> (i32, i32, i32) {
+    let button = |b: Button| match b {
+        Button::Left => 1,
+        Button::Right => 2,
+        Button::Middle => 4,
+        Button::Back => 8,
+        Button::Forward => 16,
+    };
+    match event {
+        Mouse::Move => (0, x, y),
+        Mouse::Down(b) => (1 | button(b) << 3, x, y),
+        Mouse::Up(b) => (2 | button(b) << 3, x, y),
+        Mouse::Wheel { dx, dy } => (3, dx, dy),
+    }
+}
+
 pub struct Viewer {
     session: Session<Screen>,
     kind: Kind,
@@ -664,6 +684,11 @@ pub struct Viewer {
 impl Viewer {
     /// Verbindung öffnen. `wake` wird aus Threads des Kerns gerufen, sobald sich etwas geändert hat.
     pub fn connect(kind: Kind, id: &str, always_relay: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+        Self::open(kind, id, always_relay, Arc::new(wake), true)
+    }
+
+    /// `keyboard`: den Tastaturhaken einrichten
+    fn open(kind: Kind, id: &str, always_relay: bool, wake: Wake, keyboard: bool) -> Result<Self, String> {
         if config::PROD_RENDEZVOUS_SERVER.read().unwrap().as_str() != NO_SERVER {
             return Err("Der Sitzungskern ist nicht eingerichtet.".into());
         }
@@ -679,7 +704,6 @@ impl Viewer {
             server_clipboard_enabled: Arc::new(RwLock::new(true)),
             ..Default::default()
         };
-        let wake: Wake = Arc::new(wake);
         *session.ui_handler.s.wake.write().unwrap() = Some(wake.clone());
         *session.ui_handler.s.sender.write().unwrap() = Some(session.sender.clone());
         let conn_type = match kind {
@@ -687,7 +711,7 @@ impl Viewer {
             Kind::Files => ConnType::FILE_TRANSFER,
             Kind::Terminal => ConnType::TERMINAL,
         };
-        if kind == Kind::Screen {
+        if kind == Kind::Screen && keyboard {
             grab::prepare(wake);
         }
         {
@@ -836,19 +860,7 @@ impl Viewer {
 
     /// Koordinaten der Gegenstelle ([`Status::display`] enthält den Ursprung)
     pub fn mouse(&self, event: Mouse, x: i32, y: i32, m: Modifiers) {
-        let button = |b: Button| match b {
-            Button::Left => 1,
-            Button::Right => 2,
-            Button::Middle => 4,
-            Button::Back => 8,
-            Button::Forward => 16,
-        };
-        let (mask, x, y) = match event {
-            Mouse::Move => (0, x, y),
-            Mouse::Down(b) => (1 | button(b) << 3, x, y),
-            Mouse::Up(b) => (2 | button(b) << 3, x, y),
-            Mouse::Wheel { dx, dy } => (3, dx, dy),
-        };
+        let (mask, x, y) = mouse_mask(event, x, y);
         self.session.send_mouse(mask, x, y, m.alt, m.ctrl, m.shift, false);
     }
 
@@ -1180,6 +1192,7 @@ pub mod selbsttest {
     use super::*;
 
     pub use super::dateien::selbsttest as dateien;
+    pub use super::hintergrund::selbsttest as hintergrund;
     pub use super::terminal::selbsttest as terminal;
 
     /// Dateien und Terminal warten auf kein Bild; bei mehreren angemeldeten Benutzern wird vorher gefragt

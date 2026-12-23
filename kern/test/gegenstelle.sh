@@ -24,6 +24,9 @@ case "${STUFE:-0}" in
   cat > /usr/bin/loginctl <<'L'
 #!/bin/sh
 case "$*" in
+  *"-p "*) # nur die verlangte Angabe
+    set -- $(printf '%s ' "$@" | sed 's/.*-p *\([A-Za-z]*\).*/\1/')
+    case "$1" in State) v=active ;; Seat) v=seat0 ;; Type) v=x11 ;; Active) v=yes ;; *) v= ;; esac; printf '%s=%s\n' "$1" "$v" ;;
   *show-session*) printf 'State=active\nSeat=seat0\nType=x11\nActive=yes\n' ;;
   *) printf 'SESSION  UID USER SEAT  TTY\n1 1000 test seat0 tty1\n\n1 sessions listed.\n' ;;
 esac

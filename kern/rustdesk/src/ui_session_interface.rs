@@ -188,6 +188,7 @@ impl SessionPermissionConfig {
         *self.server_clipboard_enabled.read().unwrap()
             && *self.server_keyboard_enabled.read().unwrap()
             && !self.lc.read().unwrap().disable_clipboard.v
+            && !crate::extras::ablage::is_off()
             && !self.lc.read().unwrap().view_only.v
     }
 
@@ -427,6 +428,7 @@ impl<T: InvokeUiSession> Session<T> {
         *self.server_clipboard_enabled.read().unwrap()
             && *self.server_keyboard_enabled.read().unwrap()
             && !self.lc.read().unwrap().disable_clipboard.v
+            && !crate::extras::ablage::is_off()
             && !self.lc.read().unwrap().view_only.v
     }
 

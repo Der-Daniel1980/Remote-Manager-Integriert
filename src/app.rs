@@ -21,10 +21,13 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "kiui.rs"]
+mod kiui;
 #[path = "share.rs"]
 mod share;
 #[path = "view.rs"]
 mod view;
+pub use kiui::KiDialog;
 use view::View;
 
 #[derive(PartialEq)]
@@ -109,6 +112,7 @@ pub struct App {
     /// mstsc bzw. FreeRDP auf diesem Rechner; neu festgestellt, sobald die Auswahl aufgeht
     rdp_system: Option<String>,
     share: share::Share,
+    ki: kiui::Ki,
     // Passwortmanager (docs/PASSWORTMANAGER.md)
     /// entsperrte Passwortmanager dieser Sitzung (Bitwarden-Sitzungsschlüssel, Passbolt-Passphrase)
     pm_access: HashMap<Provider, pm::Access>,
@@ -134,6 +138,7 @@ impl App {
         let (tx, rx) = channel();
         let ctx = cc.egui_ctx.clone();
         let notify: rmcore::launch::Notify = std::sync::Arc::new(move || ctx.request_repaint());
+        let app_notify = notify.clone();
         let (sync_tx, sync_rx) = channel();
         let (pm_tx, pm_rx) = channel();
         let icon = egui::ColorImage::from_rgba_unmultiplied([96, 96], &crate::icon::rgba(96));
@@ -175,6 +180,7 @@ impl App {
             rdp_system: rmcore::rdpsession::system_client(),
             // im Test neben dem Test-Tresor statt in den Einstellungen dieses Rechners
             share: share::Share::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }),
+            ki: kiui::Ki::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }, &vault_path, app_notify),
             icon: Some(cc.egui_ctx.load_texture("app-icon", icon, egui::TextureOptions::LINEAR)),
             pm_access: HashMap::new(),
             pm_tx,
@@ -238,6 +244,7 @@ impl App {
             }
             Err(VaultError::KeyChanged) => {
                 // unter dem alten Schlüssel lässt sich nichts mehr speichern – neu entsperren
+                self.ki_locked();
                 self.pm_forget_all();
                 for c in Cloud::ALL {
                     self.reset_sync(c);
@@ -1400,6 +1407,10 @@ impl App {
                 self.start_now(conn, Some(cred), rustdesk::Action::Control);
                 self.save();
             }
+            (PmOp::Ki { session, conn, mut cred }, PmValue::Fetched(f)) => {
+                f.apply(&mut cred);
+                self.ki_ready(session, &conn, Some(cred));
+            }
             (PmOp::Copy { .. }, PmValue::Fetched(f)) => {
                 if f.password.is_empty() {
                     self.message("Kennwort kopieren", format!("Der Eintrag in {} hat kein Kennwort.", p.label()));
@@ -1436,6 +1447,7 @@ impl App {
         let msg = e.message(p);
         match op {
             PmOp::Connect { conn, .. } => self.message("Start fehlgeschlagen", format!("{}-Verbindung „{}“ konnte nicht gestartet werden:\n\n{msg}", conn.kind, conn.name)),
+            PmOp::Ki { session, .. } => self.ki_fail(session, &msg),
             PmOp::Copy { .. } => self.message("Kennwort kopieren", msg),
             PmOp::List { .. } => match self.pm_picker_dialog(p) {
                 Some(d) => {
@@ -1553,6 +1565,7 @@ impl App {
     }
 
     fn lock_vault(&mut self) {
+        self.ki_locked();
         self.pm_forget_all();
         self.clear_pending_clipboard();
         let unsaved = self.vault.as_ref().and_then(|v| v.save().err());
@@ -1662,7 +1675,12 @@ impl App {
             Outcome::Close => {
                 let closed = self.dialogs.pop();
                 self.pending_connect.clear();
-                if matches!(closed, Some(Dialog::PmUnlock(_))) {
+                if let Some(Dialog::PmUnlock(u)) = &closed {
+                    for op in &u.ops {
+                        if let PmOp::Ki { session, .. } = op {
+                            self.ki_fail(*session, "Das Kennwort wurde nicht freigegeben.");
+                        }
+                    }
                     self.pm_unbusy();
                 }
             }
@@ -2062,6 +2080,7 @@ impl eframe::App for App {
         self.reload_tick(ctx);
         self.sync_tick(ctx);
         self.share_tick(ctx);
+        self.ki_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2090,6 +2109,9 @@ impl eframe::App for App {
             return;
         }
         self.main_screen(ui);
+        if self.vault.is_some() && matches!(self.dialogs.last(), Some(Dialog::Ki(_))) {
+            return self.ki_dialog(&ctx);
+        }
         // nach „Sperren“ gibt es in diesem Bild keinen Tresor mehr
         if let (Some(v), false) = (&self.vault, self.dialogs.is_empty()) {
             let path = self.vault_path.display().to_string();
@@ -2102,6 +2124,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.clear_pending_clipboard();
+        self.ki_exit();
         self.save();
         // Bitwarden-Sitzung beenden – höchstens 3 s darauf warten
         self.pm_gen += 1;

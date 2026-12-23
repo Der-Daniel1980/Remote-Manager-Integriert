@@ -120,6 +120,7 @@ impl App {
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(10)))
             .show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(16, 6))).show(ui, |ui| self.status_bar(ui));
+        self.ki_panel(ui);
         egui::Panel::top("kopf").show_separator_line(false).frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 10 })).show(ui, |ui| lock = self.top_bar(ui));
         if !empty {
             egui::Panel::right("details")
@@ -343,6 +344,7 @@ impl App {
             }
             if rmcore::session::available() {
                 self.rdp_client_row(ui);
+                self.ki_row(ui);
             }
             let r = nav_row(ui, NavIcon::Line(Icon::Key), 0, None, false, "Zugangsdaten", None).resp.aid("btnCredentials").on_hover_text("Anmeldungen und SSH-Schlüssel verwalten");
             if r.clicked() {
@@ -1172,7 +1174,9 @@ mod tests {
             let app = &mut self.app;
             let mut out = self.ctx.run_ui(input, |ui| {
                 app.share_tick(ui.ctx());
-                app.main_screen(ui)
+                app.ki_tick(ui.ctx());
+                app.main_screen(ui);
+                app.ki_dialog(ui.ctx());
             });
             out.textures_delta.clear();
         }
@@ -1193,11 +1197,16 @@ mod tests {
 
         /// Mitte eines gezeichneten Textes
         fn find_text(&mut self, text: &str) -> Option<Pos2> {
-            fn search(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+            self.all_text(text).into_iter().next()
+        }
+
+        /// Alle Stellen, an denen er steht, das Oberste zuletzt
+        fn all_text(&mut self, text: &str) -> Vec<Pos2> {
+            fn search(shape: &egui::Shape, text: &str, out: &mut Vec<Pos2>) {
                 match shape {
-                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
-                    egui::Shape::Vec(v) => v.iter().find_map(|s| search(s, text)),
-                    _ => None,
+                    egui::Shape::Text(t) if t.galley.text() == text => out.push(t.visual_bounding_rect().center()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| search(s, text, out)),
+                    _ => {}
                 }
             }
             self.time += 0.05;
@@ -1205,10 +1214,14 @@ mod tests {
             let app = &mut self.app;
             let mut out = self.ctx.run_ui(input, |ui| {
                 app.share_tick(ui.ctx());
-                app.main_screen(ui)
+                app.ki_tick(ui.ctx());
+                app.main_screen(ui);
+                app.ki_dialog(ui.ctx());
             });
             out.textures_delta.clear();
-            out.shapes.iter().find_map(|s| search(&s.shape, text))
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| search(&s.shape, text, &mut all));
+            all
         }
 
         fn click_text(&mut self, text: &str) {
@@ -1349,6 +1362,86 @@ mod tests {
         ui.app.vault.as_mut().unwrap().data.rustdesk_off = true;
         ui.frames(2);
         assert!(ui.find_text("ID 123 456 789").is_none());
+    }
+
+    /// Claude-Zugriff: anfangs aus, freigegeben wird je Gerät, gefragt wird im Fenster, und Enter stimmt nichts zu
+    #[test]
+    fn claude_asks_first() {
+        use rmcore::ki::hub::Zustand;
+        use serde_json::json;
+        let mut ui = Ui::new();
+        if !rmcore::session::available() {
+            return;
+        }
+        let conn = |ui: &Ui, name: &str| ui.app.data().connections.iter().find(|c| c.name == name).unwrap().clone();
+        let (alpha, beta) = (conn(&ui, "Alpha"), conn(&ui, "Beta"));
+        assert!(!ui.app.ki.listens() && !ui.app.ki.allows(&alpha));
+        const ME: &str = "0123456789abcdef";
+        let hub = ui.app.ki.hub().clone();
+        hub.hello(ME, "claude-code");
+        assert!(hub.handle(ME, "list_connections", &json!({})).unwrap_err().contains("switched off"));
+        ui.click_text("Claude-Zugriff");
+        assert!(ui.find_text("Beta").is_some(), "die Liste dahinter zeigt SSH, der Dialog nicht");
+        let label = ui.find_text("Zugriff für Claude erlauben").unwrap();
+        let mut x = label.x;
+        while !ui.app.ki.listens() && x > label.x - 260.0 {
+            x -= 8.0;
+            ui.click(egui::pos2(x, label.y));
+        }
+        assert!(ui.app.ki.listens(), "Schalter an, Kanal offen");
+        assert_eq!(hub.handle(ME, "list_connections", &json!({})).unwrap().text.matches("Alpha").count(), 0, "an heißt noch nicht freigegeben");
+        ui.app.dialogs.clear();
+        // Freigeben wie mit dem Häkchen
+        ui.app.dialogs.push(Dialog::Ki(Box::default()));
+        ui.frames(2);
+        ui.text("");
+        let at = ui.all_text("Alpha").pop().expect("im Dialog");
+        ui.click(at);
+        assert!(ui.app.ki.allows(&alpha) && !ui.app.ki.allows(&beta));
+        ui.click_text("Schließen");
+        assert!(ui.app.dialogs.is_empty());
+        let list = hub.handle(ME, "list_connections", &json!({})).unwrap().text;
+        assert!(list.contains("Alpha") && !list.contains("Beta") && !list.contains("alpha.example"), "{list}");
+
+        let ask = |id: String| {
+            let hub = hub.clone();
+            std::thread::spawn(move || hub.handle(ME, "open_session", &json!({"connection": id, "purpose": "Nachsehen"})))
+        };
+        let wait = |hub: &rmcore::ki::hub::Hub| {
+            for _ in 0..200 {
+                if hub.views().iter().any(|v| v.state == Zustand::Ask) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("keine Frage");
+        };
+        let t = ask(alpha.id.clone());
+        wait(&hub);
+        ui.frames(3);
+        assert!(ui.find_text("Claude möchte auf „Alpha“ zugreifen").is_some() && ui.app.dialogs.is_empty());
+        // zu früh geklickt und Enter: beides stimmt nicht zu
+        ui.click_text("Erlauben");
+        ui.key(Key::Enter, Modifiers::NONE);
+        assert!(hub.views()[0].state == Zustand::Ask, "{:?}", hub.views()[0].state);
+        ui.click_text("Ablehnen");
+        assert!(t.join().unwrap().unwrap().text.contains("abgelehnt"));
+
+        let gamma = conn(&ui, "Gamma");
+        ui.app.ki_release(&gamma, true);
+        ui.frames(2);
+        let t = ask(gamma.id.clone());
+        wait(&hub);
+        ui.frames(2);
+        std::thread::sleep(Duration::from_millis(1300));
+        ui.frames(2);
+        ui.click_text("Nur ansehen");
+        let v = hub.views().into_iter().find(|v| v.device.name == "Gamma").unwrap();
+        assert!(v.state == Zustand::Preparing && v.right == rmcore::ki::Recht::View, "{v:?}");
+        // Sperren beendet alles sofort
+        ui.app.lock_vault();
+        assert!(t.join().unwrap().unwrap().text.contains("gesperrt"));
+        assert!(hub.handle(ME, "list_connections", &json!({})).unwrap_err().contains("locked"));
     }
 
     #[test]

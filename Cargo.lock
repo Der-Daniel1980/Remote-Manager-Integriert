@@ -3941,6 +3941,8 @@ dependencies = [
  "num-traits 0.2.19",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -7259,6 +7261,7 @@ dependencies = [
  "eframe",
  "egui",
  "hmac 0.13.0",
+ "image",
  "libc",
  "pbkdf2",
  "quick-xml 0.42.0",

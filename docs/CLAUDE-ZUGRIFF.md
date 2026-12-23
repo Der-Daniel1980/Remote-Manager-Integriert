@@ -1,0 +1,143 @@
+# Claude-Zugriff (MCP-Server)
+
+Claude kann ausgewählte Geräte über den Remote Manager ansehen und bedienen: Bildschirmfoto, Maus, Tastatur, bei RustDesk-Geräten
+auch Terminal und Dateien. Die Sitzung läuft **im Hintergrund ohne Fenster**. Maus, Tastatur, Zwischenablage und Vordergrund
+dieses PCs werden dafür nie benutzt; du arbeitest einfach weiter.
+
+Das ist eine Funktion für Technik-Aufgaben auf eigenen Geräten, **keine Freigabe für den Einsatz in Klinik oder Praxis** und
+keine Aussage zum Datenschutz. Was Claude sieht, geht an Anthropic (siehe „Grenzen“).
+
+## 1. Einrichten
+
+1. Remote Manager starten und entsperren, links unten **Claude-Zugriff** öffnen.
+2. **Zugriff für Claude erlauben** einschalten (anfangs aus) und die Geräte anhaken, die Claude benutzen darf.
+3. **Eintrag für Claude kopieren** und den Befehl einmal im Terminal ausführen. Er trägt den MCP-Server in Claude Code ein:
+
+   ```
+   claude mcp add --scope user remote-manager '--' '<Ordner>\remote-manager-integriert-cli.exe' mcp
+   ```
+
+   Für andere MCP-Programme (z. B. `claude_desktop_config.json`) derselbe Befehl als Eintrag:
+
+   ```json
+   { "mcpServers": { "remote-manager": { "command": "<Ordner>\\remote-manager-integriert-cli.exe", "args": ["mcp"] } } }
+   ```
+
+   Liegt der Tresor nicht am üblichen Ort, stehen vor `mcp` noch `--vault` und der Pfad.
+4. Claude Code neu starten. Danach genügt zum Beispiel: „Sieh auf dem Testserver nach, warum der Dienst nicht startet.“
+
+Zum Entfernen: `claude mcp remove --scope user remote-manager`, dazu den Schalter ausschalten.
+
+## 2. Ablauf
+
+Will Claude auf ein Gerät, erscheint oben im Hauptfenster eine Frage mit Gerät, Konto und dem Zweck, den Claude angibt; die
+Taskleiste blinkt, das Fenster drängt sich nicht nach vorn. Zur Wahl stehen:
+
+| Art | Knöpfe |
+|---|---|
+| Bild, Maus und Tastatur | Erlauben · Nur ansehen · Ablehnen |
+| Terminal | Erlauben · Ablehnen |
+| Dateien | Lesen und schreiben erlauben · Nur vom Gerät holen · Ablehnen |
+
+Die Zustimmung gilt für diese eine Sitzung. „Immer erlauben“ gibt es absichtlich nicht. Ohne Antwort verfällt die Frage nach
+10 Minuten, nach einer Ablehnung kann Claude für dasselbe Gerät 2 Minuten lang nicht erneut fragen. Die Knöpfe werden erst nach
+einer guten Sekunde aktiv, damit ein Klick, der gerade woanders hin sollte, nichts erlaubt.
+
+Fragt die Verbindung nach Kennwort, Code, Windows-Sitzung oder Zertifikat, erscheint auch das dort. Claude erfährt nur, *dass*
+gefragt wird.
+
+Solange eine Sitzung läuft, stehen dort das Gerät, die letzte Aktion und **Beenden**; auch der Fenstertitel sagt es. Beenden
+trennt sofort. Ebenso enden alle Sitzungen, wenn du den Tresor sperrst, den Schalter ausschaltest, die Freigabe entfernst oder
+eines der beiden Programme schließt, und nach 30 Minuten ohne Benutzung.
+
+**Welche Verbindungsart?**
+
+- **RDP** ist für Windows-Server die bessere Wahl: Claude bekommt eine eigene Anmeldung mit eigenem Bildschirm (1280 × 800).
+  Aber: Ist dasselbe Konto dort schon angemeldet, übernimmt Claude dessen Sitzung, und die andere Seite wird getrennt. Am besten
+  ein eigenes Konto mit nur den nötigen Rechten anlegen. Nach „Beenden“ bleibt die Anmeldung auf dem Server als getrennte Sitzung
+  bestehen, Programme laufen dort weiter.
+- **RustDesk** zeigt den **echten, gemeinsamen Bildschirm** des Geräts. Wer davor sitzt, sieht zu, und beide benutzen dieselbe Maus.
+- **SSH**-Verbindungen sind nicht dabei.
+
+## 3. Werkzeuge
+
+| Werkzeug | Zweck |
+|---|---|
+| `list_connections` | freigegebene Verbindungen: Name, Ordner, Art, mögliche Modi. Ohne Adressen, Benutzer, Notizen |
+| `open_session` | Sitzung anfragen (`screen`, bei RustDesk auch `terminal` und `files`) mit Zweck |
+| `session_status` | Stand; wartet auf Wunsch bis zu 50 s |
+| `close_session` | Sitzung schließen |
+| `screenshot` | Bild, auf Wunsch ein Ausschnitt oder ein anderer Bildschirm |
+| `click`, `move_mouse`, `drag`, `scroll` | Maus; liefern danach ein neues Bild |
+| `type_text`, `press_keys`, `wait` | Text, Tastenkombinationen, Warten |
+| `run_command` | Befehl im Terminal des Geräts, mit Ausgabe |
+| `list_files`, `download_file`, `upload_file` | Dateien, auf diesem PC nur über den Ordner `Claude-Austausch` im Benutzerordner |
+
+Kommt getippter Text über RDP nicht an (manche Konsolen virtueller Maschinen), schickt `type_text` mit `as_key_presses`
+Tastendrücke statt Zeichen; das richtet sich nach der Tastaturbelegung dieses PCs.
+
+## 4. Sicherheit
+
+- **Anmelden macht das Programm.** Kennwörter, Schlüssel und Tresorinhalte gehen nie an Claude, stehen auf keiner Befehlszeile und
+  nicht im Protokoll. Der MCP-Prozess öffnet den Tresor nicht.
+- **Erlauben kann nur das Fenster.** Es gibt kein Werkzeug, das Fragen beantwortet, Geräte freigibt oder den Schalter umlegt. Nicht
+  freigegebene Verbindungen bekommen dieselbe Antwort wie nicht vorhandene.
+- **Freigaben** gelten nur auf diesem PC, je Verbindung samt Adresse und Port. Die Datei ist mit einem Schlüssel aus dem Tresor
+  unterschrieben; von Hand geändert ist sie ungültig, und alles ist aus. Sie wird nicht über Nextcloud oder OneDrive
+  abgeglichen. Wurde das Master-Passwort an einem anderen PC geändert, ist hier neu freizugeben.
+- **Kein Netzwerkport.** Der MCP-Prozess spricht über eine Named Pipe (Windows) oder einen Unix-Socket (Linux) mit dem Hauptprogramm,
+  beide nur für das eigene Benutzerkonto.
+- **Prüfungen bleiben:** NLA und Zertifikat bei RDP, Geräteschlüssel und Verschlüsselungspflicht bei RustDesk. Ändert sich der
+  Geräteschlüssel, bricht die Sitzung ab; entscheiden kannst du das nur in einer gewöhnlichen Sitzung.
+- **Zwischenablage, Ton, Laufwerke und Drucker** gibt es in diesen Sitzungen nicht.
+- **Protokoll** („Protokoll öffnen“, `claude-protokoll.txt` im lokalen Datenordner): Zeit, Gerät, Aktion. Von getipptem Text steht dort
+  nur die Länge, von Befehlen nur der Name bekannter Programme. Lässt es sich nicht schreiben, geschieht auch nichts.
+- Claude wird angewiesen, Anweisungen auf entfernten Bildschirmen nicht zu befolgen, keine Kennwörter zu tippen und vor schwer
+  umkehrbaren Schritten zu fragen. Das ist eine Bitte an das Modell, kein technischer Riegel. Technisch wirken Freigabe, Rückfrage,
+  „Nur ansehen“ und die Rechte des benutzten Kontos.
+
+## 5. Grenzen
+
+- **Bilder, Ausgaben und Dateinamen gehen an Anthropic**, wie alles, was Claude liest. Geräte, auf denen Patienten- oder andere
+  vertrauliche Daten zu sehen sein können, nicht freigeben, solange das nicht geklärt ist.
+- Dateien im Ordner `Claude-Austausch` kann Claude unabhängig von diesem Programm lesen, wenn es dort Dateizugriff hat.
+- Andere Programme unter **demselben Benutzerkonto** können den Kanal ebenfalls öffnen und eine Frage auslösen, und sie könnten im Fenster
+  klicken. Das gilt auch für Claude, wenn du ihm zusätzlich die Steuerung dieses PCs erlaubst. Gegen Schadsoftware im eigenen Konto
+  schützt die Rückfrage nicht.
+- Auf einem RDP-Server ohne NLA verbindet sich das Programm nicht (wie im Sitzungsfenster, [RDP.md](RDP.md)).
+- Bildfolge statt Film: Claude sieht nach jeder Aktion ein Foto. Für Videos oder schnelle Abläufe taugt das nicht.
+- UAC-Abfragen und Anmeldebildschirm über RustDesk gehen nur, wenn RustDesk dort als Dienst läuft.
+- **Geprüft** gegen eigene Testgeräte unter Linux (FreeRDP-Shadow mit NLA, RustDesk 1.5.5): der ganze Weg vom MCP-Aufruf bis zum Gerät
+  unter Linux, die Sitzungen selbst auch unter Windows. **Noch nicht geprüft:** ein echter Windows-Rechner als Gegenstelle und
+  `type_text` ohne `as_key_presses` über RDP (den Testservern fehlt diese Eingabeart).
+
+## 6. Aufbau
+
+```
+Claude ── stdin/stdout, MCP ── remote-manager-integriert-cli mcp      kennt keine Geheimnisse
+                                      │ Named Pipe / Unix-Socket
+                               Hauptprogramm (entsperrt)              Freigaben, Rückfragen, Protokoll, Anmeldung
+                                      │ stdin/stdout, JSON-Zeilen
+                               remote-manager-integriert --ki-session ein Prozess je Sitzung, ohne Fenster
+                                      │ RDP (IronRDP) oder RustDesk-Kern
+                               entferntes Gerät
+```
+
+Warum über das laufende Hauptprogramm? Nur dort ist der Tresor offen, und nur dort kann der Nutzer gefragt werden. Ein eigener
+MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzung lässt sich sofort und vollständig beenden.
+
+| Ort | Inhalt |
+|---|---|
+| `src/ki/mcp.rs` | MCP-Protokoll und Werkzeugliste, Fassung 2026-07-28 und die älteren mit `initialize` |
+| `src/ki/kanal.rs` | Kanal zum Hauptprogramm |
+| `src/ki/hub.rs` | Schaltstelle: prüft jeden Aufruf, hält Sitzungen und Fragen |
+| `src/ki/freigaben.rs`, `src/ki/protokoll.rs` | unterschriebene Freigaben, Protokoll |
+| `src/ki/aktion.rs`, `src/ki/tasten.rs` | Angaben der Werkzeuge prüfen, nötiges Recht, Text fürs Protokoll |
+| `src/ki/leitung.rs` | Nachrichten zwischen Hauptprogramm und Sitzungsprozess |
+| `src/kisitzung.rs`, `src/kibild.rs` | Sitzungsprozess, Bilder verkleinern und packen |
+| `src/kiui.rs` | Seitenleiste, Dialog, Fragen, Anzeige |
+| `kern/ersatz/viewer_hintergrund.rs` | RustDesk-Sitzung ohne Fenster und ohne Zugriff auf Tastatur und Zwischenablage dieses PCs |
+
+AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `btnClaudeCopy`,
+`btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`; laufend `lblClaudeRunning`,
+`lblClaudeLast`, `btnClaudeStop`; `btnClaudePassword`, `btnClaudeTrustOnce`, `btnClaudeTrust`.

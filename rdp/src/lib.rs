@@ -482,6 +482,18 @@ impl Session {
         self.keys.as_ref().is_some_and(keys::Keys::active)
     }
 
+    /// Text schreiben, unabhängig von der Tastaturbelegung. Steuerzeichen besser mit [`Self::press`].
+    pub fn write(&self, text: &str) {
+        let events = text.encode_utf16().flat_map(|c| [keys::Event::Unicode(c, true), keys::Event::Unicode(c, false)]);
+        lock(&self.shared.outbox).send(events.flat_map(key));
+    }
+
+    /// Tasten drücken und halten oder wieder loslassen, z. B. Strg während eines Klicks
+    pub fn hold(&self, codes: &[keys::Code], down: bool) {
+        let events = codes.iter().map(|c| if down { keys::Event::Down(*c) } else { keys::Event::Up(*c) });
+        lock(&self.shared.outbox).send(events.flat_map(key));
+    }
+
     /// Tasten nacheinander drücken und in umgekehrter Folge loslassen
     pub fn press(&self, codes: &[keys::Code]) {
         let down = codes.iter().map(|c| keys::Event::Down(*c));

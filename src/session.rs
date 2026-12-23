@@ -107,7 +107,7 @@ pub struct Params {
 }
 
 impl Params {
-    fn to_json(&self) -> String {
+    pub(crate) fn to_json(&self) -> String {
         let s = &self.server;
         serde_json::json!({
             "kind": self.kind.name(), "id": self.id, "name": self.name, "address": s.address, "relay": s.relay, "key": s.key, "always_relay": s.always_relay

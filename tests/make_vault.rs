@@ -90,6 +90,21 @@ fn make_vault() {
         v.data.rustdesk_session = p.server;
         v.data.connections.push(c);
     }
+    // eigener RDP-Testserver auf diesem Rechner: „Port Benutzer Kennwort“
+    if let Ok(t) = std::env::var("RM_MAKE_VAULT_RDP") {
+        let mut t = t.splitn(3, ' ');
+        let mut c = Connection::new(RDP);
+        let mut cr = Credential::new();
+        c.name = "RDP-Testserver".into();
+        c.host = "127.0.0.1".into();
+        c.port = t.next().unwrap().parse().unwrap();
+        cr.name = "Testkonto".into();
+        cr.user_name = t.next().unwrap().into();
+        cr.password = t.next().unwrap().into();
+        c.credential_id = cr.id.clone();
+        v.data.credentials.push(cr);
+        v.data.connections.push(c);
+    }
     v.data.add_folder("Kunden / Südwind");
     v.save().unwrap();
     v.set_auto_unlock(true).unwrap();

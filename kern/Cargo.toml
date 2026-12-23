@@ -19,6 +19,10 @@ doctest = false
 name = "kern"
 required-features = ["selbsttest"]
 
+[[test]]
+name = "hintergrund"
+required-features = ["selbsttest"]
+
 [features]
 default = ["use_dasp"]
 use_dasp = ["dasp"]

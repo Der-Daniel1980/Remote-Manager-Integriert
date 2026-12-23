@@ -14,6 +14,8 @@ use zeroize::{Zeroize, Zeroizing};
 pub enum PmOp {
     /// Kennwort holen, dann verbinden
     Connect { conn: Connection, cred: Credential },
+    /// Kennwort holen, dann die Sitzung für Claude damit starten
+    Ki { session: u64, conn: Connection, cred: Credential },
     /// Kennwort holen, dann in die Zwischenablage
     Copy { cred: Credential },
     /// Liste für „Eintrag wählen“ zu den Zugangsdaten `cred` (`sync`: „Aktualisieren“, Bitwarden vorher abgleichen)
@@ -26,6 +28,7 @@ impl PmOp {
     pub fn reason(&self, p: Provider) -> String {
         match self {
             PmOp::Connect { conn, .. } => format!("Zum Verbinden mit „{}“ wird das Kennwort aus {} geholt.", conn.name, p.label()),
+            PmOp::Ki { conn, .. } => format!("Damit Claude „{}“ bedienen kann, wird das Kennwort aus {} geholt. Claude selbst bekommt es nicht.", conn.name, p.label()),
             PmOp::Copy { .. } => format!("Das Kennwort wird aus {} geholt und in die Zwischenablage gelegt.", p.label()),
             PmOp::List { .. } => format!("Für die Auswahl wird die Liste der Einträge aus {} geladen.", p.label()),
             PmOp::Test => format!("Die Verbindung zu {} wird getestet.", p.label()),
@@ -104,7 +107,7 @@ pub fn run_job(job: PmJob) -> PmDone {
     let (mut valid, mut any_ok) = (true, false);
     for op in ops {
         let r = match &op {
-            PmOp::Connect { cred, .. } | PmOp::Copy { cred } => pm::fetch(&access, &cred.source_id).map(PmValue::Fetched),
+            PmOp::Connect { cred, .. } | PmOp::Ki { cred, .. } | PmOp::Copy { cred } => pm::fetch(&access, &cred.source_id).map(PmValue::Fetched),
             PmOp::List { sync, .. } => {
                 if *sync && provider == Provider::Bitwarden {
                     let _ = pm::bw_sync(&access.tool, &access.secret);

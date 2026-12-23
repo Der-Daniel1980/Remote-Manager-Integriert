@@ -3501,7 +3501,8 @@ impl LoginConfigHandler {
         } else if name == "disable-audio" {
             self.config.disable_audio.v
         } else if name == "disable-clipboard" {
-            self.config.disable_clipboard.v
+            // Remote Manager: Sitzungen im Hintergrund lassen die Zwischenablage dieses Rechners in Ruhe
+            self.config.disable_clipboard.v || crate::extras::ablage::is_off()
         } else if name == "show-quality-monitor" {
             self.config.show_quality_monitor.v
         } else if name == "allow_swap_key" {

@@ -23,7 +23,7 @@ set connection <name|id> [--name <n>] [--host <h>] [--port <p>] [--folder <pfad>
 delete connection <name|id> | add credential --label <l> [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id>] | \
 set credential <bezeichnung|id> [--label <l>] [--user <u>] [--domain <d>] [--key-file <pfad>] [--password-stdin | --bitwarden <id> | --passbolt <id> | --local] | \
 delete credential <bezeichnung|id> [--force] | list bitwarden | list passbolt | list rustdesk [--search <t>] | \
-import rustdesk --all | --id <RustDesk-ID> [--folder <pfad>] [--subfolders] | sync rustdesk | backup | export";
+import rustdesk --all | --id <RustDesk-ID> [--folder <pfad>] [--subfolders] | sync rustdesk | backup | export | mcp (MCP-Server für Claude, docs/CLAUDE-ZUGRIFF.md)";
 
 // ---------- Ausgabe ----------
 
@@ -885,6 +885,15 @@ fn list_pm(vault: &Path, provider: Provider) -> Result<Fields, Fail> {
 
 /// Einen Aufruf ausführen. `args` ohne den Programmnamen; `stdin` wird nur für `--password-stdin` gelesen.
 /// Liefert den Exit-Code und das JSON-Objekt als eine Zeile (ohne Zeilenende).
+/// Tresor des Aufrufs `[--vault <pfad>] mcp`; der läuft bis zum Ende der Eingabe und nicht über [`run`]
+pub fn mcp_vault(args: &[String]) -> Option<std::path::PathBuf> {
+    match args {
+        [m] if m == "mcp" => Some(paths::default_vault()),
+        [v, p, m] if v == "--vault" && m == "mcp" && !p.is_empty() => Some(paths::absolute(Path::new(p))),
+        _ => None,
+    }
+}
+
 pub fn run(args: &[String], stdin: &mut dyn Read) -> (i32, String) {
     match parse(args).and_then(|(vault, command)| execute(vault, command, stdin)) {
         Ok(fields) => {
