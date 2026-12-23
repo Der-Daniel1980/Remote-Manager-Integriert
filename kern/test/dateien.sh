@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Prüft Datei- und Terminalfenster gegen die eigene Gegenstelle (vorher kern/test/server.sh und kern/test/gegenstelle.sh). Verglichen wird,
-# was auf der Platte steht: Der Benutzerordner der Gegenstelle ist $RM_TEST/home. Braucht Xvfb, openbox, xdotool, xclip, ImageMagick.
+# was auf der Platte steht: Der Benutzerordner der Gegenstelle ist $RM_TEST/home. Braucht Xvfb, openbox, xdotool, xclip, setxkbmap, ImageMagick.
 #   kern/test/dateien.sh <remote-manager-integriert> [files|terminal]     ohne Angabe beides, gleichzeitig auf den Bildschirmen :8 und :6
 # Bilder und Protokolle in $RM_TEST_OUT (Vorgabe $RM_TEST/dateien)
 set -uo pipefail
-for t in Xvfb openbox xdotool xclip import; do command -v "$t" > /dev/null || { echo "$t fehlt" >&2; exit 1; }; done
+for t in Xvfb openbox xdotool xclip import setxkbmap; do command -v "$t" > /dev/null || { echo "$t fehlt" >&2; exit 1; }; done
 if [ -z "${2:-}" ]; then
   "$0" "$1" files & A=$!; "$0" "$1" terminal & B=$!
   wait $A; A=$?; wait $B; exit $((A | $?))
@@ -38,6 +38,8 @@ close() { xdotool windowfocus "$W"; keys alt+F4; until_ok ended; }
 ended() { ! kill -0 "$GUEST" 2>/dev/null; }
 
 Xvfb "$DISPLAY" -screen 0 1400x950x24 -noreset -nolisten tcp > /dev/null 2>&1 & sleep 1
+# mit passender Belegung muss xdotool für „ß“ und „€“ keine Tasten umbelegen; unter Last gingen dabei Zeichen verloren
+setxkbmap de
 openbox > /dev/null 2>&1 & sleep 0.5
 
 if [ "$2" = files ]; then
