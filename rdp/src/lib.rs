@@ -488,6 +488,11 @@ impl Session {
         lock(&self.shared.outbox).send(events.flat_map(key));
     }
 
+    /// Feststelltaste am Server aus: Ist sie dort noch an, kämen getippte Buchstaben vertauscht an
+    pub fn caps_off(&self) {
+        lock(&self.shared.outbox).send(key(keys::Event::Locks(false, true, false)));
+    }
+
     /// Tasten drücken und halten oder wieder loslassen, z. B. Strg während eines Klicks
     pub fn hold(&self, codes: &[keys::Code], down: bool) {
         let events = codes.iter().map(|c| if down { keys::Event::Down(*c) } else { keys::Event::Up(*c) });

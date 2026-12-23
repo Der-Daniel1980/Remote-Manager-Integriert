@@ -1232,6 +1232,17 @@ mod tests {
             self.click(pos);
         }
 
+        /// Schalter im offenen Dialog „Claude-Zugriff“ anklicken; er liegt links neben seiner Beschriftung
+        fn claude_switch(&mut self) {
+            let label = self.find_text("Zugriff für Claude erlauben").unwrap();
+            let mut x = label.x;
+            while !self.app.ki.listens() && x > label.x - 260.0 {
+                x -= 8.0;
+                self.click(egui::pos2(x, label.y));
+            }
+            assert!(self.app.ki.listens(), "Schalter an, Kanal offen");
+        }
+
         fn text(&mut self, text: &str) {
             for ch in text.chars() {
                 self.frame(vec![Event::Text(ch.to_string())]);
@@ -1385,13 +1396,7 @@ mod tests {
         assert!(hub.handle(ME, "list_connections", &json!({})).unwrap_err().contains("switched off"));
         ui.click_text("Claude-Zugriff");
         assert!(ui.find_text("Beta").is_some(), "die Liste dahinter zeigt SSH, der Dialog nicht");
-        let label = ui.find_text("Zugriff für Claude erlauben").unwrap();
-        let mut x = label.x;
-        while !ui.app.ki.listens() && x > label.x - 260.0 {
-            x -= 8.0;
-            ui.click(egui::pos2(x, label.y));
-        }
-        assert!(ui.app.ki.listens(), "Schalter an, Kanal offen");
+        ui.claude_switch();
         assert_eq!(hub.handle(ME, "list_connections", &json!({})).unwrap().text.matches("Alpha").count(), 0, "an heißt noch nicht freigegeben");
         ui.app.dialogs.clear();
         // Freigeben wie mit dem Häkchen
@@ -1445,6 +1450,100 @@ mod tests {
         ui.app.lock_vault();
         assert!(t.join().unwrap().unwrap().text.contains("gesperrt"));
         assert!(hub.handle(ME, "list_connections", &json!({})).unwrap_err().contains("locked"));
+    }
+
+    /// Zusehen: nur auf Klick, nur ansehen, und das Bild ist mit der Sitzung weg
+    #[test]
+    #[cfg(ki_kern)]
+    fn watching_claude() {
+        use rmcore::ki::hub::Zustand;
+        use rmcore::ki::leitung::{Meldung, Order, Stand, Start};
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::{Arc, Mutex};
+        let mut ui = Ui::new();
+        const ME: &str = "0123456789abcdef";
+        let hub = ui.app.ki.hub().clone();
+        hub.hello(ME, "claude-code");
+        let gamma = ui.app.data().connections.iter().find(|c| c.name == "Gamma").unwrap().clone();
+        ui.click_text("Claude-Zugriff");
+        ui.claude_switch();
+        let at = ui.all_text("Gamma").pop().expect("im Dialog");
+        ui.click(at);
+        ui.click_text("Schließen");
+        assert!(ui.app.ki.allows(&gamma) && ui.app.dialogs.is_empty());
+        let orders: Arc<Mutex<Vec<String>>> = Arc::default();
+        // Sitzung bis „läuft“ bringen; die Gegenseite schreibt mit, was sie bekommt, und schickt auf Wunsch ein Bild
+        let start = |ui: &mut Ui| {
+            let h = hub.clone();
+            let id = gamma.id.clone();
+            let t = std::thread::spawn(move || h.handle(ME, "open_session", &serde_json::json!({"connection": id, "purpose": "Nachsehen"})));
+            let ask = || {
+                std::thread::sleep(Duration::from_millis(5));
+                hub.views().iter().find(|v| v.state == Zustand::Ask).map(|v| v.id)
+            };
+            let id = (0..400).find_map(|_| ask()).expect("Frage");
+            ui.frames(2);
+            std::thread::sleep(Duration::from_millis(1300));
+            ui.click_text("Erlauben");
+            ui.frames(2);
+            let ((input, to), (from, mut out)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+            let seen = orders.clone();
+            std::thread::spawn(move || {
+                let mut say = |m: Meldung| writeln!(out, "{}", m.to_line()).unwrap();
+                for (n, l) in BufReader::new(input).lines().map_while(Result::ok).enumerate() {
+                    if n == 0 {
+                        say(Meldung::Stand(Stand::Running));
+                        continue;
+                    }
+                    if Order::watch(&l) == Some(true) {
+                        say(Meldung::Bild(crate::kibild::sight(&[90, 120, 200, 255].repeat(320 * 200), (320, 200)).unwrap()));
+                    }
+                    seen.lock().unwrap().push(l);
+                }
+            });
+            hub.attach_pipes(id, &Start::Rdp(Default::default()), Box::new(to), Box::new(BufReader::new(from)), Box::new(()));
+            t.join().unwrap().unwrap();
+            ui.frames(2);
+            id
+        };
+        let pictures = |ui: &Ui| ui.ctx.tex_manager().read().allocated().filter(|(_, m)| m.name == "claude-zusehen").count();
+        let until = |ui: &mut Ui, what: &str, f: &dyn Fn(&mut Ui) -> bool| {
+            for _ in 0..200 {
+                ui.frames(1);
+                if f(ui) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("{what}");
+        };
+        let id = start(&mut ui);
+        assert!(ui.app.ki.watching() == 0 && orders.lock().unwrap().is_empty(), "öffnet sich nie von selbst");
+        ui.click_text("Zusehen");
+        until(&mut ui, "Bild", &|ui| pictures(ui) == 1);
+        assert!(ui.app.ki.watching() == 1 && ui.all_text("Beenden").len() == 2, "Beenden auch im Fenster");
+        // Klicks und Tasten im Bild erreichen die Sitzung nicht
+        let stop = ui.all_text("Beenden").pop().unwrap();
+        ui.click(stop + egui::vec2(-60.0, 200.0));
+        ui.text("abc");
+        ui.key(Key::A, Modifiers::NONE);
+        assert_eq!(*orders.lock().unwrap(), [r#"{"watch":true}"#]);
+        // Beendet aus dem Fenster heraus: kein Bild mehr, der Grund steht da
+        let stop = ui.all_text("Beenden").pop().unwrap();
+        ui.click(stop);
+        ui.frames(2);
+        assert!(matches!(hub.views().iter().find(|v| v.id == id).unwrap().state, Zustand::Ended(_)) && pictures(&ui) == 0);
+        assert!(ui.find_text("Die Sitzung ist beendet: Der Nutzer hat die Sitzung beendet.").is_some());
+        let close = ui.all_text("Schließen").pop().unwrap();
+        ui.click(close);
+        ui.frames(2);
+        assert_eq!(ui.app.ki.watching(), 0);
+        // Sperren schließt es, und es kommt danach nicht von selbst wieder
+        start(&mut ui);
+        ui.click_text("Zusehen");
+        until(&mut ui, "Bild", &|ui| pictures(ui) == 1);
+        ui.app.lock_vault();
+        assert!(ui.app.ki.watching() == 0);
     }
 
     #[test]

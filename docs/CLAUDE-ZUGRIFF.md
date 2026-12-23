@@ -52,6 +52,17 @@ Solange eine Sitzung läuft, stehen dort das Gerät, die letzte Aktion und **Bee
 trennt sofort. Ebenso enden alle Sitzungen, wenn du den Tresor sperrst, den Schalter ausschaltest, die Freigabe entfernst oder
 eines der beiden Programme schließt, und nach 30 Minuten ohne Benutzung.
 
+**Zusehen** neben „Beenden“ öffnet ein Fenster mit dem, was Claude in dieser Sitzung gerade sieht: bei einem Bildschirm das laufende
+Bild (etwa zwei bis drei Bilder je Sekunde), bei Terminal und Dateien der Verlauf mit Claudes Befehlen und den Antworten des Geräts.
+
+- Es ist reines Ansehen. Maus und Tastatur in diesem Fenster erreichen das Gerät nicht; nur „Beenden“ gibt es auch dort.
+- Es benutzt Claudes Sitzung, es kommt keine zweite Verbindung dazu. Schließen beendet nur das Zusehen.
+- Es öffnet sich nur auf deinen Klick. Claude erfährt nicht, ob du zusiehst, und kann das Fenster weder öffnen noch schließen.
+- Bilder und Verlauf stehen nur im Speicher. Mit dem Ende der Sitzung und beim Sperren sind sie weg.
+- Im Verlauf eines Terminals stehen Claudes Befehle im Wortlaut, anders als im Protokoll. Die Ausgabe erscheint, sobald Claude sie
+  bekommt, bei langen Befehlen also nicht Zeile für Zeile. Über Tasten steht dort nur, was auch im Protokoll steht.
+- Der Mauszeiger ist bei RDP nicht im Bild; wohin Claude klickt, steht oben im Fenster.
+
 **Welche Verbindungsart?**
 
 - **RDP** ist für Windows-Server die bessere Wahl: Claude bekommt eine eigene Anmeldung mit eigenem Bildschirm (1280 × 800).
@@ -75,8 +86,12 @@ eines der beiden Programme schließt, und nach 30 Minuten ohne Benutzung.
 | `run_command` | Befehl im Terminal des Geräts, mit Ausgabe |
 | `list_files`, `download_file`, `upload_file` | Dateien, auf diesem PC nur über den Ordner `Claude-Austausch` im Benutzerordner |
 
-Kommt getippter Text über RDP nicht an (manche Konsolen virtueller Maschinen), schickt `type_text` mit `as_key_presses`
-Tastendrücke statt Zeichen; das richtet sich nach der Tastaturbelegung dieses PCs.
+**Tippen über RDP.** `type_text` schickt Tastendrücke wie eine echte Tastatur, nach der Tastaturbelegung dieses PCs (deutsch und
+amerikanisch), und nur für Zeichen ohne Taste, etwa Emojis, Unicode-Zeichen. Bei anderen Belegungen gehen alle Zeichen als Unicode.
+Der Grund sind Konsolenfenster: Die Eingabezeile von **Windows PowerShell 5.1** (PSReadLine) verwirft Unicode-Zeichen ohne jede Meldung,
+`cmd` nimmt sie an. Musste etwas als Unicode gehen, sagt es die Antwort dazu. `as_key_presses: true` erlaubt nur Tasten und tippt sonst
+gar nichts, `false` schickt alles als Unicode; das hilft, wenn der Server eine andere Belegung benutzt und falsche Zeichen erscheinen.
+Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
 
 ## 4. Sicherheit
 
@@ -112,8 +127,9 @@ Tastendrücke statt Zeichen; das richtet sich nach der Tastaturbelegung dieses P
 - Bildfolge statt Film: Claude sieht nach jeder Aktion ein Foto. Für Videos oder schnelle Abläufe taugt das nicht.
 - UAC-Abfragen und Anmeldebildschirm über RustDesk gehen nur, wenn RustDesk dort als Dienst läuft.
 - **Geprüft** gegen eigene Testgeräte unter Linux (FreeRDP-Shadow mit NLA, RustDesk 1.5.5): der ganze Weg vom MCP-Aufruf bis zum Gerät
-  unter Linux, die Sitzungen selbst auch unter Windows. **Noch nicht geprüft:** ein echter Windows-Rechner als Gegenstelle und
-  `type_text` ohne `as_key_presses` über RDP (den Testservern fehlt diese Eingabeart).
+  unter Linux, die Sitzungen selbst auch unter Windows. Gegen ein echtes Windows 11 über RDP geprüft (Version 0.11.0): Bild, Maus, Tastenkürzel,
+  Text in gewöhnlichen Fenstern und Tastendrücke in einem Fenster von PowerShell 5.1. **Dort noch nicht geprüft:** das seit 0.12.0 übliche Tippen mit
+  Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste und „Zusehen“.
 
 ## 6. Aufbau
 
@@ -139,9 +155,11 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 | `src/ki/aktion.rs`, `src/ki/tasten.rs` | Angaben der Werkzeuge prüfen, nötiges Recht, Text fürs Protokoll |
 | `src/ki/leitung.rs` | Nachrichten zwischen Hauptprogramm und Sitzungsprozess |
 | `src/kisitzung.rs`, `src/kisitzung/`, `src/kibild.rs` | Sitzungsprozess mit je einer Datei für RDP und RustDesk, Bilder verkleinern und packen |
-| `src/kiui.rs` | Seitenleiste, Dialog, Fragen, Anzeige |
+| `src/kiui.rs`, `src/kiblick.rs` | Seitenleiste, Dialog, Fragen, Anzeige; Fenster „Zusehen“ |
 | `kern/ersatz/viewer_hintergrund.rs` | RustDesk-Sitzung ohne Fenster und ohne Zugriff auf Tastatur und Zwischenablage dieses PCs |
 
 AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `btnClaudeCopy`,
 `btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`; laufend `lblClaudeRunning`,
-`lblClaudeLast`, `btnClaudeStop`; `btnClaudePassword`, `btnClaudeTrustOnce`, `btnClaudeTrust`.
+`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
+„Zusehen“ ist für Bedienhilfen und Screenreader leer, weil die Fensterbibliothek sie nur im Hauptfenster anbietet. Beenden geht dort
+jederzeit mit `btnClaudeStop`.

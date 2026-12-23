@@ -21,6 +21,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "kiblick.rs"]
+mod kiblick;
 #[path = "kiui.rs"]
 mod kiui;
 #[path = "share.rs"]

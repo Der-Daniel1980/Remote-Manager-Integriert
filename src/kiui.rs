@@ -2,6 +2,7 @@
 //! Entschieden wird nur hier, mit einem Klick des Nutzers; die Arbeit macht `rmcore::ki`.
 //! Untermodul von app.rs – arbeitet direkt auf dem Zustand des Fensters.
 
+use super::kiblick::Zusehen;
 use super::view::{NavIcon, nav_row};
 use super::*;
 use rmcore::ki::freigaben::{Freigaben, possible};
@@ -28,6 +29,8 @@ pub(super) struct Ki {
     called: Option<(u64, Instant)>,
     /// was der Fenstertitel gerade voranstellt
     titled: &'static str,
+    /// offene Fenster „Zusehen“
+    watching: Vec<Zusehen>,
 }
 
 /// Was in Seitenleiste, Fragen oder Dialog ausgelöst wurde
@@ -35,6 +38,7 @@ enum Act {
     Allow(u64, Recht),
     Deny(u64),
     Stop(u64),
+    Watch(u64),
     Dismiss(u64),
     Answer(u64, Antwort),
 }
@@ -43,7 +47,7 @@ impl Ki {
     pub(super) fn new(dir: PathBuf, vault: &Path, notify: rmcore::launch::Notify) -> Ki {
         let log = Protokoll::new(dir.join("claude-protokoll.txt"));
         let ort = if cfg!(test) { Ort::within(&dir, &dir, vault) } else { Ort::of(vault) };
-        Ki { dir, ort, hub: Hub::new(log, move || notify()), rights: None, kanal: None, typed: HashMap::new(), called: None, titled: "" }
+        Ki { dir, ort, hub: Hub::new(log, move || notify()), rights: None, kanal: None, typed: HashMap::new(), called: None, titled: "", watching: Vec::new() }
     }
 
     fn on(&self) -> bool {
@@ -81,6 +85,7 @@ impl App {
                 self.ki.hub.set(on || self.ki.kanal.is_some(), false, vec![]);
                 self.ki.rights = None;
                 self.ki.typed.clear();
+                self.ki.watching.clear();
             }
         }
         // Gesperrt bleibt der Kanal offen, damit Claude den Grund erfährt
@@ -202,6 +207,8 @@ impl App {
     /// Sofort beim Sperren, nicht erst mit dem nächsten Bild
     pub(super) fn ki_locked(&mut self) {
         self.ki.hub.set(self.ki.kanal.is_some(), false, vec![]);
+        // Sonst ginge das Fenster nach dem Entsperren von selbst wieder auf
+        self.ki.watching.clear();
     }
 
     pub(super) fn ki_exit(&mut self) {
@@ -226,6 +233,11 @@ impl App {
 
     /// Oben im Fenster, kein Dialog: unterbricht nicht, und Enter bestätigt nichts
     pub(super) fn ki_panel(&mut self, ui: &mut egui::Ui) {
+        // Hier und nicht im Takt: Gesperrt wird die Hauptansicht nicht gezeichnet, und damit verschwinden auch diese Fenster
+        self.ki.watching.retain(Zusehen::is_open);
+        for w in &self.ki.watching {
+            w.show(ui.ctx(), &self.ki.hub, self.look.window_theme());
+        }
         let views = self.ki.hub.views();
         // Von selbst Beendetes noch kurz zeigen, damit der Grund nicht untergeht
         let shown: Vec<&Ansicht> = views.iter().filter(|v| is_open(v) || v.since.elapsed() < Duration::from_secs(60)).collect();
@@ -253,6 +265,15 @@ impl App {
             Some(Act::Allow(id, right)) => hub.allow(id, right),
             Some(Act::Deny(id)) => hub.deny(id),
             Some(Act::Stop(id)) => hub.stop(id),
+            Some(Act::Watch(id)) => match (self.ki.watching.iter().find(|w| w.id == id), views.iter().find(|v| v.id == id)) {
+                (Some(w), _) => w.to_front(ui.ctx()),
+                (None, Some(v)) => {
+                    hub.watch(id, true);
+                    self.ki.watching.push(Zusehen::new(v));
+                    ui.ctx().request_repaint();
+                }
+                _ => {}
+            },
             Some(Act::Dismiss(id)) => hub.dismiss(id),
             Some(Act::Answer(id, a)) => {
                 self.ki.typed.remove(&id);
@@ -436,6 +457,9 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut (String, Zeroizing<String>))
                     if danger_button(ui, "Beenden").aid("btnClaudeStop").on_hover_text("Sofort trennen").clicked() {
                         act = Some(Act::Stop(id));
                     }
+                    if *state == Zustand::Live(Stand::Running) && ui.button("Zusehen").aid("btnClaudeWatch").on_hover_text("Fenster mit dem, was Claude gerade sieht. Nur ansehen, ohne einzugreifen").clicked() {
+                        act = Some(Act::Watch(id));
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(text).family(semibold())).truncate()).aid("lblClaudeRunning");
                         if !v.last.is_empty() {
@@ -557,6 +581,9 @@ pub struct KiDialog {
 impl Ki {
     pub(super) fn hub(&self) -> &Arc<Hub> {
         &self.hub
+    }
+    pub(super) fn watching(&self) -> usize {
+        self.watching.len()
     }
     pub(super) fn listens(&self) -> bool {
         self.kanal.is_some()

@@ -61,7 +61,7 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
   eigene ID und Einmalkennwort. Wer kein Kennwort hat, fragt an: Ein Fenster bietet „Annehmen“ und „Ablehnen“, danach „Trennen“. Voraussetzung ist der eigene
   Server unter „Einstellungen → RustDesk“. Das geht, solange der Remote Manager läuft; Dateien und Terminal werden nicht freigegeben ([docs/KERN.md](docs/KERN.md)).
 - **Claude-Zugriff** (links unten, anfangs aus): Claude darf einzeln freigegebene Geräte im Hintergrund ansehen und bedienen, ohne deine Maus und Tastatur. Vor
-  jeder Sitzung fragt das Hauptfenster, danach steht dort, was Claude tut, mit „Beenden“. Einrichtung, Sicherheit und Grenzen: [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md).
+  jeder Sitzung fragt das Hauptfenster, danach steht dort, was Claude tut, mit „Beenden“ und „Zusehen“ (Fenster mit dem Bild, das Claude gerade sieht). Einrichtung, Sicherheit und Grenzen: [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md).
 - **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick. Beides öffnet eigene Fenster.
 - **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
 - **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
@@ -397,7 +397,7 @@ Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
 - `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
 - `src/fassung.rs`: welche Module enthalten sind ([docs/MODULE.md](docs/MODULE.md))
-- `src/ki/`, `kisitzung.rs` mit `kisitzung/`, `kibild.rs`, `kiui.rs`: Claude-Zugriff mit MCP-Server, siehe [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md)
+- `src/ki/`, `kisitzung.rs` mit `kisitzung/`, `kibild.rs`, `kiui.rs`, `kiblick.rs`: Claude-Zugriff mit MCP-Server, siehe [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md)
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager-integriert.png`)
 - `src/bin/remote-manager-integriert-ssh.rs`: SSH-Helfer im Terminal
 - `kern/`: eingebauter RustDesk-Kern (steuern und diesen PC freigeben), siehe [docs/KERN.md](docs/KERN.md); neue RustDesk-Version einbinden: dort §6

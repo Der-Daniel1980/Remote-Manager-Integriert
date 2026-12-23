@@ -5,12 +5,13 @@
 //! Alles läuft nacheinander in einem Thread. Schließt das Hauptprogramm die Leitung, endet der Prozess, auch mitten in einem Auftrag.
 
 use crate::kibild;
-use rmcore::ki::aktion::{Aktion, Button};
+use rmcore::ki::aktion::{Aktion, Button, MAX_STROKES};
 use rmcore::ki::leitung::{Antwort, Ergebnis, Meldung, Order, Stand, Start, rdp_background};
 use rmcore::ki::tasten::{Combo, Held, Key};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 #[cfg(rdp_kern)]
@@ -20,8 +21,12 @@ mod rustdesk;
 
 /// Lage einer Taste auf der Tastatur (nur RDP)
 type Code = u16;
+/// Tasten für ein Zeichen: nacheinander gedrückt, jeweils samt Umschalttasten
+type Strokes = Vec<Vec<Code>>;
 
 static GONE: AtomicBool = AtomicBool::new(false);
+/// Ungerade: Der Nutzer sieht zu. Jedes Ein- und Ausschalten zählt weiter, damit auch schnelles Zu und Auf ein frisches Bild bringt.
+static WATCH: AtomicU64 = AtomicU64::new(0);
 
 type Done<T = Ergebnis> = Result<T, String>;
 
@@ -34,6 +39,10 @@ pub fn run() {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
+            if let Some(on) = Order::watch(&line) {
+                let _ = WATCH.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| ((n % 2 == 1) != on).then_some(n + 1));
+                continue;
+            }
             if tx.send(zeroize::Zeroizing::new(line)).is_err() {
                 break;
             }
@@ -45,7 +54,7 @@ pub fn run() {
     });
     let Some(start) = rx.recv().ok().and_then(|l| Start::from_line(&l)) else { return };
     let mut s = match open(start) {
-        Ok(side) => Session { side, told: None },
+        Ok(side) => Session { side, told: None, sight: Sight::default() },
         Err(e) => return report(&Meldung::Stand(Stand::Ended(e))),
     };
     s.serve(&rx);
@@ -80,8 +89,9 @@ trait Side {
     /// Umschalttasten während eines Klicks, wo sie nicht mit jedem Mausereignis mitgehen
     fn hold(&self, _: Held, _: bool) {}
     fn write(&self, text: &str);
-    /// Text als Tastendrücke: für Konsolen und weitergereichte Fenster, die Zeichen ohne Taste verwerfen. None: gibt es hier nicht
-    fn strokes(&self, _: &str) -> Option<Done<Vec<Vec<Code>>>> {
+    /// Text als Tastendrücke, je Zeichen: Windows PowerShell und Konsolen virtueller Maschinen verwerfen Zeichen ohne Taste (docs/CLAUDE-ZUGRIFF.md
+    /// §3). Innen None: Dieses Zeichen hat keine. Außen None: gibt es hier nicht
+    fn strokes(&self, _: &str) -> Option<Vec<Option<Strokes>>> {
         None
     }
     fn press(&self, _: &[Code]) {}
@@ -124,6 +134,54 @@ fn open(start: Start) -> Done<Box<dyn Side>> {
 struct Session {
     side: Box<dyn Side>,
     told: Option<Stand>,
+    sight: Sight,
+}
+
+/// Bilder für den Nutzer, der zusieht. Gepackt wird nebenher, damit Tippen und Ziehen ihren Takt behalten; solange eines in Arbeit ist, kommt
+/// kein weiteres dazu.
+#[derive(Default)]
+struct Sight {
+    /// für welchen Stand von [`WATCH`]
+    turn: u64,
+    /// [`Picture::changed`] des zuletzt geschickten Bildes
+    seen: Option<Instant>,
+    sent: Option<Instant>,
+    busy: Arc<AtomicBool>,
+    to: Option<Sender<(Vec<u8>, (usize, usize))>>,
+}
+
+const SIGHT_EVERY: Duration = Duration::from_millis(350);
+
+impl Sight {
+    fn show(&mut self, p: &Picture) {
+        let turn = WATCH.load(Ordering::SeqCst);
+        if turn % 2 == 0 {
+            // Thread und letztes Bild freigeben
+            self.to = None;
+            return;
+        }
+        if turn != self.turn {
+            (self.turn, self.seen, self.sent) = (turn, None, None);
+        }
+        if p.changed.is_none() || p.changed == self.seen || self.sent.is_some_and(|s| s.elapsed() < SIGHT_EVERY) || self.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        (self.seen, self.sent) = (p.changed, Some(Instant::now()));
+        let busy = self.busy.clone();
+        let to = self.to.get_or_insert_with(|| {
+            let (to, from) = channel::<(Vec<u8>, (usize, usize))>();
+            std::thread::spawn(move || {
+                for (rgba, size) in from {
+                    if let Some(data) = kibild::sight(&rgba, size).filter(|_| WATCH.load(Ordering::SeqCst) % 2 == 1) {
+                        report(&Meldung::Bild(data));
+                    }
+                    busy.store(false, Ordering::SeqCst);
+                }
+            });
+            to
+        });
+        let _ = to.send((p.rgba.clone(), p.size));
+    }
 }
 
 const ENDED: &str = "The session has ended.";
@@ -138,7 +196,8 @@ impl Session {
                         let result = Aktion::parse(&tool, &args).unwrap_or_else(|| Err("Unknown tool".into())).and_then(|a| self.act(a));
                         report(&Meldung::Reply { number, result });
                     }
-                    None => {}
+                    // schon beim Lesen erledigt
+                    Some(Order::Watch(_)) | None => {}
                 },
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -157,6 +216,9 @@ impl Session {
         if self.told.as_ref() != Some(&state) {
             report(&Meldung::Stand(state.clone()));
             self.told = Some(state);
+        }
+        if self.told == Some(Stand::Running) {
+            self.sight.show(self.side.picture());
         }
         if over { Err(ENDED.into()) } else { Ok(()) }
     }
@@ -259,16 +321,25 @@ impl Session {
                 self.after()
             }
             Aktion::Type { text, strokes } => {
-                match self.side.strokes(&text).filter(|_| strokes) {
+                let text = text.replace("\r\n", "\n");
+                let codes = if strokes == Some(false) { None } else { self.side.strokes(&text) };
+                let left = match codes {
                     Some(codes) => {
-                        for c in codes? {
-                            self.side.press(&c);
-                            self.sleep(12)?;
+                        if let (Some(true), Some(n)) = (strokes, codes.iter().position(Option::is_none)) {
+                            return Err(format!("{:?} cannot be typed as a key press with this keyboard layout. Nothing was typed.", text.chars().nth(n).unwrap_or_default()));
                         }
+                        self.strike(&text, codes)?
                     }
-                    None => self.write(&text)?,
+                    None => {
+                        self.write(&text)?;
+                        0
+                    }
+                };
+                let mut done = self.after()?;
+                if left > 0 {
+                    done.text += &format!(" Note: {left} characters have no key on this keyboard layout and were sent as Unicode characters. Console windows with Windows PowerShell ignore those, so check that they arrived.");
                 }
-                self.after()
+                Ok(done)
             }
             Aktion::Keys { keys } => {
                 let codes = keys.iter().map(|c| self.side.known(c)).collect::<Done<Vec<_>>>()?;
@@ -339,8 +410,32 @@ impl Session {
 
     // ---- Maus und Tasten ----
 
+    /// Zeichen für Zeichen mit den Tasten, die es dafür gibt; zurück kommt, wie viele keine hatten
+    fn strike(&mut self, text: &str, codes: Vec<Option<Strokes>>) -> Done<usize> {
+        // Langes schneller, damit es vor Ablauf der Frist fertig ist
+        let long = codes.len() > MAX_STROKES;
+        let mut left = 0;
+        for (n, (c, codes)) in text.chars().zip(codes).enumerate() {
+            match codes {
+                Some(codes) => codes.iter().for_each(|one| self.side.press(one)),
+                None if c.is_control() => continue,
+                None => {
+                    self.side.write(&c.to_string());
+                    left += 1;
+                }
+            }
+            match c {
+                '\n' | '\t' => self.sleep(40)?,
+                _ if !long => self.sleep(12)?,
+                _ if n % 4 == 3 => self.sleep(15)?,
+                _ => {}
+            }
+        }
+        Ok(left)
+    }
+
     fn write(&mut self, text: &str) -> Done<()> {
-        for (n, line) in text.replace("\r\n", "\n").split('\n').enumerate() {
+        for (n, line) in text.split('\n').enumerate() {
             if n > 0 {
                 self.named("enter");
                 self.sleep(40)?;

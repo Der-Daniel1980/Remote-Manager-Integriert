@@ -3,7 +3,7 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use image::codecs::{jpeg::JpegEncoder, png::{CompressionType, FilterType, PngEncoder}};
-use image::{ExtendedColorType, ImageEncoder, RgbImage, imageops};
+use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage, imageops};
 
 /// Größere Bilder verkleinert Claude selbst, und dann stimmten die genannten Stellen nicht mehr
 const EDGE: f64 = 1568.0;
@@ -35,8 +35,8 @@ pub fn region(r: [i32; 4], screen: (usize, usize)) -> Option<[usize; 4]> {
     Some([x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)])
 }
 
-/// Bild oder Ausschnitt packen: verlustfrei, wenn es klein genug bleibt. Zurück kommen Art, Base64 und Größe.
-pub fn pack(rgba: &[u8], screen: (usize, usize), part: Option<[usize; 4]>) -> Option<(String, String, (usize, usize))> {
+/// Bild oder Ausschnitt ohne Deckkraft, auf [`fit`] verkleinert
+fn small(rgba: &[u8], screen: (usize, usize), part: Option<[usize; 4]>) -> Option<RgbImage> {
     let [x, y, w, h] = part.unwrap_or([0, 0, screen.0, screen.1]);
     if w == 0 || h == 0 || x + w > screen.0 || y + h > screen.1 || rgba.len() < screen.0 * screen.1 * 4 {
         return None;
@@ -51,7 +51,31 @@ pub fn pack(rgba: &[u8], screen: (usize, usize), part: Option<[usize; 4]>) -> Op
     if size != (w, h) {
         img = imageops::resize(&img, size.0 as u32, size.1 as u32, imageops::FilterType::Triangle);
     }
-    let (sw, sh, color) = (size.0 as u32, size.1 as u32, ExtendedColorType::Rgb8);
+    Some(img)
+}
+
+/// Ganzes Bild für das Fenster „Zusehen“, schnell gepackt; Gegenstück ist [`unpack`]
+pub fn sight(rgba: &[u8], screen: (usize, usize)) -> Option<String> {
+    let img = small(rgba, screen, None)?;
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, 85).write_image(&img, img.width(), img.height(), ExtendedColorType::Rgb8).ok()?;
+    Some(B64.encode(&out))
+}
+
+/// Größe und RGB
+pub fn unpack(data: &str) -> Option<([usize; 2], Vec<u8>)> {
+    let mut r = ImageReader::with_format(std::io::Cursor::new(B64.decode(data).ok()?), ImageFormat::Jpeg);
+    let mut limits = Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(EDGE as u32), Some(EDGE as u32));
+    r.limits(limits);
+    let img = r.decode().ok()?.into_rgb8();
+    Some(([img.width() as usize, img.height() as usize], img.into_raw()))
+}
+
+/// Bild oder Ausschnitt packen: verlustfrei, wenn es klein genug bleibt. Zurück kommen Art, Base64 und Größe.
+pub fn pack(rgba: &[u8], screen: (usize, usize), part: Option<[usize; 4]>) -> Option<(String, String, (usize, usize))> {
+    let img = small(rgba, screen, part)?;
+    let (sw, sh, color) = (img.width(), img.height(), ExtendedColorType::Rgb8);
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive).write_image(&img, sw, sh, color).ok()?;
     let mut kind = "image/png";
@@ -63,7 +87,7 @@ pub fn pack(rgba: &[u8], screen: (usize, usize), part: Option<[usize; 4]>) -> Op
         kind = "image/jpeg";
         JpegEncoder::new_with_quality(&mut out, quality).write_image(&img, sw, sh, color).ok()?;
     }
-    Some((kind.into(), B64.encode(&out), size))
+    Some((kind.into(), B64.encode(&out), (sw as usize, sh as usize)))
 }
 
 #[cfg(test)]
@@ -99,6 +123,13 @@ mod tests {
         let (kind, data, _) = pack(&noise(1280, 800), (1280, 800), None).unwrap();
         assert!(kind == "image/jpeg" && data.len() < 1_600_000);
         assert_eq!(pack(&vec![0; 100 * 50 * 4], (100, 50), Some([10, 10, 20, 30])).unwrap().2, (20, 30));
+        // Für den Zuschauer: hin und zurück, Farben ungefähr gleich
+        let mut two = [200u8, 30, 30, 255].repeat(1920 * 1080);
+        two[..1920 * 540 * 4].copy_from_slice(&[20u8, 40, 220, 255].repeat(1920 * 540));
+        let (size, rgb) = unpack(&sight(&two, (1920, 1080)).unwrap()).unwrap();
+        assert!((size[0], size[1]) == fit(1920, 1080) && rgb.len() == size[0] * size[1] * 3);
+        assert!(rgb[2] > 200 && rgb[0] < 40 && rgb[rgb.len() - 3] > 180 && rgb[rgb.len() - 1] < 50, "{:?}", &rgb[..3]);
+        assert!(unpack("kein Bild").is_none() && unpack("AAAA").is_none() && sight(&[0; 16], (100, 50)).is_none());
         assert!(pack(&[0; 16], (100, 50), None).is_none() && pack(&vec![0; 100 * 50 * 4], (100, 50), Some([90, 0, 20, 10])).is_none());
     }
 }

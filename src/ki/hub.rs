@@ -24,6 +24,8 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const KEEP_ENDED: Duration = Duration::from_secs(15 * 60);
 const MOST_SESSIONS: usize = 4;
 const MOST_CLIENTS: usize = 16;
+/// Verlauf zum Zusehen, in Bytes
+const MOST_HISTORY: usize = 100_000;
 
 /// Freigegebene Verbindung
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +65,19 @@ pub struct Ansicht {
     pub since: Instant,
 }
 
+/// Was der Nutzer beim Zusehen zu sehen bekommt ([`Hub::glance`]); die Nummer ändert sich mit jedem neuen Stand
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blick {
+    /// Noch immer der Stand, den der Aufrufer schon hat
+    Same,
+    /// Nichts (mehr) zu zeigen
+    Nothing,
+    /// Bildschirm: JPEG in Base64
+    Picture(u64, String),
+    /// Terminal und Dateien: was Claude verlangt und bekommen hat
+    History(u64, String),
+}
+
 struct Sitzung {
     view: Ansicht,
     client: String,
@@ -76,6 +91,11 @@ struct Sitzung {
     reply: Option<Result<Ergebnis, String>>,
     /// Der Grund für das Ende kann Namen und Adressen aus dem Tresor oder Meldungen anderer Programme enthalten: nur für das Fenster
     private: bool,
+    /// Sieht der Nutzer zu? Nur dann kommen Bilder.
+    watched: bool,
+    /// Letztes Bild für ihn bzw. Verlauf, beides nur im Speicher und nur, solange die Sitzung läuft
+    shown: String,
+    shown_number: u64,
 }
 
 #[derive(Default)]
@@ -218,6 +238,29 @@ impl Hub {
         self.with(id, |h, s| h.end(s, "Der Nutzer hat die Sitzung beendet."));
     }
 
+    /// Zusehen beginnen oder aufhören. Ändert an der Sitzung nichts, auch nicht ihre Frist; Claude erfährt davon nichts.
+    pub fn watch(&self, id: u64, on: bool) {
+        self.with(id, |_, s| {
+            if s.view.art == Art::Screen && s.watched != on {
+                s.watched = on;
+                s.shown.clear();
+                s.send(&Order::Watch(on));
+            }
+        });
+    }
+
+    /// Was gerade zu sehen ist. `seen`: Nummer des Standes, den der Aufrufer schon hat, sonst 0
+    pub fn glance(&self, id: u64, seen: u64) -> Blick {
+        let i = self.lock();
+        match i.sessions.iter().find(|s| s.view.id == id) {
+            Some(s) if !s.running() || s.shown.is_empty() => Blick::Nothing,
+            Some(s) if s.shown_number == seen => Blick::Same,
+            Some(s) if s.view.art == Art::Screen => Blick::Picture(s.shown_number, s.shown.clone()),
+            Some(s) => Blick::History(s.shown_number, s.shown.clone()),
+            None => Blick::Nothing,
+        }
+    }
+
     /// `reason` sieht nur der Nutzer
     pub fn fail(&self, id: u64, reason: &str) {
         self.with(id, |h, s| h.end_private(s, reason));
@@ -253,7 +296,8 @@ impl Hub {
         }
     }
 
-    fn attach_pipes(self: &Arc<Self>, id: u64, start: &Start, mut line: Box<dyn Write + Send>, output: Box<dyn BufRead + Send>, process: Box<dyn Any + Send>) {
+    /// Sitzung über eine vorhandene Leitung; `process` wird mit dem Ende der Sitzung fallen gelassen
+    pub fn attach_pipes(self: &Arc<Self>, id: u64, start: &Start, mut line: Box<dyn Write + Send>, output: Box<dyn BufRead + Send>, process: Box<dyn Any + Send>) {
         let sent = line.write_all(start.to_line().as_bytes()).and_then(|()| line.write_all(b"\n")).and_then(|()| line.flush());
         if let Err(e) = sent {
             return self.fail(id, &format!("Die Sitzung konnte nicht gestartet werden: {e}"));
@@ -280,8 +324,15 @@ impl Hub {
         let hub = self.clone();
         std::thread::spawn(move || {
             for line in output.lines().map_while(Result::ok) {
-                if let Some(m) = Meldung::from_line(&line) {
-                    hub.with(id, |h, s| h.take(s, m));
+                match Meldung::from_line(&line) {
+                    // Holt sich das Fenster selbst ab, die Hauptansicht muss dafür nicht neu gezeichnet werden
+                    Some(Meldung::Bild(data)) => {
+                        if let Some(s) = hub.lock().sessions.iter_mut().find(|s| s.view.id == id && s.watched && s.open()) {
+                            s.show(data);
+                        }
+                    }
+                    Some(m) => hub.with(id, |h, s| h.take(s, m)),
+                    None => {}
                 }
             }
             hub.with(id, |h, s| h.end(s, "Die Sitzung ist unerwartet beendet worden."));
@@ -298,13 +349,14 @@ impl Hub {
                 s.state(Zustand::Live(stand));
             }
             Meldung::Reply { number, result } if s.waiting == Some(number) => s.reply = Some(result),
-            Meldung::Reply { .. } => {}
+            Meldung::Reply { .. } | Meldung::Bild(_) => {}
         }
     }
 
     /// `reason`: fester Text, den auch Claude und das Protokoll bekommen
     fn end(&self, s: &mut Sitzung, reason: &'static str) {
-        (s.line, s.process) = (None, None);
+        (s.line, s.process, s.watched) = (None, None, false);
+        s.shown = String::new();
         s.state(Zustand::Ended(reason.to_string()));
         self.note(&s.view.device.name, &format!("Beendet: {reason}"));
     }
@@ -425,7 +477,7 @@ impl Hub {
         i.next += 1;
         let (id, now) = (i.next, Instant::now());
         let view = Ansicht { id, client: name, device, art, purpose, right: Recht::View, state: Zustand::Ask, last: String::new(), since: now };
-        i.sessions.push(Sitzung { view, client: client.into(), used: now, line: None, process: None, next: 0, waiting: None, reply: None, private: false });
+        i.sessions.push(Sitzung { view, client: client.into(), used: now, line: None, process: None, next: 0, waiting: None, reply: None, private: false, watched: false, shown: String::new(), shown_number: 0 });
         drop(i);
         self.tell();
         self.wait_ready(client, id, Duration::from_secs(25))
@@ -483,6 +535,10 @@ impl Hub {
                 let text = a.describe();
                 // Ohne Protokoll geschieht nichts
                 self.log.write(&s.view.device.name, &text).map_err(|_| "The activity log cannot be written, so nothing was done. Tell the user.")?;
+                match &a {
+                    Aktion::Run { command, .. } if !command.is_empty() => s.tell(&format!("› {}", plain(command, 2000))),
+                    _ => s.tell(&format!("› {text}")),
+                }
                 s.view.last = text;
                 s.next += 1;
                 (s.waiting, s.reply, s.used) = (Some(s.next), None, Instant::now());
@@ -506,6 +562,10 @@ impl Hub {
             if s.reply.is_some() || !s.open() || left.is_zero() {
                 (s.waiting, s.used) = (None, Instant::now());
                 let r = s.reply.take().unwrap_or_else(|| Err(if s.open() { "The remote device did not answer in time.".into() } else { s.text() }));
+                s.tell(match &r {
+                    Ok(e) => &e.text,
+                    Err(e) => e,
+                });
                 drop(i);
                 self.changed.notify_all();
                 return r;
@@ -550,6 +610,26 @@ impl Sitzung {
         if self.view.state != z {
             (self.view.state, self.view.since, self.used) = (z, Instant::now(), Instant::now());
         }
+    }
+
+    fn show(&mut self, what: String) {
+        (self.shown, self.shown_number) = (what, self.shown_number + 1);
+    }
+
+    /// Verlauf von Terminal und Dateien fortschreiben; das Älteste fällt heraus
+    fn tell(&mut self, text: &str) {
+        if self.view.art == Art::Screen || !self.open() {
+            return;
+        }
+        let mut all = std::mem::take(&mut self.shown);
+        all.extend(text.trim_end().chars().filter(|c| *c == '\n' || !crate::host::hidden(*c)));
+        all.push('\n');
+        if all.len() > MOST_HISTORY {
+            let from = all.ceil_char_boundary(all.len() - MOST_HISTORY);
+            let line = all[from..].find('\n').map_or(from, |n| from + n + 1);
+            all.drain(..line);
+        }
+        self.show(all);
     }
 
     /// Ist der Prozess weg, meldet das der Lesethread
@@ -631,6 +711,7 @@ pub(crate) mod tests {
             for l in lines {
                 match Order::from_line(&l).unwrap() {
                     Order::Answer(Antwort::Password(p)) => say(Meldung::Stand(if p.as_str() == "richtig" { Stand::Running } else { Stand::Password { wrong: true } })),
+                    Order::Watch(on) => (0..2).filter(|_| on).for_each(|n| say(Meldung::Bild(format!("Bild{n}")))),
                     Order::Do { tool, .. } if tool == "wait" => return,
                     Order::Do { number, tool, .. } => say(Meldung::Reply { number, result: Ok(Ergebnis::text(format!("getan: {tool}"))) }),
                     _ => {}
@@ -707,6 +788,18 @@ pub(crate) mod tests {
         assert_eq!(h.handle(ME, "screenshot", &json!({"session": v.id})).unwrap().text, "getan: screenshot");
         assert!(h.handle(ME, "click", &json!({"session": v.id, "x": 1, "y": 1})).unwrap_err().contains("only allowed viewing"));
         assert!(h.handle(ME, "run_command", &json!({"session": v.id, "command": "a"})).unwrap_err().contains("mode screen"));
+        // Zusehen: Bilder nur, solange der Nutzer es will; Claude kann es nicht auslösen
+        assert_eq!(h.glance(v.id, 0), Blick::Nothing);
+        assert_eq!(h.handle(ME, "watch", &json!({"session": v.id, "on": true})).unwrap_err(), "Unknown tool.");
+        let used = h.lock().sessions[0].used;
+        h.watch(v.id, true);
+        until("Bild", || matches!(h.glance(v.id, 0), Blick::Picture(2, d) if d == "Bild1"));
+        assert_eq!((h.glance(v.id, 2), h.glance(99, 0)), (Blick::Same, Blick::Nothing));
+        assert_eq!(h.lock().sessions[0].used, used, "Zusehen hält eine unbenutzte Sitzung nicht offen");
+        h.watch(v.id, false);
+        assert!(h.glance(v.id, 0) == Blick::Nothing && h.views()[0].state == Zustand::Live(Stand::Running), "Fenster zu, Sitzung läuft weiter");
+        h.watch(v.id, true);
+        until("wieder ein Bild", || matches!(h.glance(v.id, 0), Blick::Picture(4, _)));
         // Eine zweite Zustimmung gibt es nicht nachträglich
         h.allow(v.id, Recht::Control);
         assert_eq!(h.views()[0].right, Recht::View);
@@ -716,6 +809,7 @@ pub(crate) mod tests {
         assert_eq!(h.handle("fremdfremdfremdfremd", "session_status", &json!({})).unwrap().text, "No sessions.");
         // Prozess weg, während ein Auftrag läuft
         assert!(h.handle(ME, "wait", &json!({"session": v.id})).unwrap_err().contains("ended"));
+        assert_eq!(h.glance(v.id, 0), Blick::Nothing, "kein Bild nach dem Ende");
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("Dienst neu starten") && text.contains("nur ansehen") && text.contains("Bildschirmfoto") && !text.contains("richtig"), "{text}");
         std::fs::remove_file(log).unwrap();
@@ -738,6 +832,14 @@ pub(crate) mod tests {
             h.answer(id, Antwort::Password("richtig".to_string().into()));
             asked.join().unwrap().unwrap();
             assert_eq!(h.handle(ME, "run_command", &json!({"session": id, "command": "dir"})).unwrap().text, "getan: run_command");
+            // Verlauf auch von vor dem Zusehen
+            h.watch(id, true);
+            assert_eq!(h.glance(id, 0), Blick::History(2, "› dir\ngetan: run_command\n".into()));
+            h.handle(ME, "run_command", &json!({"session": id, "command": "x".repeat(9000)})).unwrap();
+            for _ in 0..80 {
+                h.handle(ME, "run_command", &json!({"session": id, "command": "y".repeat(1999)})).unwrap();
+            }
+            assert!(matches!(h.glance(id, 0), Blick::History(_, t) if t.len() <= MOST_HISTORY && t.starts_with(['›', 'g']) && t.ends_with("getan: run_command\n") && !t.contains('x')));
             match how {
                 0 => h.stop(id),
                 1 => h.set(true, false, all),
@@ -748,6 +850,7 @@ pub(crate) mod tests {
             assert!(matches!(h.views()[0].state, Zustand::Ended(_)), "{how}");
             assert!(h.handle(ME, "run_command", &json!({"session": id, "command": "dir"})).is_err());
             assert!(h.lock().sessions[0].line.is_none(), "die Leitung ist zu");
+            assert!(h.glance(id, 0) == Blick::Nothing && h.lock().sessions[0].shown.is_empty(), "kein Verlauf nach dem Ende");
             h.dismiss(id);
             assert!(h.views().is_empty());
             std::fs::remove_file(log).unwrap();

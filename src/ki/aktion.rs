@@ -22,8 +22,8 @@ pub enum Aktion {
     Drag { from: At, to: At, button: Button },
     /// Rasten, positiv = nach unten bzw. rechts
     Scroll { at: At, x: i32, y: i32 },
-    /// `strokes`: als Tastendrücke statt als Zeichen
-    Type { text: String, strokes: bool },
+    /// Nur RDP: `Some(true)` nur Tastendrücke, `Some(false)` nur Zeichen ohne Taste, `None` Tasten und für den Rest Zeichen
+    Type { text: String, strokes: Option<bool> },
     Keys { keys: Vec<Combo> },
     Wait { seconds: f32 },
     /// Leerer Befehl: nur weiterlesen
@@ -38,7 +38,7 @@ pub enum Aktion {
 /// Mehr auf einmal ist fast immer ein Versehen
 const MAX_TEXT: usize = 10_000;
 /// Einzelne Tastendrücke und Zeilen brauchen Zeit; so viele sind sicher vor Ablauf von [`Aktion::patience`] geschickt
-const MAX_STROKES: usize = 2000;
+pub const MAX_STROKES: usize = 2000;
 const MAX_LINES: usize = 500;
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
@@ -113,9 +113,9 @@ impl Aktion {
                     Aktion::Scroll { at: at()?, x, y }
                 }
                 "type_text" => {
-                    let (text, strokes) = (text(v, "text", MAX_TEXT)?, v["as_key_presses"] == true);
+                    let (text, strokes) = (text(v, "text", MAX_TEXT)?, v["as_key_presses"].as_bool());
                     // Was länger dauert als `patience`, liefe weiter, obwohl Claude schon einen Fehler gemeldet bekam
-                    if strokes && text.chars().count() > MAX_STROKES || text.matches(['\n', '\t']).count() > MAX_LINES {
+                    if strokes == Some(true) && text.chars().count() > MAX_STROKES || text.matches(['\n', '\t']).count() > MAX_LINES {
                         return Err(format!("Too long for one call. Send at most {MAX_LINES} line breaks and tabs, and at most {MAX_STROKES} characters with as_key_presses, then go on with the next part."));
                     }
                     Aktion::Type { text, strokes }
@@ -243,6 +243,9 @@ mod tests {
         assert!(a("type_text", json!({"text": "x".repeat(10_001)})).is_err());
         assert!(a("type_text", json!({"text": "x".repeat(3000)})).is_ok() && a("type_text", json!({"text": "x".repeat(3000), "as_key_presses": true})).is_err());
         assert!(a("type_text", json!({"text": "a\n".repeat(501)})).is_err());
+        for (v, strokes) in [(json!({"text": "a"}), None), (json!({"text": "a", "as_key_presses": true}), Some(true)), (json!({"text": "a", "as_key_presses": false}), Some(false))] {
+            assert_eq!(a("type_text", v).unwrap(), Aktion::Type { text: "a".into(), strokes });
+        }
         assert!(Aktion::parse("open_session", &json!({})).is_none() && Aktion::parse("allow", &json!({})).is_none());
     }
 

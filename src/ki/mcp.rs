@@ -71,7 +71,7 @@ RDP signs in with the stored account: if the same account is already signed in t
         tool("scroll", "Scroll", "Turn the mouse wheel at a position and return a new screenshot.", false,
             json!({ "session": session, "x": xy("Horizontal position"), "y": xy("Vertical position"), "down": { "type": "integer", "description": "Wheel notches, negative = up" }, "right": { "type": "integer", "description": "Wheel notches, negative = left" } }), &["session", "x", "y"]),
         tool("type_text", "Type text", "Type text where the cursor is and return a new screenshot. A line break presses Enter, a tab presses Tab. Never use it for passwords.", false,
-            json!({ "session": session, "text": { "type": "string", "maxLength": 10000 }, "as_key_presses": { "type": "boolean", "description": "RDP only: send key presses instead of characters. Use it if the text did not appear, for example in virtual machine consoles." } }), &["session", "text"]),
+            json!({ "session": session, "text": { "type": "string", "maxLength": 10000 }, "as_key_presses": { "type": "boolean", "description": "RDP only. Default: key presses, as on a real keyboard, and Unicode characters for whatever has no key. true: key presses only, error if a character has no key. false: Unicode only; try it if wrong characters appear. Console windows with Windows PowerShell ignore Unicode characters." } }), &["session", "text"]),
         tool("press_keys", "Press keys", "Press a key or combination, for example enter, ctrl+s, alt+f4, win+r, ctrl+alt+delete; several separated by spaces. Works in screen and terminal sessions.", false,
             json!({ "session": session, "keys": { "type": "string" } }), &["session", "keys"]),
         tool("wait", "Wait", "Wait, then return a new screenshot.", true, json!({ "session": session, "seconds": { "type": "number", "minimum": 0, "maximum": 30, "description": "Default: 1" } }), &["session"]),
@@ -101,7 +101,7 @@ RDP signs in with the stored account: if the same account is already signed in t
                     t["inputSchema"]["properties"].as_object_mut().expect("Objekt").remove("mode");
                 }
                 Some("screenshot") => drop(t["inputSchema"]["properties"].as_object_mut().expect("Objekt").remove("display")),
-                Some("type_text") => t["inputSchema"]["properties"]["as_key_presses"]["description"] = "Send key presses instead of characters. Use it if the text did not appear, for example in virtual machine consoles.".into(),
+                Some("type_text") => t["inputSchema"]["properties"]["as_key_presses"]["description"] = "Default: key presses, as on a real keyboard, and Unicode characters for whatever has no key. true: key presses only, error if a character has no key. false: Unicode only; try it if wrong characters appear. Console windows with Windows PowerShell ignore Unicode characters.".into(),
                 Some("press_keys") => t["description"] = "Press a key or combination, for example enter, ctrl+s, alt+f4, win+r, ctrl+alt+delete; several separated by spaces.".into(),
                 _ => {}
             }

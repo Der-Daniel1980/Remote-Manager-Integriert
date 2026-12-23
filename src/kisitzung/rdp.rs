@@ -116,17 +116,21 @@ impl Side for Rdp {
         self.session.write(text);
     }
 
-    fn strokes(&self, text: &str) -> Option<Done<Vec<Vec<Code>>>> {
-        let text = text.replace("\r\n", "\n");
-        Some(text.chars().map(|c| stroke(c, rk::layout()).ok_or_else(|| format!("{c:?} cannot be typed as a key press with this keyboard layout. Nothing was typed."))).collect())
+    fn strokes(&self, text: &str) -> Option<Vec<Option<Strokes>>> {
+        let layout = rk::layout();
+        self.session.caps_off();
+        Some(text.chars().map(|c| stroke(c, layout)).collect())
     }
 
     fn known(&self, c: &Combo) -> Done<Vec<Code>> {
         let plain = c.held == Held::default();
         match scancode(c.key, rk::layout()) {
             Some(code) => Ok(held_codes(c.held).into_iter().chain([code]).collect()),
-            // Ein einzelnes Zeichen geht auch ohne Taste
-            None if plain => Ok(vec![]),
+            // Ein einzelnes Zeichen wie $ geht mit Umschalt oder AltGr, zur Not ganz ohne Taste
+            None if plain => Ok(match c.key {
+                Key::Char(ch) => stroke(ch, rk::layout()).and_then(|s| <[_; 1]>::try_from(s).ok()).map(|[one]| one).unwrap_or_default(),
+                Key::Named(_) => vec![],
+            }),
             None => Err(format!("This combination is not available over RDP: {:?}", c.key)),
         }
     }
@@ -196,16 +200,21 @@ fn scancode(key: Key, layout: u32) -> Option<Code> {
     (c != '\0').then(|| rows.find(c)).flatten().map(|n| 0x10 + n as Code)
 }
 
-/// Tasten, die zusammen dieses Zeichen ergeben. Außer Deutsch wird die amerikanische Belegung angenommen, sofern sie eingestellt ist.
-fn stroke(c: char, layout: u32) -> Option<Vec<Code>> {
+/// Tasten, die nacheinander dieses Zeichen ergeben, jeweils samt Umschalttasten. Außer Deutsch wird die amerikanische Belegung angenommen, sofern sie eingestellt ist.
+fn stroke(c: char, layout: u32) -> Option<Strokes> {
     // je Taste: Scancode, ohne, mit Umschalt, mit AltGr
-    const DE: &str = "02 1!  03 2\"² 04 3§³ 05 4$  06 5%  07 6&  08 7/{ 09 8([ 0A 9)] 0B 0=} 0C ß?\\ 1A üÜ  1B +*~ 27 öÖ  28 äÄ  2B #'  56 <>| 33 ,;  34 .:  35 -_  10 qQ@ 12 eE€ 32 mMµ";
+    const DE: &str = "02 1!  03 2\"² 04 3§³ 05 4$  06 5%  07 6&  08 7/{ 09 8([ 0A 9)] 0B 0=} 0C ß?\\ 1A üÜ  1B +*~ 27 öÖ  28 äÄ  2B #'  56 <>| 33 ,;  34 .:  35 -_  10 qQ@ 12 eE€ 32 mMµ 29  ° ";
+    // Tote Tasten: Das Zeichen erscheint erst mit der Leertaste danach
+    const DE_DEAD: [(char, &[Code]); 3] = [('^', &[0x29]), ('´', &[0x0D]), ('`', &[rk::SHIFT, 0x0D])];
     const US: &str = "02 1!  03 2@  04 3#  05 4$  06 5%  07 6^  08 7&  09 8*  0A 9(  0B 0)  0C -_  0D =+  1A [{  1B ]}  27 ;:  28 '\"  29 `~  2B \\|  33 ,<  34 .>  35 /?";
     match c {
-        '\n' => return Some(vec![0x1C]),
-        '\t' => return Some(vec![rk::TAB]),
-        ' ' => return Some(vec![0x39]),
+        '\n' => return Some(vec![vec![0x1C]]),
+        '\t' => return Some(vec![vec![rk::TAB]]),
+        ' ' => return Some(vec![vec![0x39]]),
         _ => {}
+    }
+    if let (0x407 | 0xC07, Some((_, codes))) = (layout, DE_DEAD.iter().find(|(d, _)| *d == c)) {
+        return Some(vec![codes.to_vec(), vec![0x39]]);
     }
     let table = match layout {
         0x407 | 0xC07 => DE,
@@ -216,12 +225,12 @@ fn stroke(c: char, layout: u32) -> Option<Vec<Code>> {
     for key in chars.chunks(7) {
         if let Some(n) = key[3..].iter().take(3).position(|k| *k == c && c != ' ') {
             let code = Code::from_str_radix(&key[..2].iter().collect::<String>(), 16).ok()?;
-            return Some([&[][..], &[rk::SHIFT], &[rk::ALTGR]][n].iter().copied().chain([code]).collect());
+            return Some(vec![[&[][..], &[rk::SHIFT], &[rk::ALTGR]][n].iter().copied().chain([code]).collect()]);
         }
     }
     let low = c.to_ascii_lowercase();
     let code = low.is_ascii_lowercase().then(|| scancode(Key::Char(low), layout)).flatten()?;
-    Some(if c == low { vec![code] } else { vec![rk::SHIFT, code] })
+    Some(vec![if c == low { vec![code] } else { vec![rk::SHIFT, code] }])
 }
 
 #[cfg(test)]
@@ -239,12 +248,14 @@ mod tests {
         for name in rmcore::ki::tasten::NAMES {
             assert!(scancode(Key::Named(name), 0x407).is_some(), "{name}");
         }
-        assert_eq!((stroke('@', 0x407), stroke('@', 0x409)), (Some(vec![rk::ALTGR, 0x10]), Some(vec![rk::SHIFT, 0x03])));
-        assert_eq!((stroke('Z', 0x407), stroke('\\', 0x407), stroke('ß', 0x407), stroke('Ü', 0x407)), (Some(vec![rk::SHIFT, 0x15]), Some(vec![rk::ALTGR, 0x0C]), Some(vec![0x0C]), Some(vec![rk::SHIFT, 0x1A])));
-        assert_eq!((stroke('ß', 0x409), stroke('a', 0x40C), stroke('-', 0x407), stroke('-', 0x409)), (None, None, Some(vec![0x35]), Some(vec![0x0C])));
+        let one = |c, layout| stroke(c, layout).map(|s| <[_; 1]>::try_from(s).unwrap()[0].clone());
+        assert_eq!((one('@', 0x407), one('@', 0x409)), (Some(vec![rk::ALTGR, 0x10]), Some(vec![rk::SHIFT, 0x03])));
+        assert_eq!((one('Z', 0x407), one('\\', 0x407), one('ß', 0x407), one('Ü', 0x407)), (Some(vec![rk::SHIFT, 0x15]), Some(vec![rk::ALTGR, 0x0C]), Some(vec![0x0C]), Some(vec![rk::SHIFT, 0x1A])));
+        assert_eq!((one('ß', 0x409), one('a', 0x40C), one('-', 0x407), one('-', 0x409), one('°', 0x407)), (None, None, Some(vec![0x35]), Some(vec![0x0C]), Some(vec![rk::SHIFT, 0x29])));
+        assert_eq!((stroke('`', 0x407), one('`', 0x409)), (Some(vec![vec![rk::SHIFT, 0x0D], vec![0x39]]), Some(vec![0x29])));
         // Was auf einer Tastatur mit deutscher und amerikanischer Belegung steht
         for layout in [0x407, 0x409] {
-            for c in ('!'..='~').filter(|c| layout == 0x409 || !"^`".contains(*c)) {
+            for c in '!'..='~' {
                 assert!(stroke(c, layout).is_some(), "{c} {layout:x}");
             }
         }

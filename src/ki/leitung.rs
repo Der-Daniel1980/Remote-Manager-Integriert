@@ -44,7 +44,11 @@ pub enum Order {
     Answer(Antwort),
     /// Werkzeugaufruf mit laufender Nummer
     Do { number: u64, tool: String, args: Value },
+    /// Der Nutzer sieht zu (oder nicht mehr): Bilder als [`Meldung::Bild`] schicken
+    Watch(bool),
 }
+
+const WATCH: [&str; 2] = [r#"{"watch":false}"#, r#"{"watch":true}"#];
 
 impl Order {
     pub fn to_line(&self) -> Zeroizing<String> {
@@ -55,11 +59,20 @@ impl Order {
             Order::Answer(Antwort::Trust { remember }) => json!({ "trust": remember }),
             Order::Answer(Antwort::Login { user, password }) => json!({ "login": password.as_str(), "user": user }),
             Order::Do { number, tool, args } => json!({ "do": number, "tool": tool, "args": args }),
+            Order::Watch(on) => return Zeroizing::new(WATCH[usize::from(*on)].into()),
         };
         Zeroizing::new(v.to_string())
     }
 
+    /// Diese Zeile gilt sofort, auch mitten in einem Auftrag; der Leser erkennt sie, ohne andere auszuwerten
+    pub fn watch(line: &str) -> Option<bool> {
+        WATCH.iter().position(|w| *w == line).map(|n| n == 1)
+    }
+
     pub fn from_line(line: &str) -> Option<Order> {
+        if let Some(on) = Self::watch(line) {
+            return Some(Order::Watch(on));
+        }
         let v: Value = serde_json::from_str(line).ok()?;
         let secret = |k: &str| v[k].as_str().map(|t| Zeroizing::new(t.to_string()));
         if let Some(number) = v["do"].as_u64() {
@@ -151,6 +164,8 @@ impl Ergebnis {
 pub enum Meldung {
     Stand(Stand),
     Reply { number: u64, result: Result<Ergebnis, String> },
+    /// Bild für den Nutzer, der zusieht: JPEG in Base64
+    Bild(String),
 }
 
 impl Meldung {
@@ -159,6 +174,7 @@ impl Meldung {
             Meldung::Stand(s) => json!({ "state": s.json() }),
             Meldung::Reply { number, result: Ok(e) } => json!({ "reply": number, "text": e.text, "image": e.image }),
             Meldung::Reply { number, result: Err(e) } => json!({ "reply": number, "error": e }),
+            Meldung::Bild(data) => json!({ "picture": data }),
         }
         .to_string()
     }
@@ -167,6 +183,9 @@ impl Meldung {
         let v: Value = serde_json::from_str(line).ok()?;
         if !v["state"].is_null() {
             return Stand::from(&v["state"]).map(Meldung::Stand);
+        }
+        if let Some(p) = v["picture"].as_str() {
+            return Some(Meldung::Bild(p.into()));
         }
         let number = v["reply"].as_u64()?;
         let result = match v["error"].as_str() {
@@ -209,6 +228,8 @@ mod tests {
             Order::Answer(Antwort::Trust { remember: true }),
             Order::Answer(Antwort::Login { user: "u".into(), password: "p".to_string().into() }),
             Order::Do { number: 7, tool: "click".into(), args: json!({"x": 1, "password": "nur ein Name"}) },
+            Order::Watch(true),
+            Order::Watch(false),
         ] {
             let line = o.to_line();
             assert!(!line.contains('\n') && *Order::from_line(&line).unwrap().to_line() == *line, "{}", *line);
@@ -227,6 +248,7 @@ mod tests {
         let e = Ergebnis { text: "t".into(), image: Some(("image/png".into(), "AA==".into())) };
         assert!(matches!(Meldung::from_line(&Meldung::Reply { number: 3, result: Ok(e.clone()) }.to_line()), Some(Meldung::Reply { number: 3, result: Ok(f) }) if f == e));
         assert!(matches!(Meldung::from_line(&Meldung::Reply { number: 3, result: Err("n".into()) }.to_line()), Some(Meldung::Reply { result: Err(f), .. }) if f == "n"));
+        assert!(matches!(Meldung::from_line(&Meldung::Bild("AA==".into()).to_line()), Some(Meldung::Bild(d)) if d == "AA=="));
         for bad in ["", "x", "{}", "{\"state\":{}}", "{\"reply\":1}"] {
             assert!(Meldung::from_line(bad).is_none() && Order::from_line(bad).is_none() && Start::from_line(bad).is_none(), "{bad}");
         }
