@@ -245,7 +245,13 @@ fn running(ui: &mut egui::Ui, s: &State, act: &mut Option<Act>) {
             *act = Some(Act::CopyId(s.id.clone()));
         }
     });
-    value(ui, "Einmalkennwort", &s.password, "lblSharePassword", |ui| {
+    // Wer verbunden ist, sieht den Bildschirm mit und könnte das nächste Kennwort ablesen
+    let watched = s.peers.iter().any(|p| p.accepted);
+    let shown = if watched { "verborgen, solange jemand verbunden ist" } else { s.password.as_str() };
+    value(ui, "Einmalkennwort", shown, "lblSharePassword", |ui| {
+        if watched {
+            return;
+        }
         if icon_button(ui, Icon::Copy, "Kennwort kopieren").aid("btnSharePasswordCopy").clicked() {
             *act = Some(Act::CopyPassword);
         }

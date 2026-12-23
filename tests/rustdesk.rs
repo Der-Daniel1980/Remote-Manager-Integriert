@@ -16,6 +16,17 @@ const TOKEN: &str = "rapi_nur-ein-test";
 const BAIT: &str = "Koeder-Kennwort";
 const MASTER: &str = "RustDesk-Test-Master-1!";
 
+/// Unter Linux ein eigener Datenordner für alle Tests dieser Datei. Jeder Test ruft das zuerst: Wechselte der Ordner mitten im Lauf,
+/// verlöre ein anderer Test seine Dateien.
+fn own_folder() {
+    #[cfg(unix)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: Alle anderen Tests warten hier, bis es erledigt ist
+        ONCE.call_once(|| unsafe { std::env::set_var("XDG_DATA_HOME", std::env::temp_dir().join(format!("rm-rustdesk-lokal-{}", std::process::id()))) });
+    }
+}
+
 struct Sim {
     child: Child,
     url: String,
@@ -74,6 +85,7 @@ fn dev<'a>(l: &'a Listing, id: &str) -> &'a rdserver::Device {
 
 #[test]
 fn reads_everything_and_only_reads() {
+    own_folder();
     let Some(sim) = Sim::start(18261) else { return };
     let l = rdserver::fetch(&sim.server()).unwrap();
     assert!(l.complete && l.warnings.is_empty(), "{:?}", l.warnings);
@@ -95,6 +107,7 @@ fn reads_everything_and_only_reads() {
 /// Der freie sctgdesk-server: andere Abfragen, dasselbe Ergebnis
 #[test]
 fn free_server_and_browser_login() {
+    own_folder();
     let Some(sim) = Sim::start(18265) else { return };
     sim.mode("sctg");
     assert_eq!(rdserver::login_providers(&sim.url).unwrap(), ["keycloak"]);
@@ -135,6 +148,7 @@ fn free_server_and_browser_login() {
 #[test]
 #[ignore]
 fn free_server_live() {
+    own_folder();
     let url = rdserver::check_server(&std::env::var("RM_SCTG").expect("RM_SCTG"), false).unwrap();
     assert!(rmcore::http::is_local_http(&url), "nur ein Testserver auf diesem Rechner");
     let e = rdserver::fetch(&Server { url: url.clone(), token: "falsch".into() }).unwrap_err();
@@ -163,6 +177,7 @@ fn free_server_live() {
 
 #[test]
 fn problems_are_explained() {
+    own_folder();
     let Some(sim) = Sim::start(18262) else { return };
     let wrong = Server { url: sim.url.clone(), token: "rapi_falsch-geheim".into() };
     let e = rdserver::fetch(&wrong).unwrap_err();
@@ -188,6 +203,7 @@ fn problems_are_explained() {
 
 #[test]
 fn take_and_sync_keep_own_changes() {
+    own_folder();
     let Some(sim) = Sim::start(18263) else { return };
     let mut data = VaultData::default();
     let l = rdserver::fetch(&sim.server()).unwrap();
@@ -234,6 +250,7 @@ fn cli(vault: &Path, args: &[&str]) -> (i32, Value) {
 
 #[test]
 fn command_line() {
+    own_folder();
     let Some(sim) = Sim::start(18264) else { return };
     // SAFETY: nur dieser Test liest die Variable
     unsafe { std::env::set_var(rmcore::cli::PASSWORD_ENV, MASTER) };
@@ -340,6 +357,7 @@ fn wait_for_call(dir: &Path) -> String {
 
 #[test]
 fn client_gets_action_and_id_only() {
+    own_folder();
     let dir = std::env::temp_dir().join(format!("rm-rustdesk-client-{}", new_id()));
     let exe = placeholder(&dir);
     for (id, action, wanted) in [("123 456 789", Action::Control, "--connect 123456789"), ("123456789", Action::Files, "--file-transfer 123456789"), ("werkstatt-pc", Action::Terminal, "--terminal werkstatt-pc")] {
@@ -354,19 +372,19 @@ fn client_gets_action_and_id_only() {
 }
 
 /// Der ganze Weg wie im Fenster: eingestellter Pfad → Launcher → Platzhalter. Unter Windows lässt sich der lokale Ordner
-/// nicht umlenken, dort bliebe eine Einstellung auf dem Rechner zurück – deshalb nur unter Linux.
+/// nicht umlenken, dort bliebe eine Einstellung auf dem Rechner zurück – deshalb nur unter Linux. Eine IP-Adresse, weil der
+/// eingebaute Weg nur IDs kennt.
 #[cfg(unix)]
 #[test]
 fn launcher_uses_the_configured_client() {
+    own_folder();
     use rmcore::launch::{Job, Launcher, Msg};
     let dir = std::env::temp_dir().join(format!("rm-rustdesk-weg-{}", new_id()));
     let exe = placeholder(&dir);
-    // SAFETY: kein anderer Test dieser Datei hängt vom lokalen Ordner ab
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.join("lokal")) };
-    let start = || {
+    let start_at = |host: &str| {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut c = Connection::new(RUSTDESK);
-        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        (c.name, c.host) = ("Werkstatt".into(), host.into());
         let data = VaultData::default();
         // eine Anmeldung darf auf keinem Weg beim Client landen
         let cred = Credential { user_name: "eva".into(), password: "Geheim-55".into(), ..Credential::new() };
@@ -374,6 +392,7 @@ fn launcher_uses_the_configured_client() {
         Launcher::new(tx, std::sync::Arc::new(|| {})).start(Job { conn: c, cred: Some(cred), opts, cleanup: data.credential_cleanup.clone(), launch_mode: data.rdp_launch_mode.clone(), action: Action::Files, session: Default::default() });
         rx.recv_timeout(Duration::from_secs(20)).expect("Rückmeldung")
     };
+    let start = || start_at("192.0.2.7");
     rustdesk::set_configured_path("/gibt/es/nicht").unwrap();
     assert!(matches!(start(), Msg::Error(e) if e.contains("nicht gefunden") && e.contains("Einstellungen")));
     rustdesk::set_configured_path(&exe.to_string_lossy()).unwrap();
@@ -381,7 +400,11 @@ fn launcher_uses_the_configured_client() {
     // siehe `start`: erst weiter, wenn die Datei nicht mehr belegt ist
     std::thread::sleep(Duration::from_millis(500));
     assert!(matches!(start(), Msg::Status(s) if s.contains("Dateiübertragung")));
-    assert_eq!(wait_for_call(&dir), "--file-transfer 123456789");
+    assert_eq!(wait_for_call(&dir), "--file-transfer 192.0.2.7");
+    if rmcore::session::available() {
+        assert!(matches!(start_at("123456789"), Msg::Error(e) if e.contains("kein RustDesk-Server")), "eine ID braucht den Client nicht");
+        assert!(!dir.join("aufruf.txt").exists());
+    }
     rustdesk::set_configured_path("").unwrap();
     assert_eq!(rustdesk::configured_path(), "");
     let _ = std::fs::remove_dir_all(&dir);

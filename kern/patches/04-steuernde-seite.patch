@@ -1,16 +1,57 @@
+--- a/libs/base/src/fs.rs
++++ b/libs/base/src/fs.rs
+@@ -94,6 +94,11 @@ pub fn read_dir(path: &Path, include_hidden: bool) -> ResultType<FileDirectory>
+         } else {
+             continue;
+         }
++        // Remote Manager: Benannte Röhren, Geräte und Ähnliches sind keine Dateien; Lesen könnte ewig warten
++        #[cfg(unix)]
++        if !(meta.is_file() || meta.is_dir() || meta.file_type().is_symlink()) {
++            continue;
++        }
+         // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
+         #[cfg(windows)]
+         if meta.file_attributes() & 0x2 != 0 {
+@@ -711,6 +716,10 @@ impl TransferJob {
+             bail!("cannot replace an accepted download file list");
+         }
+         validate_transfer_file_names(&files)?;
++        // Remote Manager
++        if self.is_download() && files.iter().any(|f| f.name.contains(download::hides_text)) {
++            bail!("hidden characters in file name");
++        }
+         if let DataSource::FilePath(base) = &self.data_source {
+             for file in &files {
+                 validate_no_symlink_components(base, &file.name)?;
 --- a/libs/base/src/fs/download.rs
 +++ b/libs/base/src/fs/download.rs
-@@ -22,6 +22,9 @@ const SINGLE_LINK_COUNT: u64 = 1;
+@@ -22,6 +22,25 @@ const SINGLE_LINK_COUNT: u64 = 1;
  #[derive(Default, Debug)]
  pub(super) struct DownloadState {
      pub(super) confirmation: Option<(i32, u32)>,
 +    // Remote Manager: angekündigte Größe der laufenden Datei und Zahl der erledigten Einträge der Liste
 +    expected: u64,
 +    reached: usize,
++    /// so viel der laufenden Datei ist schon geschrieben, und mehr wird nicht angenommen
++    written: u64,
++    limit: u64,
++}
++
++/// Remote Manager: Dateien können während der Übertragung wachsen – aber nicht beliebig, sonst füllt eine Gegenstelle die Platte
++const GROWTH: u64 = 64 * 1024 * 1024;
++
++fn size_limit(announced: u64) -> u64 {
++    announced.saturating_mul(2).saturating_add(GROWTH)
++}
++
++/// Remote Manager: Zeichen, mit denen „exe.fdp“ wie „pdf.exe“ aussieht, und Steuerzeichen
++pub fn hides_text(c: char) -> bool {
++    c.is_control()
++        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
  }
  
  pub fn validate_listing(entries: &[FileEntry], peer_windows: bool) -> ResultType<()> {
-@@ -53,6 +56,17 @@ pub fn validate_download_name(path: &str, peer_windows: bool) -> ResultType<()>
+@@ -53,6 +72,17 @@ pub fn validate_download_name(path: &str, peer_windows: bool) -> ResultType<()>
      validate_component(path.rsplit(separator).next().unwrap_or(""))
  }
  
@@ -28,7 +69,7 @@
  fn validate_component(name: &str) -> ResultType<()> {
      validate_file_name_no_traversal(name)?;
      if name.is_empty() || name == "." || name.contains('/') {
-@@ -62,6 +76,7 @@ fn validate_component(name: &str) -> ResultType<()> {
+@@ -62,6 +92,7 @@ fn validate_component(name: &str) -> ResultType<()> {
      if name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
          || name.ends_with('.')
          || name.ends_with(' ')
@@ -36,7 +77,18 @@
      {
          bail!("invalid Windows download file name: {name}");
      }
-@@ -196,6 +211,12 @@ impl TransferJob {
+@@ -169,9 +200,7 @@ impl TransferJob {
+         digest: &FileTransferDigest,
+     ) -> ResultType<DigestCheckResult> {
+         if self.file_num != digest.file_num && self.data_stream.is_some() {
+-            let result = self.finish_download();
+-            self.data_stream.take();
+-            result?;
++            self.close_download()?;
+         }
+         let target = self.download_target(digest.file_num)?;
+         let resume = can_resume && self.is_resume && !target.try_exists()?;
+@@ -196,6 +225,12 @@ impl TransferJob {
          let Some(download) = self.download.as_mut() else {
              return;
          };
@@ -49,7 +101,18 @@
          download.confirmation = self.files.get(request.file_num as usize).and_then(|_| {
              let offset = match request.union {
                  Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)) => offset,
-@@ -226,6 +247,16 @@ impl TransferJob {
+@@ -212,9 +247,7 @@ impl TransferJob {
+     }
+ 
+     async fn start_download_file(&mut self, file_num: i32) -> ResultType<()> {
+-        let result = self.finish_download();
+-        self.data_stream.take();
+-        result?;
++        self.close_download()?;
+         let target = self.download_target(file_num)?;
+         let staging = PathBuf::from(format!("{}.download", target.display()));
+         let digest = PathBuf::from(format!("{}.digest", target.display()));
+@@ -226,6 +259,20 @@ impl TransferJob {
          {
              bail!("download overwrite requires confirmation");
          }
@@ -62,17 +125,44 @@
 +                listed
 +            };
 +            download.reached = download.reached.max(file_num as usize + 1);
++            if download.expected > size_limit(listed) {
++                bail!("more data than announced");
++            }
++            (download.written, download.limit) = (0, size_limit(download.expected.max(listed)));
 +        }
          if let Some(offset) = confirmation.filter(|offset| *offset > 0) {
              return self.resume_download(file_num, offset).await;
          }
-@@ -304,6 +335,15 @@ impl TransferJob {
+@@ -294,6 +341,12 @@ impl TransferJob {
+         } else {
+             Cow::Borrowed(block.data.as_ref())
+         };
++        if let Some(download) = self.download.as_mut() {
++            download.written = download.written.saturating_add(data.len() as u64);
++            if download.written > download.limit {
++                bail!("more data than announced");
++            }
++        }
+         let Some(DataStream::FileStream(stream)) = self.data_stream.as_mut() else {
+             bail!("download file stream is missing");
+         };
+@@ -304,6 +357,25 @@ impl TransferJob {
          Ok(())
      }
  
++    /// Remote Manager: laufende Datei abschließen; gelingt das nicht, bleibt auch kein Rest liegen
++    fn close_download(&mut self) -> ResultType<()> {
++        let result = self.finish_download();
++        if result.is_err() {
++            self.remove_download_file();
++        }
++        self.data_stream.take();
++        result
++    }
++
 +    /// Remote Manager: Ende der Übertragung – sind alle Dateien der Liste angekommen oder übersprungen?
-+    pub fn finish_downloads(&self) -> ResultType<()> {
-+        self.finish_download()?;
++    pub fn finish_downloads(&mut self) -> ResultType<()> {
++        self.close_download()?;
 +        if self.download.as_ref().is_some_and(|d| d.reached < self.files.len()) {
 +            bail!("incomplete download: files are missing");
 +        }
@@ -82,7 +172,7 @@
      pub fn finish_download(&self) -> ResultType<()> {
          if !self.is_download() {
              self.modify_time();
-@@ -316,7 +356,13 @@ impl TransferJob {
+@@ -316,7 +388,13 @@ impl TransferJob {
          if target.try_exists()? && self.download_confirmation_offset(self.file_num) != Some(0) {
              bail!("download overwrite requires confirmation");
          }
@@ -175,19 +265,76 @@
      }
  
      // rgb [in/out] fmt and stride must be set in ImageRgb
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -2896,6 +2896,12 @@ impl Deref for LoginConfigHandler {
+ }
+ 
+ impl LoginConfigHandler {
++    /// Remote Manager: bei einem anderen Geräteschlüssel als bisher
++    pub fn forget_password(&mut self) {
++        self.password.fill(0);
++        self.password.clear();
++    }
++
+     pub(crate) fn set_hash(&mut self, hash: Hash) {
+         self.hash = hash;
+     }
+@@ -4555,7 +4561,8 @@ pub fn handle_login_error(
+         if err.contains(SCRAP_X11_REQUIRED) {
+             interface.msgbox("error", "Login Error", err, SCRAP_X11_REF_URL);
+         } else {
+-            interface.msgbox("error", "Login Error", err, "");
++            // Remote Manager: als Meldung der Gegenstelle kenntlich machen
++            interface.msgbox("peer-error", "Login Error", err, "");
+         }
+         false
+     }
 --- a/src/client/io_loop.rs
 +++ b/src/client/io_loop.rs
-@@ -249,7 +249,8 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -237,9 +237,17 @@ impl<T: InvokeUiSession> Remote<T> {
+                 };
+                 self.handler
+                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+-                if !is_secured
++                // Remote Manager: auch für Dateien und Terminal, und nur, wenn das Gerät den Schlüssel wirklich benutzt hat.
++                // Bei einem anderen Schlüssel als bisher wird bis zur Entscheidung nichts gelesen und nichts beantwortet.
++                self.handler.set_fingerprint(crate::common::pk_to_fingerprint(
++                    pk.filter(|_| is_secured).unwrap_or_default(),
++                ));
++                if (!is_secured
+                     && !crate::common::is_direct_ip_access(&self.handler.get_id())
+-                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
++                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver)
++                        .await)
++                    || (self.handler.key_undecided()
++                        && !crate::extras::key_confirmed(&mut self.receiver).await)
+                 {
+                     self.send_close_reason(&mut peer, "").await;
+                     if kcp.is_some() {
+@@ -249,10 +257,6 @@ impl<T: InvokeUiSession> Remote<T> {
                      return;
                  }
                  self.handler.update_direct(Some(direct));
 -                if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
-+                // Remote Manager: auch für Dateien und Terminal
-+                {
-                     self.handler
-                         .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
-                 }
-@@ -1475,7 +1476,8 @@ impl<T: InvokeUiSession> Remote<T> {
+-                    self.handler
+-                        .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
+-                }
+ 
+                 // just build for now
+                 #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+@@ -448,6 +452,10 @@ impl<T: InvokeUiSession> Remote<T> {
+             }
+         }
+         self.handle_disconnected(round);
++        // Remote Manager: keine halben Dateien liegen lassen
++        for job in &self.write_jobs {
++            job.remove_download_file();
++        }
+         #[cfg(target_os = "android")]
+         for job in &mut self.write_jobs {
+             if let Err(error) = job.cancel_document().await {
+@@ -1475,7 +1483,8 @@ impl<T: InvokeUiSession> Remote<T> {
      }
  
      pub async fn sync_jobs_status_to_local(&mut self) -> bool {
@@ -197,7 +344,7 @@
              return false;
          }
          let mut config: PeerConfig = self.handler.load_config();
-@@ -1728,6 +1730,10 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1728,6 +1737,10 @@ impl<T: InvokeUiSession> Remote<T> {
                      self.video_format = CodecFormat::from(&vf);
  
                      let display = vf.display as usize;
@@ -208,7 +355,24 @@
                      if !self.video_threads.contains_key(&display) {
                          self.new_video_thread(display);
                      }
-@@ -1880,7 +1886,8 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1749,6 +1762,8 @@ impl<T: InvokeUiSession> Remote<T> {
+                         }
+                     }
+                 }
++                // Remote Manager: Wer schon angemeldet ist, wird nicht noch einmal nach dem Kennwort gefragt
++                Some(message::Union::Hash(_)) if self.is_connected => {}
+                 Some(message::Union::Hash(hash)) => {
+                     if !self
+                         .handler
+@@ -1769,6 +1784,7 @@ impl<T: InvokeUiSession> Remote<T> {
+                     .await
+                     .union
+                 {
++                    Some(login_response::Union::Error(_)) if self.is_connected => {}
+                     Some(login_response::Union::Error(err)) => {
+                         if !self.handler.handle_login_error(&err) {
+                             return false;
+@@ -1880,7 +1896,8 @@ impl<T: InvokeUiSession> Remote<T> {
                      let clipboard_allowed = {
                          let lc = self.handler.lc.read().unwrap();
                          !lc.disable_clipboard.v && !lc.view_only.v
@@ -218,7 +382,7 @@
                      if clipboard_allowed {
                          #[cfg(all(
                              feature = "flutter",
-@@ -1918,7 +1925,8 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1918,7 +1935,8 @@ impl<T: InvokeUiSession> Remote<T> {
                      let clipboard_allowed = {
                          let lc = self.handler.lc.read().unwrap();
                          !lc.disable_clipboard.v && !lc.view_only.v
@@ -228,7 +392,7 @@
                      if clipboard_allowed {
                          #[cfg(all(
                              feature = "flutter",
-@@ -2009,7 +2017,10 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2009,7 +2027,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                  // Intentionally keep raw entries here:
                                  // - remote remove flow executes deletions on peer side;
                                  // - local remove flow is populated from local get_recursive_files().
@@ -240,16 +404,41 @@
                                  self.handler
                                      .update_folder_files(fd.id, &job.files, fd.path, false, false);
                              } else {
-@@ -2201,7 +2212,7 @@ impl<T: InvokeUiSession> Remote<T> {
-                                 #[cfg(target_os = "android")]
-                                 let mut job = job;
+@@ -2197,11 +2218,9 @@ impl<T: InvokeUiSession> Remote<T> {
+                             let mut err: Option<String> = None;
+                             let mut job_type = fs::JobType::Generic;
+                             let mut printer_data = None;
+-                            if let Some(job) = fs::remove_job(d.id, &mut self.write_jobs) {
+-                                #[cfg(target_os = "android")]
+-                                let mut job = job;
++                            if let Some(mut job) = fs::remove_job(d.id, &mut self.write_jobs) {
                                  err = job
 -                                    .finish_download()
 +                                    .finish_downloads()
                                      .err()
                                      .map(|err| err.to_string())
                                      .or_else(|| job.job_error());
-@@ -2556,8 +2567,9 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2271,6 +2290,10 @@ impl<T: InvokeUiSession> Remote<T> {
+                                 }
+                             }
+                             let job_type = fs::remove_job(e.id, &mut self.write_jobs)
++                                .map(|j| {
++                                    j.remove_download_file();
++                                    j
++                                })
+                                 .or_else(|| fs::remove_job(e.id, &mut self.read_jobs))
+                                 .map(|j| j.r#type)
+                                 .unwrap_or(fs::JobType::Generic);
+@@ -2377,7 +2400,7 @@ impl<T: InvokeUiSession> Remote<T> {
+                     Some(misc::Union::CloseReason(c)) => {
+                         log::info!("Received CloseReason from the controlled side: {c:?}");
+                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
+-                        self.handler.msgbox("error", "Connection Error", &c, "");
++                        self.handler.msgbox("peer-error", "Connection Error", &c, "");
+                         return false;
+                     }
+                     Some(misc::Union::BackNotification(notification)) => {
+@@ -2556,8 +2579,9 @@ impl<T: InvokeUiSession> Remote<T> {
                          log::warn!("Message box ignore link {} for security", &link);
                          link = "".to_string();
                      }
@@ -260,7 +449,7 @@
                  }
                  Some(message::Union::VoiceCallRequest(request)) => {
                      if request.is_connect {
-@@ -2599,7 +2611,8 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2599,7 +2623,8 @@ impl<T: InvokeUiSession> Remote<T> {
                  Some(message::Union::TerminalResponse(response)) => {
                      use base::message_proto::terminal_response::Union;
                      if let Some(Union::Opened(opened)) = &response.union {
@@ -270,7 +459,7 @@
                              let mut lc = self.handler.lc.write().unwrap();
                              let key = lc.get_key_terminal_service_id().to_owned();
                              lc.set_option(key, opened.service_id.clone());
-@@ -2760,7 +2773,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2760,7 +2785,7 @@ impl<T: InvokeUiSession> Remote<T> {
              back_notification::PrivacyModeState::PrvOnSucceeded => {
                  self.handler
                      .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
@@ -279,3 +468,16 @@
              }
              back_notification::PrivacyModeState::PrvOnFailedDenied => {
                  self.handler
+--- a/src/ui_session_interface.rs
++++ b/src/ui_session_interface.rs
+@@ -1717,6 +1717,10 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
+     fn update_quality_status(&self, qs: QualityStatus);
+     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);
+     fn set_fingerprint(&self, fingerprint: String);
++    /// Remote Manager: Wartet dieser Schlüssel noch auf eine Entscheidung des Benutzers?
++    fn key_undecided(&self) -> bool {
++        false
++    }
+     fn job_error(&self, id: i32, err: String, file_num: i32);
+     fn job_done(&self, id: i32, file_num: i32);
+     fn clear_all_jobs(&self);

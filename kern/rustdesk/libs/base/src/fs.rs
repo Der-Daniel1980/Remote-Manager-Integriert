@@ -94,6 +94,11 @@ pub fn read_dir(path: &Path, include_hidden: bool) -> ResultType<FileDirectory> 
         } else {
             continue;
         }
+        // Remote Manager: Benannte Röhren, Geräte und Ähnliches sind keine Dateien; Lesen könnte ewig warten
+        #[cfg(unix)]
+        if !(meta.is_file() || meta.is_dir() || meta.file_type().is_symlink()) {
+            continue;
+        }
         // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
         #[cfg(windows)]
         if meta.file_attributes() & 0x2 != 0 {
@@ -711,6 +716,10 @@ impl TransferJob {
             bail!("cannot replace an accepted download file list");
         }
         validate_transfer_file_names(&files)?;
+        // Remote Manager
+        if self.is_download() && files.iter().any(|f| f.name.contains(download::hides_text)) {
+            bail!("hidden characters in file name");
+        }
         if let DataSource::FilePath(base) = &self.data_source {
             for file in &files {
                 validate_no_symlink_components(base, &file.name)?;

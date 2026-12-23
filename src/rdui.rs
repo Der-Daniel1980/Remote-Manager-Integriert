@@ -369,7 +369,7 @@ impl TakeoverDlg {
                     }
                 });
                 labeled(ui, "Master-Passwort dieses Tresors", w, |ui| {
-                    let r = ui.add(line_edit(&mut self.password).password(true)).aid("txtTakeoverPassword");
+                    let r = ui.add(line_edit(&mut self.password).password(true)).secret().aid("txtTakeoverPassword");
                     enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if self.create.is_some() && !busy && ui.memory(|m| m.focused().is_none()) {
                         r.request_focus();

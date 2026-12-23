@@ -37,12 +37,16 @@ const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
 struct Filter {
     state: Osc,
     text: Vec<u8>,
+    /// Das letzte Zeichen war einfaches ASCII und darf wiederholt werden
+    plain: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Osc {
     #[default]
     No,
+    /// Steuerfolge „ESC [ …“, wird bis zum letzten Zeichen gesammelt
+    Csi,
     /// ESC gesehen und noch zurückgehalten
     Escape,
     Inside,
@@ -52,6 +56,8 @@ enum Osc {
 
 impl Filter {
     const MAX: usize = 256;
+    /// So oft lässt sich ein Zeichen mit einem Befehl höchstens wiederholen – eine sehr breite Zeile
+    const MAX_REPEAT: usize = 500;
 
     /// Übrige Bytes; Titel, falls einer gesetzt wurde
     fn pass(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<String>) {
@@ -59,14 +65,41 @@ impl Filter {
         for &b in bytes {
             match (self.state, b) {
                 (Osc::No, 0x1b) => self.state = Osc::Escape,
-                (Osc::No, _) => out.push(b),
+                (Osc::No, _) => {
+                    if b >= 0x20 {
+                        self.plain = b < 0x7f;
+                    }
+                    out.push(b);
+                }
+                (Osc::Escape, b'[') => {
+                    self.text.clear();
+                    self.state = Osc::Csi;
+                }
+                (Osc::Csi, 0x40..=0x7e) => {
+                    self.state = Osc::No;
+                    if self.text.len() < Self::MAX && (b != b'b' || self.repeat()) {
+                        out.extend(b"\x1b[");
+                        out.append(&mut self.text);
+                        out.push(b);
+                    }
+                }
+                (Osc::Csi, 0x1b) => self.state = Osc::Escape,
+                (Osc::Csi, 0x18 | 0x1a) => self.state = Osc::No,
+                (Osc::Csi, 0x20..=0x3f) => {
+                    if self.text.len() < Self::MAX {
+                        self.text.push(b);
+                    }
+                }
+                (Osc::Csi, 0..=0x1f) => out.push(b),
+                // Bytes ab 0x80 beenden im Parser keine Folge. Hier dürfen sie es auch nicht, sonst käme eine unerkannt durch
+                (Osc::Csi | Osc::Escape | Osc::InsideEscape, 0x7f..) => {}
                 (Osc::Escape, b']') => {
                     self.text.clear();
                     self.state = Osc::Inside;
                 }
                 (Osc::Escape, 0x1b) => {}
                 // Steuerzeichen mitten in einer Folge gelten sofort, die Folge geht danach weiter
-                (Osc::Escape, 0..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f) => out.push(b),
+                (Osc::Escape, 0..=0x17 | 0x19 | 0x1c..=0x1f) => out.push(b),
                 (Osc::Escape, _) => {
                     out.extend([0x1b, b]);
                     self.state = Osc::No;
@@ -93,6 +126,14 @@ impl Filter {
             }
         }
         (out, title)
+    }
+
+    /// Wiederholen (REP): nur einfache Zeichen und nicht beliebig oft. Mit Akzenten füllten wenige Bytes sonst Gigabytes
+    fn repeat(&mut self) -> bool {
+        let count = std::str::from_utf8(&self.text).ok().and_then(|t| if t.is_empty() { Some(1) } else { t.parse::<usize>().ok() });
+        let Some(count) = count.filter(|_| self.plain) else { return false };
+        self.text = count.min(Self::MAX_REPEAT).to_string().into_bytes();
+        true
     }
 
     fn end(&mut self) -> Option<String> {
@@ -206,14 +247,26 @@ impl Screen {
         }
     }
 
-    fn event(&mut self, event: Terminal) -> String {
+    /// Ausgaben stückweise, damit das Fenster zwischendurch an den Bildschirm kommt und bedienbar bleibt
+    fn output(screen: &Mutex<Screen>, bytes: &[u8]) -> String {
+        let mut answer = String::new();
+        for (n, part) in bytes.chunks(4096).enumerate() {
+            answer += &lock(screen).feed(part);
+            if n % 16 == 15 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        answer.truncate(4096);
+        answer
+    }
+
+    fn event(&mut self, event: Terminal) {
         match event {
             Terminal::Opened => self.shell = Shell::Running,
-            Terminal::Output(bytes) => return self.feed(&bytes),
+            Terminal::Output(bytes) => drop(self.feed(&bytes)),
             Terminal::Closed { exit_code } => self.shell = Shell::Ended(exit_code),
             Terminal::Error(e) => self.shell = Shell::Failed(shown_name(&e).chars().take(400).collect()),
         }
-        String::new()
     }
 }
 
@@ -403,9 +456,13 @@ impl TerminalWindow {
         self.screen = Arc::new(Mutex::new(Screen::new(self.size)));
         let (screen, write) = (self.screen.clone(), v.terminal_writer());
         v.set_terminal(Arc::new(move |event| {
-            let answer = lock(&screen).event(event);
-            if !answer.is_empty() {
-                write(answer);
+            if let Terminal::Output(bytes) = event {
+                let answer = Screen::output(&screen, &bytes);
+                if !answer.is_empty() {
+                    write(answer);
+                }
+            } else {
+                lock(&screen).event(event);
             }
         }));
         v.open_terminal(self.size.rows, self.size.cols);
@@ -477,6 +534,10 @@ impl TerminalWindow {
                 egui::Event::Paste(t) => self.paste(&t),
                 egui::Event::Key { key, pressed: true, modifiers: m, .. } => self.key(ctx, key, m),
                 _ => {}
+            }
+            // Was nach dem Einfügen noch in der Schlange steht, gilt der Nachfrage und nicht der Shell
+            if self.paste.is_some() {
+                break;
             }
         }
     }
@@ -889,6 +950,9 @@ mod tests {
             s.feed(&[*b]);
         }
         assert_eq!(line(&s, 0), "abcdefg");
+        // Bytes ab 0x80 beenden im Parser keine Folge, dürfen also auch den Filter nicht täuschen
+        s.feed(b"\x1b\x80]52;c;Z2VoZWlt\x07h\x1b[\x80\x1b]52;c;Z2VoZWlt\x07i");
+        assert_eq!(line(&s, 0), "abcdefghi");
     }
 
     #[test]
@@ -911,6 +975,14 @@ mod tests {
         s.feed("zeile\r\n".repeat(HISTORY * 3).as_bytes());
         assert_eq!(s.term.grid().history_size(), HISTORY);
         assert!(s.feed(&b"\x1b[6n".repeat(10_000)).len() <= 4096 * 40);
+        // Wiederholen: nie Akzente, und nie beliebig viele
+        let mut s = screen(5, 40);
+        s.feed("x\u{301}\x1b[65535b".as_bytes());
+        assert_eq!(s.term.grid()[Point::new(Line(0), Column(1))].c, ' ');
+        s.feed(b"\x1b[2J\x1b[Hy\x1b[65535b");
+        assert!(s.term.grid().history_size() <= Filter::MAX_REPEAT / 40);
+        s.feed(b"\x1b[2J\x1b[Hz\x1b[3b.");
+        assert_eq!(line(&s, 0), "zzzz.");
         // „warte mit dem Zeichnen“ hält nichts zurück
         s.feed(b"\x1b[2J\x1b[H\x1b[?2026hda");
         assert_eq!(line(&s, 0), "da");

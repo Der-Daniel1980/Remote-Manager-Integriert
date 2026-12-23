@@ -170,8 +170,9 @@ fn walk(n: &Element, folder: &str, parent: Option<&Element>, d: &mut VaultData, 
                     }
                     i += 1;
                 }
-                "-A" => set_if_different(d, &mut c, "agentfwd", "1"),
-                "-X" => set_if_different(d, &mut c, "x11", "1"),
+                // Weiterleitungen geben dem Server Zugriff auf diesen PC. Das entscheidet nicht eine Datei, sondern der Benutzer
+                "-A" => r.notes.push(format!("{name}: Agent-Weiterleitung (-A) nicht übernommen, bitte bei Bedarf in der Verbindung einschalten.")),
+                "-X" => r.notes.push(format!("{name}: X11-Weiterleitung (-X) nicht übernommen, bitte bei Bedarf in der Verbindung einschalten.")),
                 "-C" => set_if_different(d, &mut c, "compression", "1"),
                 other => ignored.push(other.to_string()),
             }
@@ -312,7 +313,8 @@ mod tests {
         let r = MRemoteFile::open(&f).unwrap().import_into(&mut d, true);
         let s = d.connections.iter().find(|c| c.name == "S").unwrap();
         assert!(get_setting(&s.options, "extra").is_none(), "keine freien ssh-Optionen");
-        assert_eq!(get_setting(&s.options, "agentfwd"), Some("1"));
+        assert!(get_setting(&s.options, "agentfwd").is_none(), "Weiterleitung schaltet nur der Benutzer ein");
+        assert!(r.notes.iter().any(|n| n.contains("Agent-Weiterleitung")));
         let cred = d.resolve_credential(s).unwrap();
         assert!(cred.password.is_empty() && cred.key_file.is_empty(), "kein vorhandenes Kennwort, kein UNC-Schlüssel");
         let nu = d.connections.iter().find(|c| c.name == "NoUser").unwrap();

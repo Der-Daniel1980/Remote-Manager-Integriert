@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const SIZE: [f32; 2] = [380.0, 210.0];
 /// So lange wartet die Frage auf eine Antwort, dann gilt sie als abgelehnt
 const PATIENCE: Duration = Duration::from_secs(120);
-/// Direkt nach dem Erscheinen zählt kein Klick: Er galt noch dem, was vorher dort war
+/// So lange muss der Mauszeiger ruhig im Fenster sein, bevor ein Klick zählt: Sonst galt er dem, was vorher dort war
 const SETTLE: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
@@ -67,7 +67,7 @@ pub fn run() {
                     answer("ablehnen");
                 }
             });
-            Ok(Box::new(HostWindow { shared, since: Instant::now(), placed: false }))
+            Ok(Box::new(HostWindow { shared, settle: Settle::new(Instant::now()), placed: false }))
         }),
     );
 }
@@ -83,8 +83,32 @@ fn title(p: &Peer) -> String {
 
 struct HostWindow {
     shared: Arc<Mutex<Shared>>,
-    since: Instant,
+    settle: Settle,
     placed: bool,
+}
+
+/// Wann zählt ein Klick? Ab dem Erscheinen gerechnet genügt nicht: Liegen zwei Fragen übereinander, steht nach der Antwort auf die obere
+/// die untere schon lange da, und ein Doppelklick träfe auch sie.
+struct Settle {
+    shown: Instant,
+    inside: Option<Instant>,
+}
+
+impl Settle {
+    fn new(now: Instant) -> Settle {
+        Settle { shown: now, inside: None }
+    }
+
+    /// Rest der Wartezeit. Finger haben keinen Zeiger, der vorher da sein könnte; für sie zählt das Erscheinen
+    fn left(&mut self, now: Instant, inside: bool, pressed: bool, touch: bool) -> Duration {
+        if !inside {
+            self.inside = None;
+        } else if self.inside.is_none() || (pressed && now - self.inside.unwrap_or(now) < SETTLE) {
+            self.inside = Some(now);
+        }
+        let from = self.inside.filter(|_| !touch).unwrap_or(self.shown);
+        SETTLE.saturating_sub(now - from)
+    }
 }
 
 impl HostWindow {
@@ -145,9 +169,11 @@ impl eframe::App for HostWindow {
             (s.peer.clone(), s.note.clone())
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title(&peer)));
-        let ready = self.since.elapsed() >= SETTLE;
+        let (inside, pressed, touch) = ctx.input(|i| (i.pointer.has_pointer(), i.pointer.any_pressed(), i.any_touches()));
+        let left = self.settle.left(Instant::now(), inside, pressed, touch);
+        let ready = left.is_zero();
         if !ready {
-            ctx.request_repaint_after(SETTLE - self.since.elapsed());
+            ctx.request_repaint_after(left);
         }
         let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(16);
         if let Some(a) = egui::CentralPanel::default().frame(frame).show(ui, |ui| content(ui, &peer, &note, ready)).inner {
@@ -186,6 +212,20 @@ mod tests {
             }
         }
         at.and(answer)
+    }
+
+    #[test]
+    fn a_click_counts_only_after_a_quiet_moment() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut s = Settle::new(start);
+        assert!(!s.left(at(100), false, false, false).is_zero(), "gerade erschienen");
+        assert!(s.left(at(5000), false, false, false).is_zero());
+        assert!(!s.left(at(5010), true, true, false).is_zero(), "der Klick kommt mit dem Zeiger, das Fenster lag darunter");
+        assert!(!s.left(at(5500), true, true, false).is_zero(), "zu früh geklickt: von vorn");
+        assert!(!s.left(at(5800), true, false, false).is_zero());
+        assert!(s.left(at(6300), true, true, false).is_zero(), "nach der Ruhe zählt er");
+        assert!(s.left(at(9000), true, true, true).is_zero(), "Finger");
     }
 
     #[test]

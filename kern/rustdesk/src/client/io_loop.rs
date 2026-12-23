@@ -237,9 +237,17 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
-                if !is_secured
+                // Remote Manager: auch für Dateien und Terminal, und nur, wenn das Gerät den Schlüssel wirklich benutzt hat.
+                // Bei einem anderen Schlüssel als bisher wird bis zur Entscheidung nichts gelesen und nichts beantwortet.
+                self.handler.set_fingerprint(crate::common::pk_to_fingerprint(
+                    pk.filter(|_| is_secured).unwrap_or_default(),
+                ));
+                if (!is_secured
                     && !crate::common::is_direct_ip_access(&self.handler.get_id())
-                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
+                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver)
+                        .await)
+                    || (self.handler.key_undecided()
+                        && !crate::extras::key_confirmed(&mut self.receiver).await)
                 {
                     self.send_close_reason(&mut peer, "").await;
                     if kcp.is_some() {
@@ -249,11 +257,6 @@ impl<T: InvokeUiSession> Remote<T> {
                     return;
                 }
                 self.handler.update_direct(Some(direct));
-                // Remote Manager: auch für Dateien und Terminal
-                {
-                    self.handler
-                        .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
-                }
 
                 // just build for now
                 #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
@@ -449,6 +452,10 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         }
         self.handle_disconnected(round);
+        // Remote Manager: keine halben Dateien liegen lassen
+        for job in &self.write_jobs {
+            job.remove_download_file();
+        }
         #[cfg(target_os = "android")]
         for job in &mut self.write_jobs {
             if let Err(error) = job.cancel_document().await {
@@ -1755,6 +1762,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                // Remote Manager: Wer schon angemeldet ist, wird nicht noch einmal nach dem Kennwort gefragt
+                Some(message::Union::Hash(_)) if self.is_connected => {}
                 Some(message::Union::Hash(hash)) => {
                     if !self
                         .handler
@@ -1775,6 +1784,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     .await
                     .union
                 {
+                    Some(login_response::Union::Error(_)) if self.is_connected => {}
                     Some(login_response::Union::Error(err)) => {
                         if !self.handler.handle_login_error(&err) {
                             return false;
@@ -2208,9 +2218,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             let mut err: Option<String> = None;
                             let mut job_type = fs::JobType::Generic;
                             let mut printer_data = None;
-                            if let Some(job) = fs::remove_job(d.id, &mut self.write_jobs) {
-                                #[cfg(target_os = "android")]
-                                let mut job = job;
+                            if let Some(mut job) = fs::remove_job(d.id, &mut self.write_jobs) {
                                 err = job
                                     .finish_downloads()
                                     .err()
@@ -2282,6 +2290,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                             let job_type = fs::remove_job(e.id, &mut self.write_jobs)
+                                .map(|j| {
+                                    j.remove_download_file();
+                                    j
+                                })
                                 .or_else(|| fs::remove_job(e.id, &mut self.read_jobs))
                                 .map(|j| j.r#type)
                                 .unwrap_or(fs::JobType::Generic);
@@ -2388,7 +2400,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::CloseReason(c)) => {
                         log::info!("Received CloseReason from the controlled side: {c:?}");
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
-                        self.handler.msgbox("error", "Connection Error", &c, "");
+                        self.handler.msgbox("peer-error", "Connection Error", &c, "");
                         return false;
                     }
                     Some(misc::Union::BackNotification(notification)) => {

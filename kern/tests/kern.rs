@@ -35,6 +35,7 @@ fn meldungen_des_geraets() {
 #[test]
 fn anderer_schluessel() {
     selbsttest::anderer_schluessel();
+    selbsttest::schluessel_erst_entscheiden();
 }
 
 #[test]
@@ -55,6 +56,10 @@ fn dateien() {
     loeschen_der_reihe_nach();
     mehr_als_angekuendigt();
     rueckfragen();
+    platz();
+    ende_heisst_ende();
+    #[cfg(unix)]
+    ausgelassenes_wird_gezaehlt();
     dieser_pc();
 }
 

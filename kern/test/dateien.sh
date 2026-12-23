@@ -71,7 +71,19 @@ keys Delete; click "${RM_TEST_DELETE_X:-655}" "${RM_TEST_DELETE_Y:-452}"
 ok "Ordner am Gerät löschen" until_ok gone "$G/geraet/sub"
 ok "was hinter einer Verknüpfung liegt, bleibt" same "$HOME/quelle" "$G/quelle"
 picture 6-ende
-ok "Fenster schließt" close
+# Schließen mitten in einer Übertragung: keine halbe Datei bleibt liegen
+rm -rf "$G/geraet"; mkdir "$G/geraet"; head -c 900000000 /dev/zero | tr '\0' 'x' > "$G/geraet/riesig.bin"
+click $R 77; click 1154 77; sleep 0.6; click $R $Z1; click 680 560
+ok "große Datei läuft" until_ok test -s "$HOME/geraet/riesig.bin.download"
+xdotool windowfocus "$W"; keys alt+F4; sleep 0.6; picture 6-schliessen; click "${RM_TEST_LEAVE_X:-544}" "${RM_TEST_LEAVE_Y:-435}"
+ok "Fenster schließt" until_ok ended
+ok "nichts Halbes bleibt liegen" test -z "$(find "$HOME/geraet" -name 'riesig*')"
+rm "$G/geraet/riesig.bin"
+# Das Gerät hat einen anderen Schlüssel als gemerkt: Trotz Kennwort und Enter keine Verbindung
+sed -i "s/^\(eigener-geraeteschluessel = '\)..../\10000/" "$HOME"/.config/*/peers/*.toml
+open files; picture 6-schluessel; close
+# Den neuen Schlüssel merkt sich das Programm mit der ersten gelungenen Anmeldung
+ok "anderer Schlüssel: keine Anmeldung" grep -q "^eigener-geraeteschluessel = '0000" "$HOME"/.config/*/peers/*.toml
 
 fi
 # ---- Terminal

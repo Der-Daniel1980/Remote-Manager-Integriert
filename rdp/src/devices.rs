@@ -61,7 +61,12 @@ pub fn attach(client: RdpClient, wants: &Wants) -> (RdpClient, Devices, Vec<Stri
     (client, Devices { _watcher: watcher }, notes)
 }
 
-/// Unter Linux gibt es keine Laufwerksbuchstaben: freigegeben wird der eigene Ordner, gedruckt über CUPS.
+/// Dieser Ordner im Benutzerordner wird unter Linux statt der Laufwerke freigegeben
+#[cfg(target_os = "linux")]
+const SHARED_FOLDER: &str = "Remote-Austausch";
+
+/// Unter Linux gibt es keine Laufwerksbuchstaben. Freigegeben wird ein eigener Ordner und nicht der ganze Benutzerordner: Darin liegen
+/// Schlüssel und Kennwörter, die den Server nichts angehen. Gedruckt wird über CUPS.
 #[cfg(target_os = "linux")]
 pub fn attach(client: RdpClient, wants: &Wants) -> (RdpClient, Devices, Vec<String>) {
     use ironrdp_rdpdr_native::{backend::NixRdpdrBackendFactory, printer::PrintTarget};
@@ -70,13 +75,22 @@ pub fn attach(client: RdpClient, wants: &Wants) -> (RdpClient, Devices, Vec<Stri
         notes.push("Serielle Anschlüsse kann das eingebaute RDP-Fenster unter Linux nicht weitergeben.".into());
     }
     let home = std::env::var("HOME").ok().filter(|h| std::path::Path::new(h).is_dir());
-    let drive = home.clone().filter(|_| !wants.drives.is_empty());
+    let mut drive = None;
+    if let Some(folder) = home.as_ref().filter(|_| !wants.drives.is_empty()).map(|h| std::path::Path::new(h).join(SHARED_FOLDER)) {
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) => {
+                notes.push(format!("Der Server sieht als Laufwerk nur den Ordner „{SHARED_FOLDER}“ in deinem Benutzerordner."));
+                drive = folder.to_str().map(str::to_string);
+            }
+            Err(e) => notes.push(format!("Der Ordner {} ließ sich nicht anlegen, es wird kein Laufwerk freigegeben: {e}", folder.display())),
+        }
+    }
     if drive.is_none() && !wants.printers {
         return (client, Devices::default(), notes);
     }
-    let mut f = NixRdpdrBackendFactory::new(drive.clone().or(home).unwrap_or_else(|| "/tmp".into()));
+    let mut f = NixRdpdrBackendFactory::new(drive.clone().unwrap_or_else(|| "/nonexistent".into()));
     if drive.is_some() {
-        f = f.with_drive(1, "Eigener Ordner".into());
+        f = f.with_drive(1, SHARED_FOLDER.into());
     }
     if wants.printers {
         f = f.with_printer("Standarddrucker".into(), PrintTarget::DefaultPrinter);

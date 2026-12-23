@@ -353,7 +353,7 @@ impl PmSettings {
                             });
                             set_aid(&combo.response, "cmbPbMfa");
                             if self.pb.mfa == Mfa::Secret {
-                                ui.add(egui::TextEdit::singleline(&mut *self.pb_totp).password(true).desired_width(field).hint_text(if self.pb_totp_stored { "hinterlegt – leer lassen, um es zu behalten" } else { "TOTP-Geheimnis (Base32)" })).aid("txtPbTotp");
+                                ui.add(egui::TextEdit::singleline(&mut *self.pb_totp).password(true).desired_width(field).hint_text(if self.pb_totp_stored { "hinterlegt – leer lassen, um es zu behalten" } else { "TOTP-Geheimnis (Base32)" })).secret().aid("txtPbTotp");
                                 hint(ui, "Das Geheimnis aus der Einrichtung der Authenticator-App. Damit erzeugt der Remote Manager die Codes selbst.");
                             } else if self.pb.mfa == Mfa::Ask {
                                 hint(ui, "Bei jedem Zugriff (Verbinden, Kennwort kopieren, Liste) fragt der Remote Manager nach dem aktuellen Code.");
@@ -433,7 +433,7 @@ impl PmUnlock {
             let mut enter = false;
             if self.need_password {
                 ui.label(p.secret_name());
-                let r = focused_field(ui, egui::TextEdit::singleline(&mut *self.password).password(true).desired_width(f32::INFINITY)).aid("txtPmPassword");
+                let r = focused_field(ui, egui::TextEdit::singleline(&mut *self.password).password(true).desired_width(f32::INFINITY)).secret().aid("txtPmPassword");
                 enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             }
             if self.need_code {

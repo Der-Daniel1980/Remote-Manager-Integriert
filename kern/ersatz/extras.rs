@@ -118,3 +118,16 @@ pub mod ablage {
         }
     }
 }
+
+/// Wartet auf die Entscheidung über einen anderen Geräteschlüssel als bisher (`Viewer::accept_key`)
+pub async fn key_confirmed(receiver: &mut hbb_common::tokio::sync::mpsc::UnboundedReceiver<crate::client::Data>) -> bool {
+    use crate::client::Data;
+    while let Some(data) = receiver.recv().await {
+        match data {
+            Data::ContinueInsecureConnection => return true,
+            Data::RejectInsecureConnection | Data::Close => return false,
+            _ => {}
+        }
+    }
+    false
+}

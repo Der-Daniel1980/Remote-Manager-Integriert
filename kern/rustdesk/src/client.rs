@@ -2896,6 +2896,12 @@ impl Deref for LoginConfigHandler {
 }
 
 impl LoginConfigHandler {
+    /// Remote Manager: bei einem anderen Geräteschlüssel als bisher
+    pub fn forget_password(&mut self) {
+        self.password.fill(0);
+        self.password.clear();
+    }
+
     pub(crate) fn set_hash(&mut self, hash: Hash) {
         self.hash = hash;
     }
@@ -4555,7 +4561,8 @@ pub fn handle_login_error(
         if err.contains(SCRAP_X11_REQUIRED) {
             interface.msgbox("error", "Login Error", err, SCRAP_X11_REF_URL);
         } else {
-            interface.msgbox("error", "Login Error", err, "");
+            // Remote Manager: als Meldung der Gegenstelle kenntlich machen
+            interface.msgbox("peer-error", "Login Error", err, "");
         }
         false
     }

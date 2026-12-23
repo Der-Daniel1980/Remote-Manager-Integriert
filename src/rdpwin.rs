@@ -262,7 +262,7 @@ impl RdpWindow {
                     let mut field = |ui: &mut egui::Ui, label: &str, text: &mut String, secret: bool, focus: bool, aid: &str| {
                         labeled(ui, label, w, |ui| {
                             let edit = line_edit(text).password(secret);
-                            let r = if focus { focused_field(ui, edit) } else { ui.add(edit) }.aid(aid);
+                            let r = if focus { focused_field(ui, edit) } else { ui.add(edit) }.secret().aid(aid);
                             enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         });
                     };

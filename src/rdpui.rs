@@ -68,7 +68,7 @@ impl RdpAsk {
                 ui.add_space(6.0);
                 field_label(ui, "Kennwort");
                 let edit = line_edit(&mut self.password).password(true);
-                let password = if had_user { focused_field(ui, edit) } else { ui.add(edit) }.aid("txtRdpPassword");
+                let password = if had_user { focused_field(ui, edit) } else { ui.add(edit) }.secret().aid("txtRdpPassword");
                 error_line(ui, &self.error);
                 ui.add_space(4.0);
                 hint(ui, "Gilt nur für diese Verbindung und wird nicht gespeichert.");

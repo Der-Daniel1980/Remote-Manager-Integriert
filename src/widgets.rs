@@ -160,14 +160,6 @@ pub fn labeled<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&
     .inner
 }
 
-/// Nach jedem Kennwortfeld rufen: egui merkt sich frühere Eingaben eines Feldes, und Strg+Z holte ein abgeschicktes Kennwort zurück
-pub fn forget_typed(r: &egui::Response) {
-    if let Some(mut state) = egui::text_edit::TextEditState::load(&r.ctx, r.id) {
-        state.clear_undoer();
-        state.store(&r.ctx, r.id);
-    }
-}
-
 /// Einzeiliges Eingabefeld über die ganze verfügbare Breite
 pub fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))
@@ -393,14 +385,23 @@ pub fn set_item(resp: &egui::Response, selected: bool) {
     });
 }
 
-/// `antwort.aid("btnOk")` – Kurzform von [`set_aid`] für Aufrufketten
 pub trait Aid {
+    /// `antwort.aid("btnOk")` – Kurzform von [`set_aid`] für Aufrufketten
     fn aid(self, id: &str) -> Self;
+    /// Für jedes Kennwortfeld: egui merkt sich frühere Eingaben eines Feldes, und Strg+Z holte ein abgeschicktes Kennwort zurück
+    fn secret(self) -> Self;
 }
 
 impl Aid for egui::Response {
     fn aid(self, id: &str) -> Self {
         set_aid(&self, id);
+        self
+    }
+    fn secret(self) -> Self {
+        if let Some(mut state) = egui::text_edit::TextEditState::load(&self.ctx, self.id) {
+            state.clear_undoer();
+            state.store(&self.ctx, self.id);
+        }
         self
     }
 }

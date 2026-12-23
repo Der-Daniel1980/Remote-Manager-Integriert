@@ -156,6 +156,17 @@ pub struct Session {
     wanted: Option<(Size, Instant)>,
 }
 
+/// Rechnername ohne Port und Klammern
+fn host_only(host: &str) -> &str {
+    if let Some(v6) = host.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or(v6);
+    }
+    match host.split_once(':') {
+        Some((name, port)) if !port.contains(':') => name,
+        _ => host,
+    }
+}
+
 impl Session {
     /// `rdp`: die `.rdp`-Zeilen der Verbindung; `certs`: Datei mit den gemerkten Zertifikaten
     pub fn new(rdp: &str, mut login: Login, certs: &Path, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
@@ -357,8 +368,11 @@ impl Session {
     /// abgelehnt wird erst einmal, und nach dem Ja des Benutzers wird neu verbunden.
     fn certificate_check(&self, generation: u64) -> Arc<dyn Fn(&[u8], &str, &str) -> bool + Send + Sync> {
         let (shared, certs, trusted, unknown) = (self.shared.clone(), self.certs.clone(), self.trusted.clone(), self.plan.unknown);
+        let gateway = self.plan.gateway.clone();
         Arc::new(move |der, host, reason| {
-            if unknown == Unknown::Accept {
+            // „Nicht prüfen“ gilt dem Zielrechner. Das Gateway bekommt Kennwörter, oft über das Internet
+            let to_gateway = gateway.as_deref().is_some_and(|g| host_only(g).eq_ignore_ascii_case(host_only(host)));
+            if unknown == Unknown::Accept && !to_gateway {
                 return true;
             }
             let fingerprint = certs::fingerprint(der);
@@ -658,6 +672,17 @@ mod tests {
         let e = mouse(Mouse::Wheel { x: 0, y: -600 }, (1, 2));
         let units: Vec<i16> = e.iter().map(|e| if let FastPathInputEvent::MouseEvent(m) = e { m.number_of_wheel_rotation_units } else { 0 }).collect();
         assert_eq!(units, [-240, -240, -120]);
+    }
+
+    #[test]
+    fn the_gateway_is_always_checked() {
+        let dir = std::env::temp_dir().join("rm-rdp-gateway-unbenutzt");
+        let rdp = "full address:s:srv\nauthentication level:i:0\ngatewayhostname:s:GW.example:443\ngatewayusagemethod:i:1\n";
+        let s = Session::new(rdp, Login::default(), &dir, || {}).unwrap();
+        let check = s.certificate_check(0);
+        assert!(check(b"x", "srv", "selbst ausgestellt"), "so eingestellt");
+        assert!(!check(b"x", "gw.example", "selbst ausgestellt") && !check(b"x", "gw.example:443", ""));
+        assert_eq!([host_only("[fe80::1]:443"), host_only("fe80::1"), host_only("a:1"), host_only("a")], ["fe80::1", "fe80::1", "a", "a"]);
     }
 
     #[test]

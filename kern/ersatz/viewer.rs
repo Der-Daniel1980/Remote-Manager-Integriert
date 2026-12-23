@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 mod dateien;
 #[path = "viewer_terminal.rs"]
 mod terminal;
-pub use dateien::{create_local_dir, delete_local, name_problem, read_local_dir, rename_local, shown_name, Entry, EntryKind, Job, JobKind, JobState, Listing, Paths, Question};
+pub use dateien::{create_local_dir, delete_local, name_problem, read_local_dir, rename_local, same_name, shown_name, Entry, EntryKind, Job, JobKind, JobState, Listing, Paths, Question};
 pub use terminal::{Terminal, TerminalSink};
 
 /// Version der übernommenen RustDesk-Quellen
@@ -125,8 +125,8 @@ pub enum Phase {
     Password { wrong: bool },
     /// Code der Zwei-Faktor-Anmeldung nötig
     SecondFactor { wrong: bool },
-    /// Die Verbindung wäre nicht verschlüsselt: fortfahren?
-    Insecure { text: String },
+    /// Die Verbindung wäre nicht verschlüsselt: fortfahren? `known`: Bisher war sie es bei diesem Gerät, dann geht es nicht weiter.
+    Insecure { text: String, known: bool },
     /// Am Zielgerät muss jemand zustimmen
     WaitForAccept,
     /// Am Gerät sind mehrere Benutzer angemeldet: Welche Sitzung ([`Status::sessions`])?
@@ -311,6 +311,8 @@ impl Screen {
         });
         if ends {
             self.ended();
+            // Der Kern würde sonst weiter annehmen, was das Gerät schickt, obwohl hier „beendet“ steht
+            self.s.send(Data::Close);
         }
     }
 }
@@ -351,6 +353,14 @@ fn explain(text: &str) -> String {
         "Am Gerät ist niemand angemeldet. Dateien lassen sich erst übertragen, wenn dort ein Benutzer angemeldet ist."
     } else if t.contains("emote terminal is not supported") {
         "Das Gerät bietet kein Terminal an. Nötig ist dort RustDesk 1.4.1 oder neuer, und das Terminal muss erlaubt sein."
+    } else if t.contains("more data than announced") {
+        "Das Gerät hat weit mehr geschickt als angekündigt. Die Übertragung wurde abgebrochen."
+    } else if t.contains("hidden characters in file name") {
+        "Eine Datei darin trägt unsichtbare Zeichen im Namen, mit denen sich die echte Dateiendung verbergen lässt. Es wurde nichts übertragen."
+    } else if t.contains("incomplete download") {
+        "Nicht alles ist angekommen. Bitte noch einmal übertragen."
+    } else if t.contains("invalid Windows download file name") {
+        "Eine Datei darin hat einen Namen, den Windows nicht erlaubt. Die Übertragung wurde abgebrochen."
     } else if t.contains("No displays") {
         "An der Gegenstelle gibt es keinen Bildschirm, der übertragen werden kann."
     } else if t.contains("Too many wrong") || t.contains("Please try 1 minute later") {
@@ -415,6 +425,7 @@ impl InvokeUiSession for Screen {
             return self.peer_message(msgtype, title, text);
         }
         let shown = self.s.shown.load(Ordering::SeqCst);
+        let known = !lock(&self.s.keys).0.is_empty();
         self.change(|s| match msgtype {
             "input-password" => s.phase = Phase::Password { wrong: false },
             "re-input-password" => s.phase = Phase::Password { wrong: true },
@@ -425,7 +436,7 @@ impl InvokeUiSession for Screen {
                     s.phase = Phase::WaitForImage;
                 }
             }
-            t if t.starts_with("insecure-connection") => s.phase = Phase::Insecure { text: explain(text) },
+            t if t.starts_with("insecure-connection") => s.phase = Phase::Insecure { text: explain(text), known },
             t if t.starts_with("custom-") || t.contains("uac") || t.contains("elevat") => s.notice = Some(explain(text)),
             t if t.contains("error") || t.starts_with("relay-hint") || t.starts_with("restarting") => {
                 s.notice = None;
@@ -445,10 +456,9 @@ impl InvokeUiSession for Screen {
 
     fn set_peer_info(&self, pi: &PeerInfo) {
         self.change(|s| {
-            s.host = pi.hostname.clone();
-            s.user = pi.username.clone();
-            s.platform = pi.platform.clone();
-            s.version = pi.version.clone();
+            let short = |t: &str| shown_name(t).chars().take(80).collect::<String>();
+            (s.host, s.user) = (short(&pi.hostname), short(&pi.username));
+            (s.platform, s.version) = (short(&pi.platform), short(&pi.version));
             set_displays(s, &pi.displays);
             s.current = (pi.current_display.max(0) as usize).min(s.displays.len().saturating_sub(1));
         });
@@ -486,11 +496,19 @@ impl InvokeUiSession for Screen {
 
     fn set_fingerprint(&self, fingerprint: String) {
         let mut keys = lock(&self.s.keys);
+        // Auch vor der ersten Anmeldung gilt: Beim erneuten Verbinden muss es noch dasselbe Gerät sein
+        if keys.0.is_empty() {
+            keys.0 = std::mem::take(&mut keys.1);
+        }
         keys.1 = fingerprint;
         // ohne Verschlüsselung gibt es keinen; danach fragt schon Phase::Insecure
         let changed = !keys.1.is_empty() && !keys.0.is_empty() && keys.0 != keys.1;
         drop(keys);
         self.change(|s| s.key_changed = changed);
+    }
+
+    fn key_undecided(&self) -> bool {
+        lock(&self.s.status).key_changed
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, _stream_type: &str) {
@@ -726,12 +744,20 @@ impl Viewer {
         *lock(&self.shared().cursor_pos)
     }
 
-    /// Der andere Schlüssel ([`Status::key_changed`]) gehört zum Gerät. Bis dahin gibt es keine Anmeldung.
+    /// Fingerabdrücke des Geräteschlüssels: der gemerkte und der jetzige
+    pub fn key_fingerprints(&self) -> (String, String) {
+        lock(&self.shared().keys).clone()
+    }
+
+    /// Der andere Schlüssel ([`Status::key_changed`]) gehört zum Gerät. Bis dahin wartet die Verbindung.
     pub fn accept_key(&self) {
         let mut keys = lock(&self.shared().keys);
         keys.0 = keys.1.clone();
         drop(keys);
+        // Das Kennwort der letzten Anmeldung galt dem alten Gerät: neu fragen statt von selbst schicken
+        self.session.lc.write().unwrap().forget_password();
         self.session.ui_handler.change(|s| s.key_changed = false);
+        self.session.continue_insecure_connection(true);
     }
 
     /// Schlüssel des Geräts merken. Ruft die Oberfläche, sobald die Anmeldung geklappt hat ([`Phase::Running`]).
@@ -760,6 +786,7 @@ impl Viewer {
 
     /// Antwort auf [`Phase::Insecure`]
     pub fn accept_insecure(&self, yes: bool) {
+        let yes = yes && lock(&self.shared().keys).0.is_empty();
         self.session.ui_handler.change(|s| s.phase = if yes { Phase::Connecting } else { Phase::Closed });
         self.session.continue_insecure_connection(yes);
     }
@@ -906,6 +933,14 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.close();
+        // Endet danach gleich das Programm, bliebe sonst eine halbe Datei liegen
+        let ended = || self.session.sender.read().unwrap().as_ref().is_none_or(|s| s.is_closed());
+        for _ in 0..100 {
+            if self.kind == Kind::Screen || ended() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let mut cur = lock(&crate::ui::CUR_SESSION);
         let number = self.session_number();
         if cur.as_ref().is_some_and(|c| c.lc.read().unwrap().session_id == number) {
@@ -1182,6 +1217,27 @@ pub mod selbsttest {
         assert!(!changed("aa"), "beim ersten Mal gibt es nichts zu vergleichen");
         lock(&v.s.keys).0 = "aa".into();
         assert!(!changed("aa") && changed("bb") && !changed(""));
+        // Bisher verschlüsselt: „Trotzdem verbinden“ gibt es dann nicht
+        v.msgbox("insecure-connection-nocancel-hasclose", "", "", "", false);
+        assert!(matches!(lock(&v.s.status).phase, Phase::Insecure { known: true, .. }));
+        // Vor der ersten Anmeldung: Auch beim erneuten Verbinden muss es dasselbe Gerät sein
+        let v = Screen::default();
+        v.set_fingerprint("aa".into());
+        v.reset();
+        v.set_fingerprint("bb".into());
+        assert!(v.key_undecided());
+    }
+
+    /// Solange die Frage nach dem Schlüssel offen ist, wird vom Gerät nichts gelesen; nur die Antwort des Nutzers beendet das Warten
+    pub fn schluessel_erst_entscheiden() {
+        let wait = |sent: Vec<Data>| {
+            let (tx, mut rx) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+            sent.into_iter().for_each(|d| drop(tx.send(d)));
+            drop(tx);
+            hbb_common::tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(crate::extras::key_confirmed(&mut rx))
+        };
+        assert!(wait(vec![Data::NewVoiceCall, Data::ContinueInsecureConnection]));
+        assert!(!wait(vec![Data::Close, Data::ContinueInsecureConnection]) && !wait(vec![Data::RejectInsecureConnection]) && !wait(vec![]));
     }
 
     /// Kennwörter aus Passwortverwaltungen laufen nicht mit, und die Gegenseite bestimmt keine fremden Formate

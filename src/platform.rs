@@ -188,8 +188,10 @@ mod win {
         v.as_slice().try_into().ok()
     }
 
-    pub fn clear_auto_unlock(vault: &Path) {
-        crate::sshpkg::wipe_and_delete(&super::auto_unlock_marker(vault));
+    pub fn clear_auto_unlock(vault: &Path) -> Result<(), String> {
+        let marker = super::auto_unlock_marker(vault);
+        crate::sshpkg::wipe_and_delete(&marker);
+        if marker.exists() { Err(format!("Der gespeicherte Schlüssel ließ sich nicht löschen: {}", marker.display())) } else { Ok(()) }
     }
 
     // ---------- Windows-Anmeldeinformationsverwaltung ----------
@@ -517,9 +519,21 @@ mod unix {
         v.as_slice().try_into().ok()
     }
 
-    pub fn clear_auto_unlock(vault: &Path) {
+    pub fn clear_auto_unlock(vault: &Path) -> Result<(), String> {
+        let marker = super::auto_unlock_marker(vault);
+        if !marker.exists() {
+            return Ok(());
+        }
         let (id, _) = crate::vault::path_id(vault);
-        let _ = Command::new("secret-tool").args(["clear", "application", "remote-manager-integriert", "vault", &id]).output();
-        let _ = std::fs::remove_file(super::auto_unlock_marker(vault));
+        let tool = |action| Command::new("secret-tool").args([action, "application", "remote-manager-integriert", "vault", &id]).output();
+        let _ = tool("clear");
+        let _ = std::fs::remove_file(marker);
+        // „clear“ meldet auch dann einen Fehler, wenn es nichts zu löschen gab. Es zählt, ob der Schlüssel noch da ist
+        match tool("lookup") {
+            Ok(out) if out.status.success() && !out.stdout.is_empty() => {
+                Err("Der Schlüssel steht noch im Kennwortspeicher (KWallet / Secret Service) und ließ sich nicht löschen. Bitte dort von Hand entfernen.".into())
+            }
+            _ => Ok(()),
+        }
     }
 }

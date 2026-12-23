@@ -79,7 +79,8 @@ static DEFAULT_RDP_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    // „.“ und andere relative Einträge nicht: Dann entschiede der gerade geöffnete Ordner, welches Programm startet
+    for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
         let p = dir.join(name);
         if p.is_file() {
             return Some(p);

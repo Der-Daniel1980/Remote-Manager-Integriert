@@ -140,7 +140,7 @@ pub fn forget_certificate(store: &Path, folder: &Path, host: &str, port: u16) ->
         return std::fs::write(store, kept).map_err(failed);
     }
     // Version 3: eine Datei je Rechner
-    if inside.starts_with("server") && file.ends_with(&format!("_{port}.pem")) {
+    if inside.starts_with("server") && file == format!("{host}_{port}.pem") {
         return std::fs::remove_file(store).map_err(failed);
     }
     Err("Das gemerkte Zertifikat gehört zu einem anderen Rechner, es wurde nichts geändert.".into())
@@ -204,6 +204,7 @@ mod tests {
         let pem = folder.join("server").join("srv1_3389.pem");
         std::fs::write(&pem, "x").unwrap();
         assert!(forget_certificate(&pem, &folder, "srv1", 3390).is_err() && pem.exists());
+        assert!(forget_certificate(&pem, &folder, "srv2", 3389).is_err() && pem.exists(), "anderer Rechner, gleicher Port");
         forget_certificate(&pem, &folder, "srv1", 3389).unwrap();
         assert!(!pem.exists());
 

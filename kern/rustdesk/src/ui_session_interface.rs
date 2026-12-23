@@ -1717,6 +1717,10 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn update_quality_status(&self, qs: QualityStatus);
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);
     fn set_fingerprint(&self, fingerprint: String);
+    /// Remote Manager: Wartet dieser Schlüssel noch auf eine Entscheidung des Benutzers?
+    fn key_undecided(&self) -> bool {
+        false
+    }
     fn job_error(&self, id: i32, err: String, file_num: i32);
     fn job_done(&self, id: i32, file_num: i32);
     fn clear_all_jobs(&self);

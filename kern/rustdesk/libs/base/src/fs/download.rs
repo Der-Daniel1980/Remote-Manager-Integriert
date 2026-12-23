@@ -25,6 +25,22 @@ pub(super) struct DownloadState {
     // Remote Manager: angekündigte Größe der laufenden Datei und Zahl der erledigten Einträge der Liste
     expected: u64,
     reached: usize,
+    /// so viel der laufenden Datei ist schon geschrieben, und mehr wird nicht angenommen
+    written: u64,
+    limit: u64,
+}
+
+/// Remote Manager: Dateien können während der Übertragung wachsen – aber nicht beliebig, sonst füllt eine Gegenstelle die Platte
+const GROWTH: u64 = 64 * 1024 * 1024;
+
+fn size_limit(announced: u64) -> u64 {
+    announced.saturating_mul(2).saturating_add(GROWTH)
+}
+
+/// Remote Manager: Zeichen, mit denen „exe.fdp“ wie „pdf.exe“ aussieht, und Steuerzeichen
+pub fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn validate_listing(entries: &[FileEntry], peer_windows: bool) -> ResultType<()> {
@@ -184,9 +200,7 @@ impl TransferJob {
         digest: &FileTransferDigest,
     ) -> ResultType<DigestCheckResult> {
         if self.file_num != digest.file_num && self.data_stream.is_some() {
-            let result = self.finish_download();
-            self.data_stream.take();
-            result?;
+            self.close_download()?;
         }
         let target = self.download_target(digest.file_num)?;
         let resume = can_resume && self.is_resume && !target.try_exists()?;
@@ -233,9 +247,7 @@ impl TransferJob {
     }
 
     async fn start_download_file(&mut self, file_num: i32) -> ResultType<()> {
-        let result = self.finish_download();
-        self.data_stream.take();
-        result?;
+        self.close_download()?;
         let target = self.download_target(file_num)?;
         let staging = PathBuf::from(format!("{}.download", target.display()));
         let digest = PathBuf::from(format!("{}.digest", target.display()));
@@ -256,6 +268,10 @@ impl TransferJob {
                 listed
             };
             download.reached = download.reached.max(file_num as usize + 1);
+            if download.expected > size_limit(listed) {
+                bail!("more data than announced");
+            }
+            (download.written, download.limit) = (0, size_limit(download.expected.max(listed)));
         }
         if let Some(offset) = confirmation.filter(|offset| *offset > 0) {
             return self.resume_download(file_num, offset).await;
@@ -325,6 +341,12 @@ impl TransferJob {
         } else {
             Cow::Borrowed(block.data.as_ref())
         };
+        if let Some(download) = self.download.as_mut() {
+            download.written = download.written.saturating_add(data.len() as u64);
+            if download.written > download.limit {
+                bail!("more data than announced");
+            }
+        }
         let Some(DataStream::FileStream(stream)) = self.data_stream.as_mut() else {
             bail!("download file stream is missing");
         };
@@ -335,9 +357,19 @@ impl TransferJob {
         Ok(())
     }
 
+    /// Remote Manager: laufende Datei abschließen; gelingt das nicht, bleibt auch kein Rest liegen
+    fn close_download(&mut self) -> ResultType<()> {
+        let result = self.finish_download();
+        if result.is_err() {
+            self.remove_download_file();
+        }
+        self.data_stream.take();
+        result
+    }
+
     /// Remote Manager: Ende der Übertragung – sind alle Dateien der Liste angekommen oder übersprungen?
-    pub fn finish_downloads(&self) -> ResultType<()> {
-        self.finish_download()?;
+    pub fn finish_downloads(&mut self) -> ResultType<()> {
+        self.close_download()?;
         if self.download.as_ref().is_some_and(|d| d.reached < self.files.len()) {
             bail!("incomplete download: files are missing");
         }

@@ -189,6 +189,7 @@ fn dialog_aid(id: &str) -> &'static str {
         "takeover" => "dlgTakeover",
         "ask" => "dlgLogin",
         "insecure" => "dlgInsecure",
+        "accepted" => "dlgAccepted",
         "otherkey" => "dlgOtherKey",
         "winsession" => "dlgWindowsSession",
         "failed" => "dlgFailed",
@@ -288,7 +289,7 @@ impl Dialog {
                     cloud.place()
                 ));
                 ui.add_space(6.0);
-                let r = focused_field(ui, egui::TextEdit::singleline(pw).password(true).desired_width(f32::INFINITY));
+                let r = focused_field(ui, egui::TextEdit::singleline(pw).password(true).desired_width(f32::INFINITY)).secret();
                 error_line(ui, error);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let mut out = Outcome::Keep;
@@ -321,7 +322,7 @@ impl Dialog {
             Dialog::ChangePassword { current, pw, pw2, error } => modal(ctx, "chpw", 460.0, "Master-Passwort ändern", |ui| {
                 let w = ui.available_width();
                 for (label, text) in [("Aktuelles Passwort", &mut *current), ("Neues Passwort (mindestens 8 Zeichen)", &mut *pw), ("Neues Passwort wiederholen", &mut *pw2)] {
-                    labeled(ui, label, w, |ui| ui.add(line_edit(text).password(true)));
+                    labeled(ui, label, w, |ui| ui.add(line_edit(text).password(true)).secret());
                 }
                 hint(ui, &format!("Tresor: {vault_path}"));
                 error_line(ui, error);
@@ -846,7 +847,7 @@ impl CredEditor {
                 labeled(ui, "Kennwort", w, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add(line_edit(&mut c.password).password(!self.show_pw).desired_width(w - 38.0)).aid("txtCredPassword");
+                        ui.add(line_edit(&mut c.password).password(!self.show_pw).desired_width(w - 38.0)).secret().aid("txtCredPassword");
                         let eye = icon_button(ui, Icon::Eye, if self.show_pw { "Kennwort verbergen" } else { "Kennwort anzeigen" }).aid("chkCredShowPassword");
                         set_item(&eye, self.show_pw);
                         if eye.clicked() {
@@ -904,7 +905,7 @@ impl CredEditor {
                         }
                     });
                 });
-                labeled(ui, "Passphrase des Schlüssels", half, |ui| ui.add(line_edit(&mut c.key_passphrase).password(true)).aid("txtCredPassphrase"));
+                labeled(ui, "Passphrase des Schlüssels", half, |ui| ui.add(line_edit(&mut c.key_passphrase).password(true)).secret().aid("txtCredPassphrase"));
             });
             labeled(ui, "Notizen", w, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6))).aid("txtCredNotes");
@@ -1170,7 +1171,7 @@ impl RdLogin {
         });
         if self.form {
             labeled(ui, "Benutzername", w, |ui| ui.add(line_edit(&mut self.user)).aid("txtRustDeskUser"));
-            let field = labeled(ui, "Kennwort", w, |ui| ui.add(line_edit(&mut self.password).password(true)).aid("txtRustDeskPassword"));
+            let field = labeled(ui, "Kennwort", w, |ui| ui.add(line_edit(&mut self.password).password(true)).secret().aid("txtRustDeskPassword"));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let filled = ready && !self.user.trim().is_empty() && !self.password.is_empty();
             if (ui.add_enabled(filled, egui::Button::new("Anmelden")).aid("btnRustDeskPasswordLogin").clicked() || enter) && filled {
@@ -1302,7 +1303,7 @@ impl DefaultsEditor {
             }
         }
         labeled(ui, "API-Token", w, |ui| {
-            ui.add(line_edit(&mut v.rustdesk_token).password(true)).aid("txtRustDeskToken");
+            ui.add(line_edit(&mut v.rustdesk_token).password(true)).secret().aid("txtRustDeskToken");
         });
         hint(ui, "Nach der Anmeldung trägt es sich selbst ein, von Hand ist hier nichts nötig. Nur bei Server Pro geht stattdessen ein Token aus der Web-Konsole („Tokens“, Leserechte genügen). Es liegt nur verschlüsselt im Tresor.");
         header(ui, "RustDesk-Client auf diesem Rechner");
@@ -1697,7 +1698,7 @@ impl NcConnect {
                         ui.end_row();
                         if !self.download {
                             ui.label("Master-Passwort bestätigen");
-                            ui.add(egui::TextEdit::singleline(&mut self.master_password).password(true).desired_width(260.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.master_password).password(true).desired_width(260.0)).secret();
                             ui.end_row();
                         }
                     });
@@ -1907,7 +1908,7 @@ impl OdConnect {
                 } else {
                     egui::Grid::new("od-master").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                         ui.label("Master-Passwort bestätigen");
-                        ui.add(egui::TextEdit::singleline(&mut self.master_password).password(true).desired_width(260.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.master_password).password(true).desired_width(260.0)).secret();
                         ui.end_row();
                     });
                     confirm_master(ui, data, &self.master_password, &mut self.import_keys, "in der Cloud");

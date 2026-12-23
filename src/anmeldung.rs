@@ -77,6 +77,10 @@ pub struct Link {
     pub viewer: Result<Viewer, String>,
     pub password: Zeroizing<String>,
     code: Zeroizing<String>,
+    /// Kennwort oder Code gefragt und noch nicht abgeschickt
+    asked: bool,
+    /// Am Gerät angenommen, während hier gefragt wurde: erst nach einem Klick weiter
+    hold: bool,
     pub closing: bool,
     /// Schlüssel des Geräts ist gemerkt
     remembered: bool,
@@ -92,7 +96,7 @@ impl Link {
         };
         let wake = ctx.clone();
         let viewer = Viewer::connect(kind, &params.id, params.server.always_relay, move || wake.request_repaint());
-        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), closing: false, remembered: false }
+        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), asked: false, hold: false, closing: false, remembered: false }
     }
 
     pub fn status(&self) -> Status {
@@ -104,7 +108,13 @@ impl Link {
 
     /// Angemeldet, und der Schlüssel des Geräts ist der bekannte
     pub fn ready(&mut self, s: &Status) -> bool {
-        let ready = s.phase == Phase::Running && !s.key_changed;
+        if self.asked && !matches!(s.phase, Phase::Password { .. } | Phase::SecondFactor { .. }) {
+            // Am Gerät angenommen, während hier noch getippt wird: Der Rest des Kennworts darf nicht in der Shell landen
+            (self.asked, self.hold) = (false, true);
+            self.password = Zeroizing::new(String::new());
+            self.code = Zeroizing::new(String::new());
+        }
+        let ready = s.phase == Phase::Running && !s.key_changed && !self.hold;
         if ready && !self.remembered && let Ok(v) = &self.viewer {
             v.remember_key();
             self.remembered = true;
@@ -144,7 +154,8 @@ impl Link {
         match &s.phase {
             Phase::Password { wrong } => {
                 let ok = self.ask(ctx, "Kennwort", "Kennwort des Geräts", if *wrong { "Das Kennwort ist falsch." } else { "" }, true);
-                if ok && !self.password.is_empty() {
+                self.asked = !ok || self.password.is_empty();
+                if !self.asked {
                     let pw = Zeroizing::new(std::mem::take(&mut *self.password));
                     if let Ok(v) = &self.viewer {
                         v.login(&pw);
@@ -153,7 +164,8 @@ impl Link {
             }
             Phase::SecondFactor { wrong } => {
                 let ok = self.ask(ctx, "Zwei-Faktor-Anmeldung", "Code aus der Authenticator-App", if *wrong { "Der Code ist falsch." } else { "" }, false);
-                if ok && !self.code.trim().is_empty() {
+                self.asked = !ok || self.code.trim().is_empty();
+                if !self.asked {
                     let code = Zeroizing::new(std::mem::take(&mut *self.code));
                     if let Ok(v) = &self.viewer {
                         v.send_code(&code);
@@ -161,21 +173,29 @@ impl Link {
                 }
             }
             Phase::ChooseSession => self.choose_session(ctx, s),
-            Phase::Insecure { text } => self.insecure(ctx, text),
+            Phase::Insecure { text, known } => self.insecure(ctx, text, *known),
             Phase::Failed { title, text, relay } => return self.failed(ctx, title, text, *relay),
             Phase::Closed => self.closing = true,
+            Phase::WaitForImage | Phase::Running if self.hold => {
+                modal(ctx, "accepted", 420.0, "Verbindung angenommen", |ui| {
+                    ui.label("Die Verbindung wurde am Gerät angenommen, das Kennwort ist nicht mehr nötig.");
+                    footer(ui, |ui| self.hold = !primary_button(ui, "Weiter").aid("btnContinue").clicked());
+                });
+            }
             _ => {}
         }
         false
     }
 
-    fn insecure(&mut self, ctx: &egui::Context, text: &str) {
+    fn insecure(&mut self, ctx: &egui::Context, text: &str, known: bool) {
         // Dateien und eine Shell gehen nie offen durchs Netz; das Bild nur, wenn der Nutzer es ausdrücklich will
-        let may = self.params.kind == Kind::Screen;
+        let may = self.params.kind == Kind::Screen && !known;
         let answer = modal(ctx, "insecure", 460.0, "Verbindung nicht verschlüsselt", |ui| {
             ui.label(text);
             hint(ui, if may {
                 "Kennwort, Bild und Eingaben wären unterwegs lesbar. Im Zweifel abbrechen und Schlüssel und Server prüfen."
+            } else if known {
+                "Bisher war die Verbindung zu diesem Gerät verschlüsselt. Womöglich greift unterwegs jemand ein, daher geht es hier nicht weiter."
             } else {
                 "Dateien und Terminal gibt es nur verschlüsselt. Bitte Schlüssel und Server prüfen."
             });
@@ -197,9 +217,14 @@ impl Link {
     }
 
     fn other_key(&mut self, ctx: &egui::Context) {
+        let (old, new) = self.viewer.as_ref().map(Viewer::key_fingerprints).unwrap_or_default();
         let answer = modal(ctx, "otherkey", 480.0, "Das Gerät hat einen anderen Schlüssel", |ui| {
             ui.label(format!("Unter der ID {} meldet sich ein Gerät mit einem anderen Schlüssel als bei der letzten Anmeldung.", grouped(&self.params.id)));
-            hint(ui, "Das ist normal, wenn RustDesk dort neu installiert oder das Gerät ersetzt wurde. Sonst gibt sich womöglich ein fremdes Gerät dafür aus: Dann kein Kennwort eingeben.");
+            hint(ui, "Das ist normal, wenn RustDesk dort neu installiert oder das Gerät ersetzt wurde. Sonst gibt sich womöglich ein fremdes Gerät dafür aus: Dann abbrechen. Den Fingerabdruck zeigt RustDesk am Gerät unter „Über“.");
+            for (label, key, aid) in [("Bisher", &old, "lblOldKey"), ("Jetzt", &new, "lblNewKey")] {
+                field_label(ui, label);
+                ui.add(egui::Label::new(RichText::new(key).monospace().size(12.0)).wrap()).aid(aid);
+            }
             let mut answer = None;
             footer(ui, |ui| {
                 if primary_button(ui, "Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
@@ -260,7 +285,7 @@ impl Link {
         match (answer, &mut self.viewer) {
             (Some((true, via_relay)), Ok(v)) => {
                 v.reconnect(via_relay || self.params.server.always_relay);
-                self.remembered = false;
+                (self.remembered, self.hold, self.asked) = (false, false, false);
                 return true;
             }
             (Some(_), _) => self.closing = true,
@@ -278,8 +303,7 @@ impl Link {
             let w = ui.available_width();
             let mut enter = false;
             labeled(ui, label, w, |ui| {
-                let r = focused_field(ui, line_edit(field).password(secret)).aid(if secret { "txtRemotePassword" } else { "txtRemoteCode" });
-                forget_typed(&r);
+                let r = focused_field(ui, line_edit(field).password(secret)).aid(if secret { "txtRemotePassword" } else { "txtRemoteCode" }).secret();
                 enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             if secret {

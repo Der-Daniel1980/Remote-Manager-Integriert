@@ -19,6 +19,8 @@ pub const MIN: [f32; 2] = [820.0, 480.0];
 const ROW: f32 = 26.0;
 /// So lange darf das Gerät für einen Ordner brauchen, bis das Fenster etwas dazu sagt
 const PATIENCE: Duration = Duration::from_secs(20);
+/// So lange nach dem Erscheinen zählt eine Antwort auf „Datei ersetzen?“ noch nicht
+const SETTLE: Duration = Duration::from_millis(400);
 
 // ---------------- Rechnen ----------------
 
@@ -76,9 +78,14 @@ fn job_text(j: &Job) -> (String, bool, Option<f32>) {
         }
         JobState::Running => ("wird vorbereitet …".into(), false, None),
         JobState::Done if j.errors > 0 => (format!("fertig, aber {}", failed(j.errors)), true, None),
+        JobState::Done if j.left_out > 0 => {
+            let n = if j.left_out == 1 { "1 Eintrag fehlt".to_string() } else { format!("{} Einträge fehlen", j.left_out) };
+            (format!("fertig, aber {n} (Verknüpfung, nicht lesbar oder am Gerät nicht erlaubt)"), true, None)
+        }
+        JobState::Done if j.kept => ("fertig, vorhandene Dateien nicht ersetzt".into(), false, None),
         JobState::Done if matches!(j.kind, JobKind::Download | JobKind::Upload) => (format!("fertig · {}", size_text(j.total)), false, None),
         JobState::Done => ("fertig".into(), false, None),
-        JobState::Skipped => ("übersprungen – gibt es am Ziel schon".into(), false, None),
+        JobState::Skipped => ("übersprungen, nichts übertragen".into(), false, None),
         JobState::Cancelled => ("abgebrochen".into(), false, None),
         JobState::Failed(e) => (e.clone(), true, None),
     }
@@ -112,8 +119,11 @@ struct Pane {
     path: String,
     /// Adressfeld
     input: String,
+    /// alle, auch versteckte: Beim Umbenennen dürfen sie nicht unbemerkt ersetzt werden
     entries: Vec<Entry>,
+    /// Nummern der gezeigten, sortiert
     order: Vec<usize>,
+    hidden: bool,
     /// ausgewählte Namen
     selected: BTreeSet<String>,
     /// zuletzt angeklickte Zeile (Nummer in `order`)
@@ -147,6 +157,7 @@ impl Pane {
             input: String::new(),
             entries: Vec::new(),
             order: Vec::new(),
+            hidden: false,
             selected: BTreeSet::new(),
             cursor: 0,
             follow: false,
@@ -172,8 +183,6 @@ impl Pane {
                     (self.cursor, self.follow) = (0, true);
                 }
                 (self.input, self.path, self.entries) = (l.path.clone(), l.path, l.entries);
-                let names: BTreeSet<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
-                self.selected.retain(|n| names.contains(n.as_str()));
                 self.order();
             }
             Err(e) => {
@@ -185,6 +194,9 @@ impl Pane {
 
     fn order(&mut self) {
         self.order = sorted(&self.entries, self.sort.0, self.sort.1);
+        self.order.retain(|i| self.hidden || !self.entries[*i].hidden);
+        let names: BTreeSet<&str> = self.order.iter().map(|i| self.entries[*i].name.as_str()).collect();
+        self.selected.retain(|n| names.contains(n.as_str()));
         self.cursor = self.cursor.min(self.order.len().saturating_sub(1));
     }
 
@@ -275,8 +287,8 @@ impl Pane {
             }
             let text = match (self.loading.is_some(), n) {
                 (true, _) => "wird gelesen …".to_string(),
-                (_, 0) if self.entries.len() == 1 => "1 Eintrag".into(),
-                (_, 0) => format!("{} Einträge", self.entries.len()),
+                (_, 0) if self.order.len() == 1 => "1 Eintrag".into(),
+                (_, 0) => format!("{} Einträge", self.order.len()),
                 _ => format!("{n} ausgewählt"),
             };
             ui.label(RichText::new(text).size(12.5).color(p.muted)).aid(&self.aid("lblCount"));
@@ -395,7 +407,7 @@ impl Pane {
             Key::F2 if self.selected.len() == 1 => Some(Act::Rename),
             Key::Delete if !self.selected.is_empty() => Some(Act::Delete),
             Key::A if m.command => {
-                self.selected = self.entries.iter().map(|e| e.name.clone()).collect();
+                self.selected = self.order.iter().map(|i| self.entries[*i].name.clone()).collect();
                 None
             }
             k @ (Key::ArrowUp | Key::ArrowDown) if !self.order.is_empty() => {
@@ -437,8 +449,10 @@ pub struct FileWindow {
     active_remote: bool,
     /// „für alle“ in der Nachfrage zum Ersetzen
     all: bool,
-    /// Antwort für alle Aufträge bis zu dieser Nummer
-    answered: Option<(i32, bool)>,
+    /// Antwort für alle Aufträge einer Richtung (Hochladen?) bis zu dieser Nummer
+    answered: Option<(bool, i32, bool)>,
+    /// gezeigte Nachfrage und seit wann
+    asked: Option<(Question, Instant)>,
     /// beendete Aufträge, deren Folgen schon angezeigt sind
     noted: BTreeSet<i32>,
     connected: bool,
@@ -466,6 +480,7 @@ impl FileWindow {
             active_remote: false,
             all: false,
             answered: None,
+            asked: None,
             noted: BTreeSet::new(),
             connected: false,
             leaving: false,
@@ -488,19 +503,18 @@ impl FileWindow {
     }
 
     fn go(&mut self, ctx: &egui::Context, remote: bool, path: String) {
-        let hidden = self.hidden;
         let pane = self.pane(remote);
         pane.loading = Some(Instant::now());
         pane.asked += 1;
         let asked = pane.asked;
         if remote {
             if let Ok(v) = &self.link.viewer {
-                v.read_remote_dir(&path, hidden);
+                v.read_remote_dir(&path, true);
             }
             return;
         }
         // Netzlaufwerke können lange brauchen
-        self.work(ctx, move || Done::Listing(asked, viewer::read_local_dir(&path, hidden)));
+        self.work(ctx, move || Done::Listing(asked, viewer::read_local_dir(&path, true)));
     }
 
     fn work(&self, ctx: &egui::Context, f: impl FnOnce() -> Done + Send + 'static) {
@@ -588,15 +602,20 @@ impl FileWindow {
     fn questions(&mut self, ctx: &egui::Context, jobs: &[Job]) {
         let Ok(v) = &self.link.viewer else { return };
         while let Some(q) = v.question() {
-            let Some((_, replace)) = self.answered.filter(|(to, _)| q.job <= *to) else { break };
+            let Some((.., replace)) = self.answered.filter(|(upload, to, _)| q.upload == *upload && q.job <= *to) else { break };
             v.answer(&q, replace, true);
         }
         let Some(q) = v.question() else { return };
         let more = jobs.iter().filter(|j| j.running()).count() > 1 || jobs.iter().any(|j| j.id == q.job && j.files.is_some_and(|n| n > 1));
-        match overwrite(ctx, &q, more, &mut self.all) {
+        if self.asked.as_ref().is_none_or(|(old, _)| *old != q) {
+            self.asked = Some((q.clone(), Instant::now()));
+        }
+        // Der zweite Klick eines Doppelklicks soll nicht schon die nächste Frage beantworten
+        let settled = self.asked.as_ref().is_some_and(|(_, since)| since.elapsed() > SETTLE);
+        match overwrite(ctx, &q, more, &mut self.all).filter(|_| settled) {
             Some(Answer::Replace(yes)) => {
                 if self.all {
-                    self.answered = jobs.iter().map(|j| j.id).max().map(|id| (id, yes));
+                    self.answered = jobs.iter().map(|j| j.id).max().map(|id| (q.upload, id, yes));
                 }
                 v.answer(&q, yes, self.all);
                 self.all = false;
@@ -625,7 +644,8 @@ impl FileWindow {
             Ask::Rename { remote, dir, old, name, error } => match name_dialog(ctx, "rename", "Umbenennen", "Neuer Name", "Umbenennen", name, error) {
                 Some(true) if name.trim() == old => false,
                 Some(true) => {
-                    let taken = *remote && self.remote.path == *dir && self.remote.entries.iter().any(|e| e.name == name.trim());
+                    let windows = self.paths(true).windows;
+                    let taken = *remote && self.remote.entries.iter().any(|e| e.name != *old && viewer::same_name(windows, &e.name, name.trim()));
                     let r = if taken {
                         Err(format!("„{}“ gibt es schon.", name.trim()))
                     } else if *remote {
@@ -699,10 +719,9 @@ impl FileWindow {
                 if running { self.ask = Some(Ask::Leave) } else { self.link.closing = true }
             }
             if ui.checkbox(&mut self.hidden, "Versteckte zeigen").aid("chkHidden").changed() {
-                let ctx = ui.ctx().clone();
-                self.reload(&ctx, false);
-                if self.connected {
-                    self.reload(&ctx, true);
+                for pane in [&mut self.local, &mut self.remote] {
+                    pane.hidden = self.hidden;
+                    pane.order();
                 }
             }
             self.link.heading(ui, s);
@@ -840,21 +859,28 @@ enum Answer {
 }
 
 fn overwrite(ctx: &egui::Context, q: &Question, more: bool, all: &mut bool) -> Option<Answer> {
-    modal(ctx, "overwrite", 500.0, "Datei ersetzen?", |ui| {
-        ui.label(if q.upload { "Am Gerät gibt es diese Datei schon:" } else { "Auf diesem PC gibt es diese Datei schon:" });
+    modal(ctx, "overwrite", 500.0, if q.complete { "Datei ersetzen?" } else { "Unfertige Übertragung ersetzen?" }, |ui| {
+        ui.label(match (q.upload, q.complete) {
+            (true, _) => "Am Gerät gibt es diese Datei schon:",
+            (false, true) => "Auf diesem PC gibt es diese Datei schon:",
+            (false, false) => "Diese Datei gibt es hier noch nicht, aber Reste einer abgebrochenen Übertragung:",
+        });
         ui.add(egui::Label::new(RichText::new(shown_name(&q.path)).family(semibold())).wrap()).aid("lblOverwritePath");
         if q.identical {
             hint(ui, "Größe und Änderungszeit sind gleich.");
         }
+        if !q.remains.is_empty() {
+            hint(ui, &format!("Beim Ersetzen wird auch gelöscht: {}", q.remains.iter().map(|p| shown_name(p.rsplit(['/', '\\']).next().unwrap_or(p))).collect::<Vec<_>>().join(", ")));
+        }
         if more {
-            ui.checkbox(all, "Für alle weiteren Dateien so verfahren").aid("chkOverwriteAll");
+            ui.checkbox(all, if q.upload { "Für alles so verfahren, was jetzt zum Gerät geschickt wird" } else { "Für alles so verfahren, was jetzt vom Gerät geholt wird" }).aid("chkOverwriteAll");
         }
         let mut answer = None;
         footer(ui, |ui| {
             if ui.button("Auftrag abbrechen").aid("btnCancelJob").clicked() {
                 answer = Some(Answer::Cancel);
             }
-            if primary_button(ui, "Behalten").aid("btnSkip").clicked() || escape_pressed(ctx) {
+            if primary_button(ui, if q.complete { "Behalten" } else { "Überspringen" }).aid("btnSkip").clicked() || escape_pressed(ctx) {
                 answer = Some(Answer::Replace(false));
             }
             if ui.button("Ersetzen").aid("btnReplace").clicked() {
@@ -877,6 +903,10 @@ impl eframe::App for FileWindow {
             self.go(&ctx, true, path);
         } else if !ready {
             self.remote.loading = None;
+        }
+        if !ready && matches!(self.ask, Some(Ask::NewFolder { remote: true, .. } | Ask::Rename { remote: true, .. } | Ask::Delete { remote: true, .. })) {
+            // Die Frage galt der alten Verbindung; danach könnte sich ein anderes Gerät melden
+            self.ask = None;
         }
         self.connected = ready;
         let jobs = self.link.viewer.as_ref().map_or(Vec::new(), |v| v.jobs());

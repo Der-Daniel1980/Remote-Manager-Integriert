@@ -1,7 +1,7 @@
 //! Terminal: Teil der Schnittstelle in `viewer.rs`. Die Shell läuft am Gerät; hier gehen nur ihre Ausgaben und die Tasten durch.
 use super::{lock, Phase, Screen, Viewer};
 use base::message_proto::{terminal_response::Union, TerminalResponse};
-use hbb_common::compress::decompress;
+use std::io::Read;
 use std::sync::Arc;
 
 /// Je Fenster eine Shell; die Nummer gilt nur innerhalb unserer Verbindung
@@ -17,6 +17,20 @@ pub enum Terminal {
     Error(String),
 }
 
+/// RustDesk schickt Ausgaben in kleinen Stücken, nach einer Pause höchstens 1 MB. Mehr wäre ein Versuch, das Fenster zu beschäftigen
+const MAX_OUTPUT: usize = 4 * 1024 * 1024;
+
+fn output(data: &[u8], compressed: bool) -> Vec<u8> {
+    if !compressed {
+        return data[..data.len().min(MAX_OUTPUT)].to_vec();
+    }
+    let mut out = Vec::new();
+    match zstd::Decoder::new(data).and_then(|d| d.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut out)) {
+        Ok(n) if n <= MAX_OUTPUT => out,
+        _ => Vec::new(),
+    }
+}
+
 /// Wird im Thread der Verbindung gerufen: Nimmt der Empfänger nichts mehr an, wartet die Gegenstelle, und es staut sich nichts im Speicher.
 pub type TerminalSink = Arc<dyn Fn(Terminal) + Send + Sync>;
 
@@ -26,7 +40,7 @@ impl Screen {
             Some(Union::Opened(o)) if o.terminal_id == NUMBER => {
                 if o.success { Terminal::Opened } else { Terminal::Error(o.message) }
             }
-            Some(Union::Data(d)) if d.terminal_id == NUMBER => Terminal::Output(if d.compressed { decompress(&d.data) } else { d.data.to_vec() }),
+            Some(Union::Data(d)) if d.terminal_id == NUMBER => Terminal::Output(output(&d.data, d.compressed)),
             Some(Union::Closed(c)) if c.terminal_id == NUMBER => Terminal::Closed { exit_code: c.exit_code },
             // Fehler beim Öffnen nennen nicht immer die Nummer
             Some(Union::Error(e)) if e.terminal_id == NUMBER || e.terminal_id == 0 => Terminal::Error(e.message),
@@ -96,6 +110,8 @@ pub mod selbsttest {
         v.terminal(data(1, b"hallo", false));
         v.terminal(data(1, &hbb_common::compress::compress(&[b'x'; 5000]), true));
         v.terminal(data(2, b"fremd", false));
+        assert!(output(&hbb_common::compress::compress(&vec![0; MAX_OUTPUT + 1]), true).is_empty(), "aufgeblasen");
+        assert_eq!(output(&hbb_common::compress::compress(&vec![0; MAX_OUTPUT]), true).len(), MAX_OUTPUT);
         let mut closed = TerminalResponse::new();
         closed.set_closed(TerminalClosed { terminal_id: 1, exit_code: 3, ..Default::default() });
         v.terminal(closed);

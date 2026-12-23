@@ -68,10 +68,10 @@ pub fn absolute(p: &Path) -> PathBuf {
 
 /// Netzwerk- oder Gerätepfad (`\\server\…`, `//server/…` und die Mischformen `\/…`, `/\…`, die Windows genauso
 /// behandelt)? Solche Pfade aus fremden Dateien werden nie angefasst: schon das Nachsehen meldet den Benutzer am fremden
-/// Server an.
+/// Server an. Auch `\??\UNC\…` führt dorthin.
 pub fn is_network_path(path: &str) -> bool {
-    let mut chars = path.trim_start().chars();
-    matches!((chars.next(), chars.next()), (Some('\\' | '/'), Some('\\' | '/')))
+    let path = path.trim_start().replace('/', "\\");
+    path.starts_with("\\\\") || path.starts_with("\\??\\")
 }
 
 /// Kleine Einstellungsdatei ersetzen: erst daneben schreiben, dann umbenennen. So bleibt bei einem Abbruch mitten im

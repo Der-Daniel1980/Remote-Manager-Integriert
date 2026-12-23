@@ -227,6 +227,13 @@ fn random(n: usize) -> Vec<u8> {
     v
 }
 
+/// Größer wird kein Tresor. Eine untergeschobene Riesendatei soll nicht den Speicher füllen
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+
+fn stamp_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
 impl VaultFile {
     /// Datei dieses Programms. Tresore der beiden anderen Fassungen werden erkannt und abgelehnt – nie überschrieben.
     fn parse(text: &str) -> Result<VaultFile, VaultError> {
@@ -360,6 +367,9 @@ impl Vault {
     /// dessen Änderung unbemerkt).
     fn load_text(path: &Path) -> Result<(String, Option<Stamp>), VaultError> {
         let stamp = stamp_of(path);
+        if stamp_size(path) > MAX_FILE {
+            return Err(VaultError::Other("Die Tresordatei ist ungewöhnlich groß und wird nicht geöffnet.".into()));
+        }
         Ok((std::fs::read_to_string(path)?, stamp))
     }
 
@@ -428,6 +438,15 @@ impl Vault {
         self.master = other.master;
         self.salt = other.salt.clone();
         self.iterations = other.iterations;
+    }
+
+    /// Den Schlüssel von vor einer Passwortänderung vergessen. Sobald alle Ziele das neue Passwort haben, soll eine Datei unter dem
+    /// alten nicht mehr ohne Nachfrage hereinkommen.
+    pub fn forget_previous(&mut self) {
+        if let Some((k, _, _)) = &mut self.previous {
+            k.zeroize();
+        }
+        self.previous = None;
     }
 
     pub fn same_key(&self, other: &Vault) -> bool {
@@ -719,7 +738,7 @@ impl Vault {
         let stem = self.stem();
         let target = bdir.join(format!("{stem}-{}.rmv", chrono::Local::now().format("%Y-%m-%d")));
         if !target.exists() {
-            let _ = std::fs::copy(&self.path, &target);
+            self.copy_whole(&target);
         }
         if let Ok(rd) = std::fs::read_dir(&bdir) {
             // nur die Sicherungen DIESES Tresors – im selben Ordner können mehrere Tresore liegen
@@ -776,7 +795,7 @@ impl Vault {
         // Das Passwort ist geändert. Lässt sich der neue Schlüssel nicht fürs automatische Entsperren ablegen, wird es
         // abgeschaltet (sonst läge dort weiter der alte) – beim nächsten Start fragt das Programm dann nach.
         if auto && self.set_auto_unlock(true).is_err() {
-            platform::clear_auto_unlock(&self.path);
+            let _ = platform::clear_auto_unlock(&self.path);
         }
         self.replace_backups();
         Ok(())
@@ -809,7 +828,15 @@ impl Vault {
                 }
             }
         }
-        let _ = std::fs::copy(&self.path, bdir.join(format!("{stem}-{}.rmv", chrono::Local::now().format("%Y-%m-%d"))));
+        self.copy_whole(&bdir.join(format!("{stem}-{}.rmv", chrono::Local::now().format("%Y-%m-%d"))));
+    }
+
+    /// Erst daneben schreiben, dann umbenennen: Bricht das Kopieren ab, stünde sonst eine halbe Datei als Sicherung des Tages da
+    fn copy_whole(&self, target: &Path) {
+        let part = target.with_extension("teil");
+        if std::fs::copy(&self.path, &part).and_then(|_| std::fs::rename(&part, target)).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
     }
 
     // ---------- Automatisch entsperren ----------
@@ -819,8 +846,7 @@ impl Vault {
         if enabled {
             platform::store_auto_unlock(&self.path, &self.master).map_err(VaultError::Other)
         } else {
-            platform::clear_auto_unlock(&self.path);
-            Ok(())
+            platform::clear_auto_unlock(&self.path).map_err(VaultError::Other)
         }
     }
 

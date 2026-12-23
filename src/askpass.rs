@@ -3,6 +3,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use crate::widgets::Aid;
 use eframe::egui;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -74,7 +75,7 @@ impl eframe::App for Prompt {
         egui::CentralPanel::default_margins().show(ui, |ui| {
             ui.label(&self.prompt);
             ui.add_space(6.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.value).password(self.secret).desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.value).password(self.secret).desired_width(f32::INFINITY)).secret();
             if !self.focused {
                 r.request_focus();
                 self.focused = true;

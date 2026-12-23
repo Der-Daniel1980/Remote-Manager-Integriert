@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 const EMPTY_DIRS_SINCE: &str = "1.3.3";
 /// So weit darf eine Gegenstelle über die angekündigte Größe hinausgehen (Dateien können während der Übertragung wachsen)
 const GROWTH: u64 = 64 * 1024 * 1024;
+/// So viel Platz bleibt auf der Platte frei
+const RESERVE: u64 = 256 * 1024 * 1024;
 /// So viele leere Unterordner legt ein Auftrag höchstens an
 const MAX_EMPTY_DIRS: usize = 10_000;
 /// Fertige Aufträge, die in der Liste bleiben
@@ -108,14 +110,14 @@ impl Paths {
     }
 }
 
-/// Unsichtbare Zeichen, mit denen „exe.fdp“ wie „pdf.exe“ aussieht
-fn turns_text(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
 /// Name zum Anzeigen: Unsichtbares und Steuerzeichen werden sichtbar
 pub fn shown_name(name: &str) -> String {
-    name.chars().map(|c| if c.is_control() || turns_text(c) { '\u{fffd}' } else { c }).collect()
+    name.chars().map(|c| if fs::download::hides_text(c) { '\u{fffd}' } else { c }).collect()
+}
+
+/// Meinen beide Namen dieselbe Datei? Windows unterscheidet nicht zwischen Groß- und Kleinschreibung
+pub fn same_name(windows: bool, a: &str, b: &str) -> bool {
+    a == b || windows && a.to_lowercase() == b.to_lowercase()
 }
 
 fn is_drive(name: &str) -> bool {
@@ -131,7 +133,7 @@ fn name_problem_for(name: &str, windows: bool) -> Option<&'static str> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.chars().any(|c| c.is_control()) {
         return Some("Dieser Name ist nicht erlaubt.");
     }
-    if name.chars().any(turns_text) {
+    if name.contains(fs::download::hides_text) {
         return Some("Der Name enthält unsichtbare Zeichen, die die Schreibrichtung ändern. So lässt sich die echte Dateiendung verbergen.");
     }
     if !windows {
@@ -182,11 +184,17 @@ pub struct Job {
     pub speed: f64,
     /// Fehler bei einzelnen Dateien eines Ordners (Löschen)
     pub errors: usize,
+    /// Einträge eines Ordners, die sich nicht schicken ließen (Verknüpfungen, nicht lesbar, keine gewöhnlichen Dateien)
+    pub left_out: usize,
+    /// Auf Wunsch des Nutzers blieben vorhandene Dateien, wie sie waren
+    pub kept: bool,
     from: String,
     to: String,
     dir: bool,
     /// Die leeren Unterordner sind angefragt und noch nicht genannt
     empty_dirs: bool,
+    /// Gelöscht gemeldet; die nächste Liste des Ordners zeigt, ob das stimmt
+    unproven: bool,
     /// noch zu löschende Dateien, letzte zuerst; danach der Ordner selbst
     queue: Vec<String>,
 }
@@ -222,6 +230,10 @@ pub struct Question {
     /// Größe und Änderungszeit stimmen überein
     pub identical: bool,
     pub upload: bool,
+    /// Auf diesem PC liegen Reste einer abgebrochenen Übertragung. Sie werden mit ersetzt.
+    pub remains: Vec<String>,
+    /// Die Datei selbst gibt es, nicht nur solche Reste
+    pub complete: bool,
     file_num: i32,
 }
 
@@ -257,14 +269,56 @@ fn remove_dir(id: i32, path: &str) -> Data {
     Data::RemoveDir((id, path.to_string()))
 }
 
-/// Leere Unterordner, die beim Übertragen von Dateien nicht von selbst entstehen: `path` unterhalb von `root`, als Teile
-fn below<'a>(root: &str, path: &'a str) -> Option<Vec<&'a str>> {
-    let sep = ['/', '\\'];
+/// `path` unterhalb von `root`, als Teile. Unter Linux ist „\“ ein gewöhnliches Zeichen in einem Namen und trennt nichts
+fn below<'a>(paths: Paths, root: &str, path: &'a str) -> Option<Vec<&'a str>> {
+    let sep = |c| c == '/' || paths.windows && c == '\\';
     let rest = path.strip_prefix(root.trim_end_matches(sep))?;
     if !rest.is_empty() && !rest.starts_with(sep) {
         return None;
     }
     Some(rest.split(sep).filter(|p| !p.is_empty()).collect())
+}
+
+/// So viele Einträge überträgt der Kern nicht, ohne es zu sagen
+fn left_out(dir: &Path) -> usize {
+    let Ok(all) = std::fs::read_dir(dir) else { return 1 };
+    all.map(|e| match e.and_then(|e| Ok((e.file_type()?, e))) {
+        Ok((_, e)) if e.file_name().to_str().is_none() => 1,
+        Ok((kind, e)) if kind.is_dir() => left_out(&e.path()),
+        Ok((kind, _)) => !kind.is_file() as usize,
+        Err(_) => 1,
+    })
+    .sum()
+}
+
+/// Freier Platz auf dem Laufwerk eines Ordners; None = nicht zu erfahren
+fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut s = std::mem::MaybeUninit::<hbb_common::libc::statvfs>::uninit();
+        // SAFETY: gültiger Pfad mit Nullbyte; gelesen wird nur nach Erfolg
+        let s = unsafe { (hbb_common::libc::statvfs(dir.as_ptr(), s.as_mut_ptr()) == 0).then(|| s.assume_init())? };
+        Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: gültiger Pfad mit Nullbyte; ULARGE_INTEGER ist eine 64-Bit-Zahl
+        let ok = unsafe { winapi::um::fileapi::GetDiskFreeSpaceExW(dir.as_ptr(), &mut free as *mut u64 as _, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+}
+
+/// Lässt sich das hier ablegen? `total`: Größe laut Gerät, `listed`: Größe der einzelnen Datei in der Ordnerliste
+fn space_problem(total: u64, listed: Option<u64>, free: Option<u64>) -> Option<&'static str> {
+    if listed.is_some_and(|l| total > l.saturating_mul(2).saturating_add(GROWTH)) {
+        return Some("Die Datei ist viel größer, als die Ordnerliste sagte. Bitte die Liste neu laden und es noch einmal versuchen.");
+    }
+    free.is_some_and(|f| total.saturating_add(RESERVE) > f).then_some("Auf diesem PC ist dafür nicht genug Platz frei.")
 }
 
 /// Ordner der Gegenstelle hier anlegen – mit denselben Prüfungen wie für Dateien
@@ -300,13 +354,31 @@ impl Screen {
 
     pub(super) fn folder(&self, id: i32, entries: &[FileEntry], path: String) {
         if id <= 0 {
-            let entries = entries.iter().filter_map(Entry::from).collect();
-            lock(&self.s.files).listing = Some(Ok(Listing { path, entries }));
+            let entries: Vec<Entry> = entries.iter().filter_map(Entry::from).collect();
+            let paths = self.s.peer_paths();
+            let mut files = lock(&self.s.files);
+            for j in files.jobs.iter_mut().filter(|j| j.unproven && paths.parent(&j.from).as_deref() == Some(path.as_str())) {
+                j.unproven = false;
+                // Der Kern der Gegenstelle meldet auch dann Erfolg, wenn der Ordner nicht leer wurde
+                if entries.iter().any(|e| paths.join(&path, &e.name) == j.from) {
+                    j.state = JobState::Failed("Der Ordner ist noch da. Etwas darin ließ sich nicht löschen.".into());
+                }
+            }
+            files.listing = Some(Ok(Listing { path, entries }));
+            drop(files);
             return self.wake();
         }
         let old = get_version_number(&lock(&self.s.status).version) < get_version_number(EMPTY_DIRS_SINCE);
         let sep = if self.s.peer_paths().windows { "\\" } else { "/" };
         self.job(id, |j| {
+            if j.kind == JobKind::Download {
+                let total = entries.iter().fold(0, |n: u64, e| n.saturating_add(e.size));
+                let free = Path::new(&j.to).parent().and_then(free_space);
+                if let Some(p) = space_problem(total, (!j.dir).then_some(j.total), free) {
+                    j.end(JobState::Failed(p.into()));
+                    return vec![Data::CancelJob(id)];
+                }
+            }
             j.files = Some(entries.len());
             match j.kind {
                 JobKind::Delete => {
@@ -339,9 +411,10 @@ impl Screen {
         }
         let (id, to) = (j.id, j.to.clone());
         drop(files);
+        let paths = self.s.peer_paths();
         let mut failed = res.empty_dirs.len().saturating_sub(MAX_EMPTY_DIRS);
         for d in res.empty_dirs.iter().take(MAX_EMPTY_DIRS) {
-            failed += below(&res.path, &d.path).ok_or(String::new()).and_then(|parts| make_local_dir(&to, &parts)).is_err() as usize;
+            failed += below(paths, &res.path, &d.path).ok_or(String::new()).and_then(|parts| make_local_dir(&to, &parts)).is_err() as usize;
         }
         if let Some(j) = lock(&self.s.files).jobs.iter_mut().find(|j| j.id == id) {
             j.errors += failed;
@@ -376,7 +449,7 @@ impl Screen {
                     j.done += 1;
                     return vec![next_removal(j)];
                 }
-                // Der Kern der Gegenstelle meldet auch dann Erfolg, wenn der Ordner nicht leer wurde
+                j.unproven = j.errors == 0;
                 j.end(if j.errors == 0 { JobState::Done } else { JobState::Failed(format!("{} Dateien ließen sich nicht löschen.", j.errors)) });
                 return Vec::new();
             }
@@ -395,11 +468,24 @@ impl Screen {
     }
 
     pub(super) fn exists(&self, id: i32, file_num: i32, path: String, upload: bool, identical: bool) {
+        let windows = self.s.peer_paths().windows;
         let mut files = lock(&self.s.files);
-        let known = files.questions.iter().any(|q| (q.job, q.file_num) == (id, file_num));
-        if files.job(id).is_some() && !known {
-            files.questions.push_back(Question { job: id, path, identical, upload, file_num });
+        if files.questions.iter().any(|q| (q.job, q.file_num) == (id, file_num)) {
+            return;
         }
+        let Some(j) = files.job(id) else { return };
+        // Beim Schicken nennt der Kern die Datei auf diesem PC, gemeint ist die am Gerät
+        let path = match below(Paths::local(), &j.from, &path) {
+            Some(parts) if upload => {
+                let peer = Paths { windows };
+                parts.iter().fold(j.to.clone(), |dir, part| peer.join(&dir, part))
+            }
+            _ => path,
+        };
+        let there = |p: &str| std::fs::symlink_metadata(p).is_ok();
+        let remains = if upload { Vec::new() } else { ["download", "digest"].map(|end| format!("{path}.{end}")).into_iter().filter(|p| there(p)).collect() };
+        let complete = upload || there(&path);
+        files.questions.push_back(Question { job: id, path, identical, upload, remains, complete, file_num });
         drop(files);
         self.wake();
     }
@@ -450,7 +536,7 @@ impl Viewer {
             let Some(old) = files.jobs.iter().position(|j| !j.running()) else { break };
             files.jobs.remove(old);
         }
-        files.jobs.push(Job { id, kind, name: name.into(), state: JobState::Running, files: None, total: 0, done: 0, speed: 0.0, errors: 0, from, to, dir, empty_dirs: false, queue: Vec::new() });
+        files.jobs.push(Job { id, kind, name: name.into(), state: JobState::Running, files: None, total: 0, done: 0, speed: 0.0, errors: 0, left_out: 0, kept: false, from, to, dir, empty_dirs: false, unproven: false, queue: Vec::new() });
         id
     }
 
@@ -467,6 +553,10 @@ impl Viewer {
         let to = Paths::local().join(local_dir, &entry.name);
         self.not_twice(false, &to)?;
         let id = self.add(JobKind::Download, &entry.name, from.clone(), to.clone(), entry.is_dir());
+        if let Some(j) = lock(&self.shared().files).job(id) {
+            // Bei einer Verknüpfung nennt die Liste die Größe dahinter nicht
+            j.total = if entry.link { u64::MAX } else { entry.size };
+        }
         // Versteckte Dateien gehören zum Ordner: sonst fehlten sie in der Kopie, ohne dass es jemand merkt
         self.session.send_files(id, 0, from, to, 0, true, true);
         Ok(())
@@ -489,11 +579,18 @@ impl Viewer {
             // Leere Ordner überträgt der Kern nicht. Das Lesen kann dauern – nicht im Zeichen-Thread
             let (session, from, to) = (self.session.clone(), from.clone(), to.clone());
             std::thread::spawn(move || {
+                let mut missing = left_out(Path::new(&from));
                 for d in fs::get_empty_dirs_recursive(&from, true).unwrap_or_default() {
-                    if let Some(parts) = below(&from, &d.path) {
-                        let dir = parts.iter().fold(to.clone(), |dir, part| peer.join(&dir, part));
-                        session.create_dir(fs::get_next_job_id(), dir, true);
+                    let Some(parts) = below(Paths::local(), &from, &d.path) else { continue };
+                    if parts.iter().any(|p| name_problem_for(p, peer.windows).is_some()) {
+                        missing += 1;
+                        continue;
                     }
+                    let dir = parts.iter().fold(to.clone(), |dir, part| peer.join(&dir, part));
+                    session.create_dir(fs::get_next_job_id(), dir, true);
+                }
+                if let Some(j) = lock(&session.ui_handler.s.files).jobs.iter_mut().find(|j| j.id == id) {
+                    j.left_out = missing;
                 }
             });
         }
@@ -503,7 +600,8 @@ impl Viewer {
 
     /// Zwei gleichzeitige Übertragungen mit demselben Ziel schrieben in dieselbe Datei
     fn not_twice(&self, upload: bool, to: &str) -> Result<(), String> {
-        let known = lock(&self.shared().files).jobs.iter().any(|j| j.running() && j.to == to && (j.kind == JobKind::Upload) == upload);
+        let windows = if upload { self.peer_paths().windows } else { cfg!(windows) };
+        let known = lock(&self.shared().files).jobs.iter().any(|j| j.running() && same_name(windows, &j.to, to) && (j.kind == JobKind::Upload) == upload);
         if known { Err("Zu diesem Ziel läuft schon eine Übertragung.".into()) } else { Ok(()) }
     }
 
@@ -561,7 +659,12 @@ impl Viewer {
 
     /// Antwort auf [`Self::question`]; `all` = für den Rest dieses Auftrags merken
     pub fn answer(&self, q: &Question, replace: bool, all: bool) {
-        lock(&self.shared().files).questions.retain(|o| o != q);
+        let mut files = lock(&self.shared().files);
+        files.questions.retain(|o| o != q);
+        if let Some(j) = files.job(q.job) {
+            j.kept |= !replace;
+        }
+        drop(files);
         self.session.set_confirm_override_file(q.job, q.file_num, replace, all, q.upload);
     }
 }
@@ -607,7 +710,7 @@ pub fn rename_local(dir: &str, old: &str, new: &str) -> Result<(), String> {
     }
     let (from, to) = (Path::new(dir).join(old), Path::new(dir).join(new));
     // Nur Groß- und Kleinschreibung geändert: Unter Windows ist das dieselbe Datei
-    if std::fs::symlink_metadata(&to).is_ok() && !(cfg!(windows) && old.to_lowercase() == new.to_lowercase()) {
+    if std::fs::symlink_metadata(&to).is_ok() && !same_name(cfg!(windows), old, new) {
         return Err(format!("„{new}“ gibt es schon."));
     }
     std::fs::rename(from, to).map_err(|e| e.to_string())
@@ -618,7 +721,7 @@ pub mod selbsttest {
     use super::*;
 
     fn job(kind: JobKind, dir: bool, from: &str, to: &str) -> Job {
-        Job { id: 7, kind, name: "x".into(), state: JobState::Running, files: None, total: 0, done: 0, speed: 0.0, errors: 0, from: from.into(), to: to.into(), dir, empty_dirs: false, queue: Vec::new() }
+        Job { id: 7, kind, name: "x".into(), state: JobState::Running, files: None, total: 0, done: 0, speed: 0.0, errors: 0, left_out: 0, kept: false, from: from.into(), to: to.into(), dir, empty_dirs: false, unproven: false, queue: Vec::new() }
     }
 
     fn screen(j: Job) -> (Screen, hbb_common::tokio::sync::mpsc::UnboundedReceiver<Data>) {
@@ -657,9 +760,11 @@ pub mod selbsttest {
         for good in ["Übersicht 2026.pdf", "console", "COM10", ".profile", "a b"] {
             assert!(name_problem_for(good, true).is_none(), "{good}");
         }
-        assert_eq!(below("/a", "/a/b/c"), Some(vec!["b", "c"]));
-        assert_eq!(below("C:\\a\\", "C:\\a"), Some(vec![]));
-        assert_eq!(below("/a", "/ab/c"), None);
+        assert_eq!(below(l, "/a", "/a/b/c"), Some(vec!["b", "c"]));
+        assert_eq!(below(l, "/a", "/a/b\\..\\c"), Some(vec!["b\\..\\c"]));
+        assert_eq!(below(w, "C:\\a\\", "C:\\a"), Some(vec![]));
+        assert_eq!(below(l, "/a", "/ab/c"), None);
+        assert!(same_name(true, "Ä.txt", "ä.TXT") && !same_name(false, "a", "A"));
     }
 
     /// Leere Ordner legt unser eigener Code an: nie außerhalb des Ziels, nie durch eine Verknüpfung
@@ -698,6 +803,13 @@ pub mod selbsttest {
         assert!(matches!(rx.try_recv(), Ok(Data::RemoveDir((7, p))) if p == "/d"));
         v.finished(7, None);
         assert!(matches!(state(&v), JobState::Failed(e) if e.starts_with("1 Dateien")));
+        // Das Gerät meldet Erfolg, der Ordner ist aber noch da
+        let (v, _rx) = screen(job(JobKind::Delete, true, "/d", ""));
+        v.folder(7, &[], "/d".into());
+        v.finished(7, None);
+        assert_eq!(state(&v), JobState::Done);
+        v.folder(0, &[file("d", 0)], "/".into());
+        assert!(matches!(state(&v), JobState::Failed(_)));
         // Der Ordner lässt sich nicht einmal lesen
         let (v, _rx) = screen(job(JobKind::Delete, true, "/d", ""));
         v.finished(7, Some("Permission denied".into()));
@@ -714,6 +826,39 @@ pub mod selbsttest {
         assert!(matches!(rx.try_recv(), Ok(Data::CancelJob(7))));
     }
 
+    pub fn platz() {
+        assert!(space_problem(1000, Some(1000), Some(u64::MAX)).is_none() && space_problem(1000, None, None).is_none());
+        assert!(space_problem(1 << 60, Some(1000), Some(u64::MAX)).is_some(), "Liste und Ankündigung passen nicht zusammen");
+        assert!(space_problem(1 << 40, None, Some(1 << 40)).is_some());
+        assert!(free_space(&std::env::temp_dir()).is_some_and(|n| n > 0));
+        let mut j = job(JobKind::Download, false, "/a", "/tmp/a");
+        j.total = 1000;
+        let (v, mut rx) = screen(j);
+        v.folder(7, &[file("", 1 << 60)], "/a".into());
+        assert!(matches!(state(&v), JobState::Failed(_)) && matches!(rx.try_recv(), Ok(Data::CancelJob(7))));
+    }
+
+    /// Meldet das Gerät das Ende, ist es auch eines: Der Kern darf danach nichts mehr annehmen
+    pub fn ende_heisst_ende() {
+        use crate::ui_session_interface::InvokeUiSession;
+        let (v, mut rx) = screen(job(JobKind::Download, false, "/a", "/tmp/a"));
+        v.msgbox("peer-error", "x", "x", "", false);
+        assert!(matches!(state(&v), JobState::Failed(_)) && matches!(rx.try_recv(), Ok(Data::Close)));
+    }
+
+    #[cfg(unix)]
+    pub fn ausgelassenes_wird_gezaehlt() {
+        let dir = std::env::temp_dir().join(format!("rmk-aus-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("u/leer")).unwrap();
+        std::fs::write(dir.join("u/a"), "a").unwrap();
+        std::os::unix::fs::symlink("a", dir.join("u/link")).unwrap();
+        std::process::Command::new("mkfifo").arg(dir.join("u/fifo")).status().unwrap();
+        assert_eq!(left_out(&dir), 2);
+        let seen = read_local_dir(dir.join("u").to_str().unwrap(), true).unwrap();
+        assert!(!seen.entries.iter().any(|e| e.name == "fifo"), "Lesen könnte ewig warten");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     pub fn rueckfragen() {
         let (v, _rx) = screen(job(JobKind::Download, false, "/a", "/tmp/a"));
         v.exists(8, 0, "/tmp/fremd".into(), false, false);
@@ -723,6 +868,11 @@ pub mod selbsttest {
         v.finished(7, Some("skipped".into()));
         assert_eq!(state(&v), JobState::Skipped);
         assert!(lock(&v.s.files).questions.is_empty());
+        let (v, _rx) = screen(job(JobKind::Upload, true, "/hier/d", "C:\\d"));
+        lock(&v.s.status).platform = "Windows".into();
+        v.exists(7, 0, "/hier/d/u/a".into(), true, false);
+        #[cfg(unix)]
+        assert_eq!(lock(&v.s.files).questions[0].path, "C:\\d\\u\\a", "die Datei am Gerät, nicht die eigene");
         // Ordnerliste und ihre Fehler gehören zu keinem Auftrag
         v.folder(0, &[file("a", 3)], "/x".into());
         assert_eq!(lock(&v.s.files).listing.take().unwrap().unwrap().entries.len(), 1);

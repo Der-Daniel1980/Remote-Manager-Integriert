@@ -109,7 +109,7 @@ pub fn start(p: &Params) -> Result<(), String> {
 
 pub fn start_with(exe: &Path, p: &Params) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Das RDP-Fenster konnte nicht gestartet werden: {e}");
-    let mut child = Command::new(exe).arg(SWITCH).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(fail)?;
+    let mut child = Command::new(exe).arg(SWITCH).env_remove("SSLKEYLOGFILE").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(fail)?;
     let sent = child.stdin.take().map(|mut s| s.write_all(p.to_json().as_bytes()));
     if let Some(Err(e)) = sent {
         let _ = child.kill();

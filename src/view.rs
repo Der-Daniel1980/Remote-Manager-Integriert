@@ -1326,12 +1326,19 @@ mod tests {
         ui.app.vault.as_mut().unwrap().data.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "x".into(), ..Default::default() };
         ui.frames(1);
         assert!(ui.find_text("wird gestartet …").is_some());
-        let peer = Peer { conn: 5, id: "987654321".into(), name: "Pult".into(), accepted: true };
-        *ui.app.share.state_mut() = State { id: "1234567890".into(), password: "abc23xyz".into(), online: true, peers: vec![peer], ..Default::default() };
+        let state = State { id: "1234567890".into(), password: "abc23xyz".into(), online: true, ..Default::default() };
+        *ui.app.share.state_mut() = state.clone();
         ui.frames(1);
-        for text in ["ID 1 234 567 890", "abc23xyz", "Bereit", "Pult ist verbunden", "Trennen"] {
+        for text in ["ID 1 234 567 890", "abc23xyz", "Bereit"] {
             assert!(ui.find_text(text).is_some(), "{text}");
         }
+        let peer = Peer { conn: 5, id: "987654321".into(), name: "Pult".into(), accepted: true };
+        *ui.app.share.state_mut() = State { peers: vec![peer], ..state };
+        ui.frames(1);
+        for text in ["Pult ist verbunden", "Trennen"] {
+            assert!(ui.find_text(text).is_some(), "{text}");
+        }
+        assert!(ui.find_text("abc23xyz").is_none(), "wer verbunden ist, soll das Kennwort nicht ablesen können");
         *ui.app.share.state_mut() = State { error: "Grund".into(), ended: true, ..Default::default() };
         ui.frames(1);
         assert!(ui.find_text("Grund").is_some() && ui.find_text("Bereit").is_none());
@@ -1560,7 +1567,11 @@ mod tests {
             self.time += 0.05;
             let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size.into())), time: Some(self.time), events, focused: true, ..Default::default() };
             let app = &mut self.app;
-            let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let mut frame = eframe::Frame::_new_kittest();
+                eframe::App::logic(app, ui.ctx(), &mut frame);
+                eframe::App::ui(app, ui, &mut frame);
+            });
             out.textures_delta.clear();
         }
 

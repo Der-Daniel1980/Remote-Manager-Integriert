@@ -47,6 +47,8 @@ struct SyncState {
     busy: bool,
     due: Option<Instant>,
     last: Option<Instant>,
+    /// Die Datei dort liegt sicher unter dem aktuellen Schlüssel
+    key_current: bool,
     /// während des laufenden Abgleichs wurde lokal gespeichert
     edits_during: bool,
     status: String,
@@ -203,7 +205,7 @@ impl App {
     fn save(&mut self) {
         if let Some(v) = &self.vault {
             if let Err(e) = v.save() {
-                self.dialogs.push(Dialog::Message { title: "Speichern fehlgeschlagen".into(), text: e.to_string() });
+                self.message("Speichern fehlgeschlagen", e.to_string());
                 return;
             }
             self.mark_pending();
@@ -399,8 +401,16 @@ impl App {
                         s.error = true;
                         return;
                     }
-                    if new_key && rmcore::vault::auto_unlock_enabled(&self.vault_path) {
-                        let _ = v.set_auto_unlock(true);
+                    if new_key {
+                        self.sync.iter_mut().for_each(|s| s.key_current = false);
+                        if rmcore::vault::auto_unlock_enabled(&self.vault_path) {
+                            let _ = v.set_auto_unlock(true);
+                        }
+                    }
+                    self.sync[idx(c)].key_current = true;
+                    let (nc, od) = (self.nc.is_some(), self.od.is_some());
+                    if Cloud::ALL.iter().all(|c| self.sync[idx(*c)].key_current || !(match c { Cloud::Nextcloud => nc, Cloud::OneDrive => od })) {
+                        v.forget_previous();
                     }
                 }
                 let edits = self.sync[idx(c)].edits_during;
@@ -567,10 +577,10 @@ impl App {
                     }
                     ui.add_space(8.0);
                     let edit = egui::TextEdit::singleline(&mut self.lock.pw).password(true).hint_text("Master-Passwort").desired_width(inner).margin(egui::Margin::symmetric(12, 9));
-                    let r = if self.dialogs.is_empty() { focused_field(ui, edit) } else { ui.add(edit) };
+                    let r = if self.dialogs.is_empty() { focused_field(ui, edit) } else { ui.add(edit) }.secret();
                     submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if create {
-                        let r2 = ui.add(egui::TextEdit::singleline(&mut self.lock.pw2).password(true).hint_text("Wiederholen").desired_width(inner).margin(egui::Margin::symmetric(12, 9)));
+                        let r2 = ui.add(egui::TextEdit::singleline(&mut self.lock.pw2).password(true).hint_text("Wiederholen").desired_width(inner).margin(egui::Margin::symmetric(12, 9))).secret();
                         submit = r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     }
                     ui.add_space(2.0);
@@ -1545,12 +1555,18 @@ impl App {
     fn lock_vault(&mut self) {
         self.pm_forget_all();
         self.clear_pending_clipboard();
-        self.save();
+        let unsaved = self.vault.as_ref().and_then(|v| v.save().err());
+        if unsaved.is_none() {
+            self.mark_pending();
+        }
         for c in Cloud::ALL {
             self.reset_sync(c);
         }
         self.vault = None;
         self.dialogs.clear();
+        if let Some(e) = unsaved {
+            self.message("Speichern fehlgeschlagen", format!("Der Tresor ist gesperrt, aber die letzten Änderungen ließen sich nicht speichern:\n\n{e}"));
+        }
         self.selected.clear();
         self.pending_connect.clear();
         self.status.clear();
@@ -1840,6 +1856,7 @@ impl App {
                 self.dialogs.pop();
                 match r {
                     Ok(()) => {
+                        self.sync.iter_mut().for_each(|s| s.key_current = false);
                         // die Datei bei den Abgleichszielen sofort unter das neue Passwort bringen
                         self.mark_pending();
                         self.message("Master-Passwort", "Master-Passwort geändert.");
@@ -2018,6 +2035,35 @@ fn last_used(c: &Connection) -> (String, String) {
 }
 
 impl eframe::App for App {
+    /// Läuft auch bei minimiertem Fenster weiter – die Zwischenablage muss auch dann geleert werden
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Status(s) => self.status = s,
+                Msg::Error(e) => self.message("Start fehlgeschlagen", e),
+                // inzwischen gesperrt: nichts mehr über dem Sperrbildschirm fragen
+                Msg::Ask(_) if self.vault.is_none() => {}
+                Msg::Ask(ask) => self.dialogs.push(Dialog::RdpAsk(Box::new(RdpAsk::new(*ask)))),
+            }
+        }
+        while let Ok(m) = self.pm_rx.try_recv() {
+            self.on_pm(m);
+        }
+        if let Some((at, _)) = &self.clear_clipboard_at {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.clear_pending_clipboard();
+                self.status.clear();
+            } else {
+                // genau einmal zum Ablaufzeitpunkt aufwachen
+                ctx.request_repaint_after(left);
+            }
+        }
+        self.reload_tick(ctx);
+        self.sync_tick(ctx);
+        self.share_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Windows: Weicht Hell/Dunkel vom System ab, stellt egui den Fensterrahmen beim Start um. Neu gezeichnet wird er dabei nur,
@@ -2033,35 +2079,6 @@ impl eframe::App for App {
             self.min_size_zoom = ctx.zoom_factor();
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_SIZE.into()));
         }
-        while let Ok(m) = self.rx.try_recv() {
-            match m {
-                Msg::Status(s) => self.status = s,
-                Msg::Error(e) => self.message("Start fehlgeschlagen", e),
-                // inzwischen gesperrt: nichts mehr über dem Sperrbildschirm fragen
-                Msg::Ask(_) if self.vault.is_none() => {}
-                Msg::Ask(ask) => self.dialogs.push(Dialog::RdpAsk(Box::new(RdpAsk::new(*ask)))),
-            }
-        }
-        while let Ok(m) = self.pm_rx.try_recv() {
-            self.on_pm(m);
-        }
-        if let Some((at, pw)) = self.clear_clipboard_at.clone() {
-            if Instant::now() >= at {
-                self.clear_clipboard_at = None;
-                if let Some(cb) = self.clipboard() {
-                    if cb.get_text().ok().as_deref() == Some(pw.as_str()) {
-                        let _ = cb.clear();
-                    }
-                }
-                self.status.clear();
-            } else {
-                // genau einmal zum Ablaufzeitpunkt aufwachen
-                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-            }
-        }
-        self.reload_tick(&ctx);
-        self.sync_tick(&ctx);
-        self.share_tick(&ctx);
         if self.vault.is_none() {
             self.lock_screen(ui);
             // Dialoge ohne Tresor (Nextcloud/OneDrive laden, Meldungen)
@@ -2126,6 +2143,7 @@ mod gallery {
     impl eframe::App for Gallery {
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
             self.frame += 1;
+            self.app.logic(ui.ctx(), frame);
             self.app.ui(ui, frame);
             let last = self.script.last().map(|(at, _)| *at).unwrap_or(0);
             if last >= self.frame || self.out.is_some() {

@@ -80,7 +80,7 @@ ringbuf = "0.3"
 x11rb = { version = "0.13", features = ["xfixes"] } # welches Fenster vorn ist (ersatz/viewer.rs), Mauszeiger (ersatz/host_linux.rs)
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["winuser", "processthreadsapi", "winbase", "wingdi", "winnt", "errhandlingapi", "handleapi", "securitybaseapi", "windef", "minwindef", "ntdef"] }
+winapi = { version = "0.3", features = ["fileapi", "winuser", "processthreadsapi", "winbase", "wingdi", "winnt", "errhandlingapi", "handleapi", "securitybaseapi", "windef", "minwindef", "ntdef"] }
 windows = { version = "0.61", features = ["Win32", "Win32_Foundation"] }
 
 [lints.rust]
