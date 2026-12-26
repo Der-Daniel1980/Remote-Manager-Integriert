@@ -5,6 +5,7 @@
 use super::kiblick::Zusehen;
 use super::view::{NavIcon, nav_row};
 use super::*;
+use rmcore::ki::eintrag::{Lage, Orte, Soll};
 use rmcore::ki::freigaben::{Freigaben, possible};
 use rmcore::ki::hub::{Ansicht, Geraet, Hub, Zustand};
 use rmcore::ki::kanal::{Kanal, Ort};
@@ -31,6 +32,8 @@ pub(super) struct Ki {
     titled: &'static str,
     /// offene Fenster „Zusehen“
     watching: Vec<Zusehen>,
+    /// Dateien, in denen Claude seine MCP-Server stehen hat
+    entries: Orte,
 }
 
 #[derive(Default)]
@@ -47,6 +50,9 @@ struct Eingabe {
     place: Option<((i32, usize), Instant)>,
 }
 
+/// So oft sieht der offene Dialog nach, ob der Eintrag in Claude noch stimmt
+const LOOK: Duration = Duration::from_secs(3);
+
 /// Was in Seitenleiste, Fragen oder Dialog ausgelöst wurde
 enum Act {
     /// Gruppe und was davon erlaubt ist; der Rest ist abgelehnt
@@ -62,7 +68,8 @@ impl Ki {
     pub(super) fn new(dir: PathBuf, vault: &Path, notify: rmcore::launch::Notify) -> Ki {
         let log = Protokoll::new(dir.join("claude-protokoll.txt"));
         let ort = if cfg!(test) { Ort::within(&dir, &dir, vault) } else { Ort::of(vault) };
-        Ki { dir, ort, hub: Hub::new(log, move || notify()), rights: None, kanal: None, typed: HashMap::new(), called: None, titled: "", watching: Vec::new() }
+        let entries = if cfg!(test) { Orte::within(&dir) } else { Orte::of_user() };
+        Ki { dir, ort, hub: Hub::new(log, move || notify()), rights: None, kanal: None, typed: HashMap::new(), called: None, titled: "", watching: Vec::new(), entries }
     }
 
     fn on(&self) -> bool {
@@ -353,14 +360,23 @@ impl App {
     // ---------------- Dialog ----------------
 
     pub(super) fn ki_dialog(&mut self, ctx: &egui::Context) {
+        let cli = rmcore::paths::sibling_exe("remote-manager-integriert-cli");
+        let vault = (self.vault_path != rmcore::paths::default_vault()).then(|| self.vault_path.clone());
+        let soll = Soll::new(&cli, vault.as_deref());
         let Some(Dialog::Ki(d)) = self.dialogs.last_mut() else { return };
+        if d.entered.is_none_or(|(at, ..)| at.elapsed() >= LOOK) {
+            let (code, app) = soll.as_ref().map_or((Lage::Missing, Lage::Missing), |s| (self.ki.entries.code(s), self.ki.entries.desktop(s)));
+            d.entered = Some((Instant::now(), code, app));
+        }
+        ctx.request_repaint_after(LOOK);
+        let (_, in_code, in_app) = d.entered.expect("eben gesetzt");
         let mut filter = std::mem::take(&mut d.filter);
         let (Some(v), Some(rights)) = (&self.vault, &self.ki.rights) else { return };
         let first = d.first.get_or_insert_with(|| v.data.visible().filter(|c| rights.allows(c)).map(|c| c.id.clone()).collect());
         let mut list: Vec<(Connection, bool)> = v.data.visible().filter(|c| possible(c)).map(|c| (c.clone(), rights.allows(c))).collect();
         list.sort_by_key(|(c, _)| (!first.contains(&c.id), c.group.to_lowercase(), c.name.to_lowercase()));
         let (mut on, clients) = (rights.on(), self.ki.hub.clients());
-        let (mut close, mut copy, mut open_log, mut turned, mut changed) = (false, false, false, false, None);
+        let (mut close, mut copy, mut enter, mut open_log, mut turned, mut changed) = (false, false, false, false, false, None);
         crate::dialogs::modal(ctx, "claude", 620.0, "Claude-Zugriff", |ui| {
             ui.horizontal(|ui| {
                 turned = switch(ui, &mut on, "Zugriff für Claude erlauben").aid("swClaude").changed();
@@ -375,7 +391,7 @@ impl App {
             search_field(ui, &mut filter, "Geräte suchen", ui.available_width()).aid("txtClaudeFilter");
             ui.add_space(4.0);
             let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-            let height = (ui.available_height() - 190.0).clamp(80.0, 300.0);
+            let height = (ui.available_height() - 290.0).clamp(80.0, 300.0);
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 let mut any = false;
                 for (c, allowed) in &list {
@@ -398,10 +414,18 @@ impl App {
                 }
             });
             hint(ui, "SSH-Verbindungen gibt es hier nicht. Freigaben gelten nur auf diesem PC. Ändert sich die Adresse einer Verbindung, ist ihre Freigabe weg.");
+            ui.add_space(8.0);
+            field_label(ui, "Eintrag in Claude");
+            entry_row(ui, "Claude Code", in_code, "lblClaudeCode", |ui| {
+                copy = ui.button("Eintrag für Claude kopieren").aid("btnClaudeCopy").on_hover_text("Befehl, der diesen Zugang einmalig in Claude Code einträgt").clicked();
+            });
+            entry_row(ui, "Claude-Desktop-App", in_app, "lblClaudeDesktop", |ui| {
+                let b = ui.add_enabled(in_app != Lage::Entered, egui::Button::new("In Claude-Desktop-App eintragen")).aid("btnClaudeDesktop");
+                enter = b.on_hover_text("Ergänzt diesen Zugang in der Einstellungsdatei der App. Vorher wird sie gesichert, andere Einträge bleiben unverändert").clicked();
+            });
             footer(ui, |ui| {
                 close = primary_button(ui, "Schließen").aid("btnClose").clicked() || crate::dialogs::escape_pressed(ctx);
                 open_log = ui.button("Protokoll öffnen").aid("btnClaudeLog").on_hover_text("Was Claude wann an welchem Gerät getan hat").clicked();
-                copy = ui.button("Eintrag für Claude kopieren").aid("btnClaudeCopy").on_hover_text("Befehl, der diesen Zugang einmalig in Claude Code einträgt").clicked();
             });
         });
         if let Some(Dialog::Ki(d)) = self.dialogs.last_mut() {
@@ -416,9 +440,24 @@ impl App {
             }
         }
         if copy {
-            let line = claude_command(&rmcore::paths::sibling_exe("remote-manager-integriert-cli"), (self.vault_path != rmcore::paths::default_vault()).then_some(&self.vault_path));
+            let line = claude_command(&cli, vault.as_ref());
             self.copy_plain(&line);
             self.status = "Befehl kopiert – einmal im Terminal ausführen, dann Claude Code neu starten".into();
+        }
+        if enter {
+            if let Some(Dialog::Ki(d)) = self.dialogs.last_mut() {
+                d.entered = None;
+            }
+            match soll.and_then(|s| self.ki.entries.enter_desktop(&s)) {
+                Ok(saved) => {
+                    let mut text = "Der Remote Manager ist eingetragen.\n\nBeende jetzt die Claude-Desktop-App komplett und starte sie neu. Das Schließen des Fensters genügt nicht: Sie läuft neben der Uhr weiter und lässt sich dort beenden.".to_string();
+                    for p in saved {
+                        text += &format!("\n\nSicherung der bisherigen Datei:\n{}", p.display());
+                    }
+                    self.message("Claude-Desktop-App", text);
+                }
+                Err(e) => self.message("Claude-Desktop-App", format!("Der Eintrag wurde nicht vorgenommen.\n\n{e}")),
+            }
         }
         if open_log {
             let path = self.ki.hub.log_path().to_path_buf();
@@ -435,6 +474,22 @@ impl App {
             self.dialogs.retain(|d| !matches!(d, Dialog::Ki(_)));
         }
     }
+}
+
+/// Zeile mit Programm, Stand des Eintrags und Schaltfläche
+fn entry_row(ui: &mut egui::Ui, name: &str, state: Lage, aid: &str, button: impl FnOnce(&mut egui::Ui)) {
+    let (text, color) = match state {
+        Lage::Entered => ("eingetragen", ok_color(ui)),
+        Lage::Missing => ("nicht eingetragen", muted(ui)),
+        Lage::Other => ("anderer Eintrag vorhanden", err_color(ui)),
+        Lage::Broken => ("Datei nicht lesbar", err_color(ui)),
+        Lage::Absent => ("nicht gefunden", muted(ui)),
+    };
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ui.label(RichText::new(format!("· {text}")).color(color)).aid(aid);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
+    });
 }
 
 /// Eintrag in Claude Code, für alle Projekte dieses Benutzers
@@ -712,6 +767,8 @@ pub struct KiDialog {
     filter: String,
     /// beim Öffnen freigegeben: steht oben, und beim Anklicken springt nichts unter der Maus weg
     first: Option<HashSet<String>>,
+    /// zuletzt nachgesehen: Eintrag in Claude Code und in der Desktop-App
+    entered: Option<(Instant, Lage, Lage)>,
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 //! startet je Sitzung einen Prozess ohne Fenster ([`leitung`]).
 
 pub mod aktion;
+pub mod eintrag;
 pub mod freigaben;
 pub mod hub;
 pub mod kanal;

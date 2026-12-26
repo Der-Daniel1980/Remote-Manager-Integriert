@@ -1384,6 +1384,56 @@ mod tests {
         assert!(ui.find_text("ID 123 456 789").is_none());
     }
 
+    /// Claude-Desktop-App: eintragen mit Sicherung, Hinweis auf den Neustart, bei kaputter Datei nur eine Meldung
+    #[test]
+    fn enter_in_claude_desktop() {
+        const BUTTON: &str = "In Claude-Desktop-App eintragen";
+        const MISSING: &str = "· nicht eingetragen";
+        let mut ui = Ui::new();
+        if !fassung::CLAUDE {
+            return;
+        }
+        let app = ui.dir.join("Roaming").join("Claude");
+        let file = app.join("claude_desktop_config.json");
+        let press = |ui: &mut Ui| {
+            ui.app.dialogs.clear();
+            ui.app.dialogs.push(Dialog::Ki(Box::default()));
+            ui.frames(3);
+            ui.click_text(BUTTON);
+            let Some(Dialog::Message { text, .. }) = ui.app.dialogs.pop_if(|d| matches!(d, Dialog::Message { .. })) else { return None };
+            ui.frames(2);
+            Some(text)
+        };
+        assert!(press(&mut ui).unwrap().contains("nicht gefunden"));
+        assert_eq!(ui.all_text("· nicht gefunden").len(), 2);
+
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(&file, "{\"mcpServers\":{\"b\":{}},}").unwrap();
+        assert!(press(&mut ui).unwrap().contains("kein gültiges JSON (Zeile 1, Spalte"));
+        assert!(ui.find_text("· Datei nicht lesbar").is_some());
+
+        std::fs::write(&file, "{\"mcpServers\":{\"b\":{}}}").unwrap();
+        // geht zwischen Nachsehen und Klick etwas kaputt, sagt es die Meldung
+        ui.app.dialogs.clear();
+        ui.app.dialogs.push(Dialog::Ki(Box::default()));
+        ui.frames(3);
+        assert!(ui.find_text(MISSING).is_some());
+        std::fs::write(&file, "{").unwrap();
+        ui.click_text(BUTTON);
+        assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Message { text, .. }) if text.contains("nicht vorgenommen") && text.contains("kein gültiges JSON")));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+
+        std::fs::write(&file, "{\"mcpServers\":{\"b\":{}}}").unwrap();
+        let told = press(&mut ui).expect("Meldung");
+        assert!(told.contains("starte sie neu") && told.contains("Sicherung"), "{told}");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let (vault, entry) = (ui.app.vault_path.to_str().unwrap().to_string(), &v["mcpServers"]["remote-manager"]);
+        assert!(v["mcpServers"]["b"].is_object() && entry["command"].as_str().unwrap().contains("remote-manager-integriert-cli"));
+        assert_eq!(entry["args"], serde_json::json!(["--vault", vault, "mcp"]));
+        assert!(ui.find_text("· eingetragen").is_some(), "der Dialog dahinter zeigt es gleich");
+        assert_eq!(press(&mut ui), None, "schon eingetragen");
+    }
+
     /// Claude-Zugriff: anfangs aus, freigegeben wird je Gerät, gefragt wird im Fenster, und Enter stimmt nichts zu
     #[test]
     fn claude_asks_first() {

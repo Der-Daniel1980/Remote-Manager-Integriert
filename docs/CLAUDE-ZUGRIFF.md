@@ -13,22 +13,37 @@ In der Fassung ohne RustDesk ([MODULE.md](MODULE.md)) geht dasselbe nur mit RDP-
 
 1. Remote Manager starten und entsperren, links unten **Claude-Zugriff** öffnen.
 2. **Zugriff für Claude erlauben** einschalten (anfangs aus) und die Geräte anhaken, die Claude benutzen darf.
-3. **Eintrag für Claude kopieren** und den Befehl einmal im Terminal ausführen. Er trägt den MCP-Server in Claude Code ein:
+3. Unter **Eintrag in Claude** den Remote Manager als MCP-Server eintragen. Claude Code und die Claude-Desktop-App haben getrennte Einträge;
+   daneben steht, ob es ihn schon gibt.
+   - **Claude-Desktop-App:** **In Claude-Desktop-App eintragen** anklicken. Danach die App **komplett beenden und neu starten**. Das Fenster zu schließen
+     genügt nicht, die App läuft neben der Uhr weiter und lässt sich dort beenden.
+   - **Claude Code:** **Eintrag für Claude kopieren**, den Befehl einmal im Terminal ausführen und Claude Code neu starten:
 
-   ```
-   claude mcp add --scope user remote-manager '--' '<Ordner>\remote-manager-integriert-cli.exe' mcp
-   ```
+     ```
+     claude mcp add --scope user remote-manager '--' '<Ordner>\remote-manager-integriert-cli.exe' mcp
+     ```
+4. Danach genügt zum Beispiel: „Sieh auf dem Testserver nach, warum der Dienst nicht startet.“
 
-   Für andere MCP-Programme (z. B. `claude_desktop_config.json`) derselbe Befehl als Eintrag:
+Fehlt der Eintrag, kann Claude nur dein Fenster des Remote Managers ansehen und will dafür die Steuerung dieses PCs. Über das Sitzungsfenster lässt sich ein
+Gerät so nicht zuverlässig bedienen: Klicks, die über die Bedienhilfen kommen, gibt es absichtlich nicht an das Gerät weiter.
 
-   ```json
-   { "mcpServers": { "remote-manager": { "command": "<Ordner>\\remote-manager-integriert-cli.exe", "args": ["mcp"] } } }
-   ```
+**Was der Knopf schreibt.** Er ergänzt `mcpServers.remote-manager` in `claude_desktop_config.json`, wie von Hand:
 
-   Liegt der Tresor nicht am üblichen Ort, stehen vor `mcp` noch `--vault` und der Pfad.
-4. Claude Code neu starten. Danach genügt zum Beispiel: „Sieh auf dem Testserver nach, warum der Dienst nicht startet.“
+```json
+{ "mcpServers": { "remote-manager": { "command": "<Ordner>\\remote-manager-integriert-cli.exe", "args": ["mcp"] } } }
+```
 
-Zum Entfernen: `claude mcp remove --scope user remote-manager`, dazu den Schalter ausschalten.
+- Liegt der Tresor nicht am üblichen Ort, stehen vor `mcp` noch `--vault` und der Pfad. Zeigt ein vorhandener Eintrag auf ein anderes Programm oder einen
+  anderen Tresor („anderer Eintrag vorhanden“), ersetzt ihn der Knopf.
+- Unter Windows gibt es zwei Orte: `%APPDATA%\Claude\` und bei der Store-Fassung `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`. Geschrieben
+  wird überall, wo es den Ordner gibt; führen beide Wege zu derselben Datei, nur einmal. Unter Linux ist es `~/.config/Claude/`.
+- Vorher entsteht daneben eine Sicherung (`claude_desktop_config.json.sicherung-<Zeit>`). Sie enthält wie das Original auch die Einträge und Schlüssel anderer
+  MCP-Server und wird nicht von selbst gelöscht. Alles andere in der Datei bleibt Zeichen für Zeichen stehen.
+- Ist eine der Dateien kein gültiges JSON, wird keine geändert, und das Fenster nennt Datei, Zeile und Spalte.
+- An Schalter, Freigaben und Rückfragen ändert der Eintrag nichts.
+
+Zum Entfernen: in Claude Code `claude mcp remove --scope user remote-manager`, in der Desktop-App den Eintrag aus der Datei löschen (Einstellungen → Entwickler),
+dazu den Schalter ausschalten.
 
 ## 2. Ablauf
 
@@ -151,7 +166,8 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
   Text in gewöhnlichen Fenstern und Tastendrücke in einem Fenster von PowerShell 5.1; über RustDesk 1.5.5 als Dienst (ebenfalls Version 0.11.0): Bild samt
   Anmeldebildschirm, Maus, Tastatur, Text mit Umlauten, Terminal mit PowerShell 5.1 und Dateien in beide Richtungen mit gleichen Prüfsummen. **Dort noch nicht
   geprüft** ist alles, was mit 0.12.0 neu ist: das Tippen über RDP mit Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste, „Zusehen“, die
-  gemeinsame Rückfrage und das Kennwort aus dem Tresor. Die Änderungen in 0.12.1 sind bisher nur mit den automatischen Tests geprüft.
+  gemeinsame Rückfrage und das Kennwort aus dem Tresor. Die Änderungen in 0.12.1 sind bisher nur mit den automatischen Tests geprüft,
+  ebenso der Knopf für die Claude-Desktop-App aus 0.12.2 (Tests unter Linux und Windows, noch nicht mit der App selbst).
 
 ## 6. Aufbau
 
@@ -173,6 +189,7 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 | `src/ki/mcp.rs` | MCP-Protokoll und Werkzeugliste, Fassung 2026-07-28 und die älteren mit `initialize` |
 | `src/ki/kanal.rs` | Kanal zum Hauptprogramm |
 | `src/ki/hub.rs` | Schaltstelle: prüft jeden Aufruf, hält Sitzungen und Fragen |
+| `src/ki/eintrag.rs` | Eintrag in Claude Code nachsehen, in der Claude-Desktop-App schreiben |
 | `src/ki/freigaben.rs`, `src/ki/protokoll.rs` | unterschriebene Freigaben, Protokoll |
 | `src/ki/aktion.rs`, `src/ki/tasten.rs` | Angaben der Werkzeuge prüfen, nötiges Recht, Text fürs Protokoll |
 | `src/ki/leitung.rs` | Nachrichten zwischen Hauptprogramm und Sitzungsprozess |
@@ -180,8 +197,8 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 | `src/kiui.rs`, `src/kiblick.rs` | Seitenleiste, Dialog, Fragen, Anzeige; Fenster „Zusehen“ |
 | `kern/ersatz/viewer_hintergrund.rs` | RustDesk-Sitzung ohne Fenster und ohne Zugriff auf Tastatur und Zwischenablage dieses PCs |
 
-AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `btnClaudeCopy`,
-`btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`,
+AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `lblClaudeCode`, `btnClaudeCopy`,
+`lblClaudeDesktop`, `btnClaudeDesktop`, `btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`,
 bei mehreren zusammen `chkClaudeScreen`, `chkClaudeScreenView`, `chkClaudeTerminal`, `chkClaudeFiles`, `chkClaudeFilesView`; laufend `lblClaudeRunning`,
 `lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `lblClaudeKey`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
 „Zusehen“ ist für Bedienhilfen und Screenreader leer, weil die Fensterbibliothek sie nur im Hauptfenster anbietet. Beenden geht dort

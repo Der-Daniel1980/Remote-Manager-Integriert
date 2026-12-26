@@ -2322,6 +2322,7 @@ mod gallery {
                         "devices" => app.open_devices(&cc.egui_ctx),
                         "takeover" => app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::new(true, Some("C:/Demo/RemoteManager/vault.rmv".into()))))),
                         "defaults" => app.dialogs.push(Dialog::Defaults(Box::new(DefaultsEditor::new(&data)))),
+                        "claude" => app.dialogs.push(Dialog::Ki(Box::default())),
                         "onedrive" => app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(false, None)))),
                         "nextcloud" => app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(false)))),
                         "confirm" => app.dialogs.push(Dialog::Confirm { text: "„DC01 – Domänencontroller“ löschen?\n\nZugangsdaten bleiben erhalten.".into(), action: Action::DeleteConnections(Vec::new()) }),
