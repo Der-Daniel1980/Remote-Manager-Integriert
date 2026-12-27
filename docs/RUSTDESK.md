@@ -116,6 +116,23 @@ sich jemand aus den für ihn sichtbaren Gruppen mit dem RustDesk-Client angemeld
 - Wer Art oder ID einer übernommenen Verbindung ändert, löst sie vom Server.
 - Gelöscht wird nie etwas. Nennt der Server ein Gerät nicht mehr, steht das nur in der Meldung.
 
+### 3.4 Online oder zuletzt online
+Liste, Detailbereich und Geräteliste zeigen, ob ein Gerät gerade am Server angemeldet ist, sonst, wann es sich zuletzt gemeldet hat (`src/rdonline.rs`,
+`src/online.rs`).
+
+| Angabe | Quelle |
+|---|---|
+| online / offline | ID-Server aus „Einstellungen → RustDesk“, alle 30 Sekunden: `OnlineRequest` mit den IDs über TCP an den Port unter dem des ID-Servers (üblich 21115), so fragt auch RustDesk selbst. Angemeldet heißt: in den letzten 30 Sekunden gemeldet |
+| zuletzt online | `last_online` der Geräteliste (§3.2), nur wenn ein Gerät offline ist und der Zugang eingerichtet ist, höchstens alle 10 Minuten. War das Gerät hier später noch online, zählt dieser Zeitpunkt; er ist bis zum Sperren oder Beenden bekannt |
+
+- **Unbekannt ist nicht offline:** Antwortet der ID-Server nicht, ist die Antwort beschädigt oder älter als 90 Sekunden, steht dort nichts. Dasselbe gilt für
+  IP-Adressen und `ID@Server`, die der eigene Server nicht kennt. Eine RustDesk-ID, die es dort nicht gibt (z. B. ein Tippfehler),
+  meldet er allerdings wie ein ausgeschaltetes Gerät: Sie erscheint als offline.
+- Gefragt wird nur bei entsperrtem Tresor und nicht, solange das Fenster minimiert ist, und nie bei den öffentlichen RustDesk-Servern. Gespeichert wird nichts.
+- Diese Abfrage kennt bei RustDesk weder Anmeldung noch Verschlüsselung. Wer im Netz mitliest, sieht die IDs, und wer die Antwort fälscht, kann die
+  Anzeige verfälschen. Sie ist deshalb nur ein Hinweis: „Verbinden“ geht immer, geprüft wird das Gerät erst dort.
+- Zeiten vor 2020 und in der Zukunft zählen als unbekannt. Der sctgdesk-server nennt den 16.11.2011, solange sich ein Gerät noch nie gemeldet hat.
+
 ## 4. Tests
 
 - `tools/mock_rustdesk.py`: Simulator mit Token-Prüfung, kleinen Seiten, fehlenden Rechten, alten Versionen, Fehlertexten, die das Token
@@ -124,11 +141,12 @@ sich jemand aus den für ihn sichtbaren Gruppen mit dem RustDesk-Client angemeld
 - `tests/rustdesk.rs`: Bibliothek und Kommandozeile gegen den Simulator; Start mit einem Platzhalterprogramm, das seine Argumente
   aufschreibt.
 
+- `online_live` in `src/rdonline.rs` (von Hand): Online-Abfrage gegen einen echten ID-Server, z. B. den aus `kern/test`.
 - `free_server_live` in `tests/rustdesk.rs` (von Hand): Anmeldung und Listen gegen einen echten sctgdesk-server auf dem eigenen Rechner.
 
 Am 22.12.2026 geprüft gegen den sctgdesk-server, Quellstand `fe914ab`, auf dem eigenen Rechner: Anmeldung im Browser über einen nachgestellten
 OpenID-Connect-Dienst, Anmeldung mit Kennwort, falsches Kennwort und Token, Geräteliste, eigenes und geteiltes Adressbuch.
 
 **Nicht geprüft** (Stand 22.12.2026) sind ein echtes Keycloak, ältere Fassungen des sctgdesk-servers und die API eines echten Servers Pro. Dessen Dokumentation lässt offen: die größte erlaubte
-Seitengröße, den Inhalt von 401-/403-Antworten, ob es einen Online-Status gibt (das Programm zeigt nur „zuletzt gemeldet“) und
+Seitengröße, den Inhalt von 401-/403-Antworten, ob sie selbst einen Online-Status liefert (das Programm fragt dafür den ID-Server) und
 welche geteilten Adressbücher ein Token sieht.

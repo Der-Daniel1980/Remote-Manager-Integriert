@@ -21,6 +21,7 @@ pub mod platform;
 pub mod pm;
 pub mod rdp;
 pub mod remote;
+pub mod rdonline;
 pub mod rdserver;
 pub mod rustdesk;
 pub mod secrets;

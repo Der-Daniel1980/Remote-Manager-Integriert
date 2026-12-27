@@ -127,8 +127,12 @@ impl Device {
 
     /// Zuletzt gemeldet, in Ortszeit
     pub fn last_online_display(&self) -> String {
+        self.last_online_at().map(|t| t.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default()
+    }
+
+    pub fn last_online_at(&self) -> Option<chrono::DateTime<chrono::Local>> {
         let t = ts(&self.last_online);
-        chrono::DateTime::from_timestamp_micros(t).filter(|_| t != i64::MIN).map(|d| d.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default()
+        chrono::DateTime::from_timestamp_micros(t).filter(|_| t != i64::MIN).map(|d| d.with_timezone(&chrono::Local))
     }
 }
 
@@ -225,6 +229,15 @@ fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
 }
 
+/// Zeitangabe der letzten Meldung. Der sctgdesk-server trennt Datum und Uhrzeit mit einem Leerzeichen und nennt bei Geräten, die
+/// sich nie gemeldet haben, den 16.11.2011. Vor 2020 gab es RustDesk nicht: Solche Angaben zählen als unbekannt,
+/// ebenso Zeiten in der Zukunft (bis auf einen Tag für eine falsche Uhr).
+fn last_report(s: &str) -> String {
+    let s = s.replacen(' ', "T", 1);
+    let latest = (chrono::Utc::now() + chrono::TimeDelta::days(1)).timestamp_micros();
+    if (ts("2020-01-01T00:00:00")..=latest).contains(&ts(&s)) { s } else { String::new() }
+}
+
 fn device_of(v: &Value) -> Option<Device> {
     let id = clean_rustdesk_id(&text(v, "id"));
     // was sich nicht verbinden ließe (oder eine Option einschleusen könnte), wird gar nicht erst angeboten
@@ -244,8 +257,7 @@ fn device_of(v: &Value) -> Option<Device> {
         os: text(&info, "os").split(" / ").take(2).last().unwrap_or_default().trim().to_string(),
         notes,
         group: text(v, "device_group_name"),
-        // der sctgdesk-server trennt Datum und Uhrzeit mit einem Leerzeichen
-        last_online: text(v, "last_online").replacen(' ', "T", 1),
+        last_online: last_report(&text(v, "last_online")),
         ..Default::default()
     })
 }
@@ -306,6 +318,25 @@ fn combine(list: Vec<Device>) -> Vec<Device> {
     out
 }
 
+/// Geräteliste ohne Adressbücher, dazu der Text, den der Server bei deren Abfrage verlangt.
+/// Der sctgdesk-server kennt `/api/devices` nicht. Bei ihm heißt die Abfrage anders, und Adressbücher gibt er nur auf POST heraus.
+fn device_list(server: &Server) -> (Result<Vec<Value>, ApiError>, Option<&'static str>) {
+    let devices = pages(server, None, "/api/devices", "");
+    if devices.as_ref().is_err_and(|e| e.status == 404) {
+        match pages(server, None, "/api/peers", "") {
+            Err(e) if e.status == 404 => {}
+            other => return (other, Some("{}")),
+        }
+    }
+    (devices, None)
+}
+
+/// Wann sich die Geräte zuletzt gemeldet haben, soweit bekannt (blockiert)
+pub fn last_online(server: &Server) -> Result<HashMap<String, chrono::DateTime<chrono::Local>>, String> {
+    let list = device_list(server).0.map_err(|e| e.text)?;
+    Ok(list.iter().filter_map(device_of).filter_map(|d| Some((d.last_online_at()?, d.id))).map(|(t, id)| (id, t)).collect())
+}
+
 /// Geräteliste und Adressbücher lesen (blockiert – im Hintergrund aufrufen). Fehlt nur einem Teil die Berechtigung, steht das
 /// in `warnings`; ein Fehler ist es erst, wenn gar nichts gelesen werden konnte.
 pub fn fetch(server: &Server) -> Result<Listing, String> {
@@ -314,15 +345,7 @@ pub fn fetch(server: &Server) -> Result<Listing, String> {
     let mut read_something = false;
     let mut first_error = None;
 
-    let mut devices = pages(server, None, "/api/devices", "");
-    // Der sctgdesk-server kennt diese Abfrage nicht. Bei ihm heißt sie anders, und Adressbücher gibt er nur auf POST heraus.
-    let mut body = None;
-    if devices.as_ref().is_err_and(|e| e.status == 404) {
-        match pages(server, None, "/api/peers", "") {
-            Err(e) if e.status == 404 => {}
-            other => (devices, body) = (other, Some("{}")),
-        }
-    }
+    let (devices, body) = device_list(server);
     match devices {
         Ok(v) => {
             read_something = true;
@@ -691,6 +714,11 @@ mod tests {
         let t = Device { last_online: "2026-05-04T10:20:30.123456789".into(), ..Default::default() };
         assert!(t.last_online_display().starts_with("04.05.2026"), "{}", t.last_online_display());
         assert_eq!(Device::default().last_online_display(), "");
+        // der Vorgabewert des sctgdesk-servers
+        assert_eq!(last_report("2011-11-16 11:55:19"), "");
+        assert_eq!(last_report("2026-12-23 19:07:01"), "2026-12-23T19:07:01");
+        assert_eq!(last_report("9999-12-31 00:00:00"), "");
+        assert_eq!((last_report(""), last_report("gestern")), (String::new(), String::new()));
     }
 
     #[test]

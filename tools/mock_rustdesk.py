@@ -50,7 +50,7 @@ def devices():
         device(4, "100200304", "NB-MESSE", "kim", win, "Außendienst", "Leihgerät"),
         device(5, "100200305", "KIOSK", "kiosk", lin, "Zentrale"),
         device(6, "100200306", "PC-WERKSTATT", "tom", win, "Lager/Werkstatt"),
-        device(7, "100200307", "NB-VERTRIEB", "mia", win, ""),
+        device(7, "100200307", "NB-VERTRIEB", "mia", win, "", "", "2011-11-16T11:55:19"),  # nie gemeldet
         # mit dieser ID ließe sich eine Option einschleusen – der Remote Manager muss sie auslassen
         device(8, "1?password=x", "BOESE", "", win, ""),
     ]

@@ -133,6 +133,9 @@ fn free_server_and_browser_login() {
     assert!(!d.last_online_display().is_empty(), "Zeitangabe mit Leerzeichen: {}", d.last_online);
     assert_eq!(dev(&l, "880001").books, ["Kunden"]);
     assert!(!format!("{l:?}").contains(BAIT));
+    // dieselben Zeiten einzeln; wer sich nie gemeldet hat, fehlt
+    let seen = rdserver::last_online(&Server { url: sim.url.clone(), token: done.token.clone() }).unwrap();
+    assert_eq!((seen.len(), seen.get("100200307"), seen["100200301"]), (6, None, d.last_online_at().unwrap()));
     let calls = sim.calls();
     let reads = ["/api/ab/personal", "/api/ab/shared/profiles?", "/api/ab/peers?ab=", "/api/oidc/auth", "/api/login"];
     assert!(calls.iter().all(|(m, p)| m == "GET" || reads.iter().any(|r| p.starts_with(r))), "{calls:?}");

@@ -2,6 +2,7 @@
 //! Nextcloud und OneDrive im Hintergrund.
 
 use crate::dialogs::*;
+use crate::online::{self, Online};
 use crate::pmui::*;
 use crate::rdpui::RdpAsk;
 use crate::rdui::{DeviceDlg, TakeoverDlg};
@@ -114,6 +115,7 @@ pub struct App {
     /// mstsc bzw. FreeRDP auf diesem Rechner; neu festgestellt, sobald die Auswahl aufgeht
     rdp_system: Option<String>,
     share: share::Share,
+    online: Online,
     ki: kiui::Ki,
     // Passwortmanager (docs/PASSWORTMANAGER.md)
     /// entsperrte Passwortmanager dieser Sitzung (Bitwarden-Sitzungsschlüssel, Passbolt-Passphrase)
@@ -182,6 +184,7 @@ impl App {
             rdp_system: rmcore::rdpsession::system_client(),
             // im Test neben dem Test-Tresor statt in den Einstellungen dieses Rechners
             share: share::Share::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }),
+            online: Online::default(),
             ki: kiui::Ki::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }, &vault_path, app_notify),
             icon: Some(cc.egui_ctx.load_texture("app-icon", icon, egui::TextureOptions::LINEAR)),
             pm_access: HashMap::new(),
@@ -981,6 +984,15 @@ impl App {
         let mut c = Connection::new(kind);
         c.group = self.selected_folder.clone();
         self.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(c, true))));
+    }
+
+    /// Online-Anzeige auffrischen, auch für die offene Geräteliste des Servers
+    fn online_tick(&mut self, ctx: &egui::Context) {
+        let list = self.dialogs.iter_mut().find_map(|d| if let Dialog::Devices(d) = d { Some(d) } else { None });
+        self.online.tick(ctx, self.vault.as_ref().map(|v| &v.data), list.iter().flat_map(|d| d.ids()));
+        if let Some(d) = list {
+            d.states = self.online.all();
+        }
     }
 
     /// Geräteliste vom RustDesk-Server; ist er eingerichtet, wird sie gleich geholt
@@ -2073,14 +2085,7 @@ fn last_used(c: &Connection) -> (String, String) {
     if c.last_used.starts_with("0001") {
         return (String::new(), String::new());
     }
-    let t = t.with_timezone(&chrono::Local);
-    let days = (chrono::Local::now().date_naive() - t.date_naive()).num_days();
-    let short = match days {
-        0 => format!("heute {}", t.format("%H:%M")),
-        1 => format!("gestern {}", t.format("%H:%M")),
-        _ => t.format("%d.%m.%Y").to_string(),
-    };
-    (short, long)
+    (online::short_time(t.with_timezone(&chrono::Local)), long)
 }
 
 impl eframe::App for App {
@@ -2112,6 +2117,7 @@ impl eframe::App for App {
         self.reload_tick(ctx);
         self.sync_tick(ctx);
         self.share_tick(ctx);
+        self.online_tick(ctx);
         self.ki_tick(ctx);
     }
 
@@ -2288,8 +2294,11 @@ mod gallery {
                     use winit::platform::windows::EventLoopBuilderExtWindows;
                     builder.with_any_thread(true);
                 }
-                #[cfg(not(windows))]
-                let _ = builder;
+                #[cfg(target_os = "linux")]
+                {
+                    use winit::platform::x11::EventLoopBuilderExtX11;
+                    builder.with_any_thread(true);
+                }
             })),
             ..Default::default()
         };
@@ -2309,6 +2318,11 @@ mod gallery {
                     let data = v.data.clone();
                     let first = data.connections.iter().find(|c| c.is_rdp()).cloned();
                     let demo = |cloud: Cloud, text: &str| (cloud, text.to_string());
+                    // „100200301,100200302=5“: das erste online, das zweite zuletzt vor 5 Stunden, „=“ ohne Zahl: nie gesehen
+                    let online = var("RM_GALLERY_ONLINE");
+                    let online: Vec<(&str, Option<&str>)> = online.split(',').filter(|s| !s.is_empty()).map(|s| s.split_once('=').map_or((s, None), |(id, h)| (id, Some(h)))).collect();
+                    let hours: Vec<(&str, i64)> = online.iter().filter_map(|(id, h)| Some((*id, h.as_ref()?.parse().ok()?))).collect();
+                    app.online = Online::with(&data, &online.iter().map(|(id, h)| (*id, h.is_none())).collect::<Vec<_>>(), &hours);
                     let mut states: Vec<(Cloud, String)> = Vec::new();
                     match dialog.as_str() {
                         "conn" => app.dialogs.push(Dialog::Connection(Box::new(ConnEditor::new(first.clone().unwrap_or_else(|| Connection::new(RDP)), false)))),

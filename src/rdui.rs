@@ -1,21 +1,22 @@
 //! Dialoge rund um RustDesk: Geräte vom Server übernehmen und abgleichen, Tresor des Remote Managers übernehmen.
 
 use crate::dialogs::{error_line, escape_pressed, modal, NewVault, Outcome};
+use crate::online::Status;
 use crate::widgets::*;
 use eframe::egui::{self, RichText};
 use rmcore::model::*;
 use rmcore::rdserver::{self, Device, Known, Listing};
 use rmcore::takeover;
 use rmcore::vault::Vault;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
 /// Ergebnisfach eines Hintergrundauftrags. Schließt sich der Dialog (auch durch „Sperren“), verfällt das Ergebnis mit ihm.
-type Slot<T> = Arc<Mutex<Option<Result<T, String>>>>;
+pub type Slot<T> = Arc<Mutex<Option<Result<T, String>>>>;
 
-fn in_background<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Slot<T> {
+pub fn in_background<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Slot<T> {
     let slot: Slot<T> = Arc::new(Mutex::new(None));
     let (result, ctx) = (slot.clone(), ctx.clone());
     std::thread::spawn(move || {
@@ -26,7 +27,7 @@ fn in_background<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> 
     slot
 }
 
-fn finished<T>(slot: &mut Option<Slot<T>>) -> Option<Result<T, String>> {
+pub fn finished<T>(slot: &mut Option<Slot<T>>) -> Option<Result<T, String>> {
     let r = slot.as_ref()?.lock().unwrap().take()?;
     *slot = None;
     Some(r)
@@ -51,11 +52,18 @@ pub struct DeviceDlg {
     subfolders: bool,
     /// schon vorhandene ausblenden
     only_new: bool,
+    /// Fehlt ein Gerät, ist nicht bekannt, ob es online ist
+    pub states: HashMap<String, Status>,
 }
 
 impl DeviceDlg {
     pub fn new() -> Self {
-        DeviceDlg { running: None, listing: None, error: String::new(), note: String::new(), search: String::new(), chosen: BTreeSet::new(), folder: FOLDER.into(), subfolders: true, only_new: false }
+        DeviceDlg { running: None, listing: None, error: String::new(), note: String::new(), search: String::new(), chosen: BTreeSet::new(), folder: FOLDER.into(), subfolders: true, only_new: false, states: HashMap::new() }
+    }
+
+    /// Alle geladenen Geräte
+    pub fn ids(&self) -> impl Iterator<Item = String> {
+        self.listing.iter().flat_map(|l| l.devices.iter().map(|d| d.id.clone()))
     }
 
     /// Mit vorgegebenem Ergebnis (Bildschirmfotos und Tests)
@@ -141,7 +149,9 @@ impl DeviceDlg {
                     Some(l) if !shown.is_empty() => {
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, shown.len(), |ui, range| {
                             for i in range {
-                                device_row(ui, &l.devices[shown[i]], known.has(&l.devices[shown[i]]), &mut self.chosen);
+                                let d = &l.devices[shown[i]];
+                                let status = self.states.get(&d.id).map(|s| s.or_seen(d.last_online_at()));
+                                device_row(ui, d, known.has(d), status, &mut self.chosen);
                             }
                         });
                     }
@@ -227,8 +237,8 @@ pub fn configured(data: &VaultData) -> bool {
     !data.rustdesk_server.is_empty() && !data.rustdesk_token.is_empty()
 }
 
-/// Zeile der Geräteliste: Häkchen, Name über ID, Rechner und Benutzer, Gruppe, zuletzt gesehen
-fn device_row(ui: &mut egui::Ui, d: &Device, known: bool, chosen: &mut BTreeSet<String>) {
+/// Zeile der Geräteliste: Häkchen, Name über ID, Rechner und Benutzer, Gruppe, online oder zuletzt gesehen
+fn device_row(ui: &mut egui::Ui, d: &Device, known: bool, status: Option<Status>, chosen: &mut BTreeSet<String>) {
     let p = palette(ui);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW - ui.spacing().item_spacing.y), egui::Sense::click());
     let picked = chosen.contains(&d.id);
@@ -244,14 +254,17 @@ fn device_row(ui: &mut egui::Ui, d: &Device, known: bool, chosen: &mut BTreeSet<
     let y = rect.center().y;
     let small = egui::FontId::new(12.5, egui::FontFamily::Proportional);
     let check = egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0, y), egui::vec2(17.0, 17.0));
+    let tick = |color| {
+        let c = check.center();
+        painter.line(vec![c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.2, 3.0), c + egui::vec2(4.2, -3.4)], egui::Stroke::new(1.8, color));
+    };
     if known {
         // schon vorhanden: nichts anzuhaken
-        painter.circle_filled(check.center(), 3.5, p.ok);
+        tick(p.muted);
     } else {
         painter.rect(check, 4, if picked { p.accent } else { p.input }, egui::Stroke::new(1.0, if picked { p.accent } else { p.border_strong }), egui::StrokeKind::Inside);
         if picked {
-            let c = check.center();
-            painter.line(vec![c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.2, 3.0), c + egui::vec2(4.2, -3.4)], egui::Stroke::new(1.8, p.on_accent));
+            tick(p.on_accent);
         }
     }
     let two = |x: f32, w: f32, top: &str, font: egui::FontId, below: &str| {
@@ -262,16 +275,25 @@ fn device_row(ui: &mut egui::Ui, d: &Device, known: bool, chosen: &mut BTreeSet<
     let (x, w) = (rect.left() + 38.0, rect.width() - 48.0);
     let normal = egui::FontId::new(13.5, egui::FontFamily::Proportional);
     let id = group_digits(&d.id);
-    two(x, w * 0.36 - 8.0, d.name(), egui::FontId::new(14.0, semibold()), &id);
+    two(x, w * 0.34 - 8.0, d.name(), egui::FontId::new(14.0, semibold()), &id);
     let host = if d.host_name.eq_ignore_ascii_case(d.name()) { "" } else { &d.host_name };
     let who = [host, &d.user].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-    two(x + w * 0.36, w * 0.28 - 8.0, if who.is_empty() { "–" } else { &who }, normal.clone(), &d.os);
-    two(x + w * 0.64, w * 0.20 - 8.0, if d.folder().is_empty() { "–" } else { d.folder() }, normal, &d.tags.join(", "));
+    two(x + w * 0.34, w * 0.25 - 8.0, if who.is_empty() { "–" } else { &who }, normal.clone(), &d.os);
+    two(x + w * 0.59, w * 0.15 - 8.0, if d.folder().is_empty() { "–" } else { d.folder() }, normal, &d.tags.join(", "));
     let seen = d.last_online_display();
-    let (text, color) = if known { ("vorhanden", p.ok) } else { (seen.as_str(), p.muted) };
-    let g = fit(&painter, text, small.clone(), color, w * 0.16);
-    painter.galley(egui::pos2(rect.right() - 10.0 - g.size().x, y - g.size().y / 2.0), g, color);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !known, format!("Name: {}; RustDesk-ID: {id}; Gruppe: {}{}", d.name(), d.folder(), if known { "; vorhanden" } else { "" })));
+    let state = status.map(Status::short).unwrap_or_else(|| seen.clone());
+    let lines: Vec<_> = [(state.as_str(), if status == Some(Status::Online) { p.text } else { p.muted }), (if known { "vorhanden" } else { "" }, p.muted)].into_iter().filter(|l| !l.0.is_empty()).collect();
+    let mut top = y - 8.5 * lines.len() as f32;
+    for (text, color) in lines {
+        let g = fit(&painter, text, small.clone(), color, w * 0.26 - 16.0);
+        let left = rect.right() - 10.0 - g.size().x;
+        if let Some(s) = status.filter(|_| text == state) {
+            s.paint(&painter, egui::pos2(left - 10.0, top + 8.5), egui::Color32::TRANSPARENT, p);
+        }
+        painter.galley(egui::pos2(left, top + 8.5 - g.size().y / 2.0), g, color);
+        top += 17.0;
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !known, format!("Name: {}; RustDesk-ID: {id}; Gruppe: {}{}{}", d.name(), d.folder(), if known { "; vorhanden" } else { "" }, status.map(|s| format!("; Status: {}", s.short())).unwrap_or_default())));
     set_item(&r, picked && !known);
     set_aid(&r, &format!("deviceItem:{}", d.id));
     if known {

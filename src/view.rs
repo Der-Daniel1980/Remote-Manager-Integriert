@@ -714,6 +714,11 @@ impl App {
         let painter = ui.painter().clone();
         let y = rect.center().y;
         paint_kind_tile(&painter, egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, y), egui::vec2(36.0, 36.0)), &c.kind, selected, p);
+        let status = self.online.of(c);
+        if let Some(s) = status {
+            let ground = if selected { p.select } else if over { p.row_hover } else { p.surface };
+            s.paint(&painter, egui::pos2(rect.left() + 44.0, y + 16.0), ground, p);
+        }
 
         let small = egui::FontId::new(12.5, egui::FontFamily::Proportional);
         let strong = egui::FontId::new(14.5, semibold());
@@ -756,9 +761,13 @@ impl App {
         two_lines(x, name_end - x - 8.0, (&c.name, strong, p.text), (&c.host_display(), p.muted));
         if wide {
             let (top, below) = if recent && !c.group.is_empty() {
-                (pretty_path(&c.group), String::new())
+                (pretty_path(&c.group), status.map(online::Status::short).unwrap_or_default())
             } else if c.is_rustdesk() {
-                (if data.rustdesk_password(c).is_some() { "Kennwort gespeichert" } else { "fragt nach Kennwort" }.to_string(), String::new())
+                let login = if data.rustdesk_password(c).is_some() { "Kennwort gespeichert" } else { "fragt nach Kennwort" }.to_string();
+                match status {
+                    Some(s) => (s.short(), login),
+                    None => (login, String::new()),
+                }
             } else if c.credential_id == CRED_NONE {
                 ("fragt nach Anmeldung".to_string(), String::new())
             } else if let Some(k) = cred {
@@ -774,7 +783,8 @@ impl App {
         resp.widget_info(|| {
             let login = if data.rustdesk_password(c).is_some() { "Kennwort gespeichert".to_string() } else if c.is_rustdesk() { "nachfragen".to_string() } else if c.credential_id == CRED_NONE { "nachfragen".to_string() } else { cred.map(|x| x.display_name()).unwrap_or_else(|| "keine".into()) };
             let folder = if c.group.is_empty() { "–" } else { c.group.as_str() };
-            let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}", c.name, c.host_display(), c.kind);
+            let status = status.map(|s| format!("; Status: {}", s.short())).unwrap_or_default();
+            let text = format!("Name: {}; Ordner: {folder}; Host: {}; Typ: {}; Anmeldung: {login}{status}", c.name, c.host_display(), c.kind);
             egui::WidgetInfo::labeled(egui::Role::Button, true, text)
         });
         set_item(&resp, selected);
@@ -867,6 +877,9 @@ impl App {
         let (label, copy) = if c.is_rustdesk() { ("RustDesk-ID", "RustDesk-ID kopieren") } else { ("Host", "Host kopieren") };
         if detail(ui, label, &c.host_display(), Some(copy)) {
             act = Some(Act::Menu("copy-host", None));
+        }
+        if let Some(s) = self.online.of(c) {
+            detail(ui, "Status", &s.long(), None);
         }
         match data.resolve_credential(c) {
             _ if data.rustdesk_password(c).is_some() => {
@@ -1868,6 +1881,43 @@ mod tests {
         let ctx = ui.ctx.clone();
         ui.app.open_devices(&ctx);
         assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Devices(d)) if d.note.is_empty()));
+    }
+
+    /// Online-Anzeige in der Liste, im Detailbereich und in der Geräteliste des Servers; ohne Antwort steht dort nichts davon
+    #[test]
+    fn rustdesk_devices_show_whether_they_are_online() {
+        if !fassung::RUSTDESK {
+            return;
+        }
+        let mut ui = Ui::new();
+        for (name, host) in [("Werkstatt", "123456789"), ("Lager", "987654321")] {
+            let mut c = Connection::new(RUSTDESK);
+            (c.name, c.host) = (name.into(), host.into());
+            ui.app.vault.as_mut().unwrap().data.connections.push(c);
+        }
+        ui.frames(2);
+        assert!(ui.find_text("online").is_none() && ui.find_text("offline").is_none());
+        assert_eq!(ui.all_text("fragt nach Kennwort").len(), 2);
+        ui.app.online = Online::with(ui.app.data(), &[("123456789", true), ("987654321", false)], &[]);
+        assert_eq!((ui.all_text("online").len(), ui.all_text("offline").len(), ui.all_text("fragt nach Kennwort").len()), (1, 1, 2));
+        // die Uhrzeit kann beim Test über Mitternacht springen, das Datum von vor drei Tagen nicht
+        ui.app.online = Online::with(ui.app.data(), &[("123456789", true), ("987654321", false)], &[("987654321", 72)]);
+        let day = (chrono::Local::now() - chrono::TimeDelta::hours(72)).format("%d.%m.%Y").to_string();
+        assert!(ui.find_text(&format!("zuletzt online am {day}")).is_some());
+        ui.click(ui.row("Werkstatt"));
+        assert_eq!(ui.all_text("online").len(), 2, "auch im Detailbereich");
+        // Geräteliste des Servers: gilt auch für noch nicht übernommene Geräte
+        let device = |id: &str, last: &str| rdserver::Device { id: id.into(), last_online: last.into(), ..Default::default() };
+        let listing = rdserver::Listing { devices: vec![device("123456789", ""), device("700100200", "2026-05-04T10:20:30")], complete: true, ..Default::default() };
+        ui.app.online = Online::with(ui.app.data(), &[("123456789", true), ("700100200", false)], &[]);
+        ui.app.dialogs.push(Dialog::Devices(Box::new(DeviceDlg::with(Ok(listing)))));
+        let d = &mut ui.app.vault.as_mut().unwrap().data;
+        (d.rustdesk_server, d.rustdesk_token) = ("https://rd.example".into(), "x".into());
+        let ctx = ui.ctx.clone();
+        ui.app.online_tick(&ctx);
+        let Some(Dialog::Devices(d)) = ui.app.dialogs.last() else { panic!() };
+        assert_eq!((d.ids().count(), d.states.get("123456789"), d.states.get("700100200")), (2, Some(&crate::online::Status::Online), Some(&crate::online::Status::Offline(None))));
+        assert!(ui.app.online.all().len() == 2 && ui.app.data().connections.iter().filter(|c| ui.app.online.of(c).is_some()).count() == 1);
     }
 
     /// „RustDesk verwenden“ abgewählt: nichts davon ist zu sehen, zu starten oder versehentlich zu löschen, aber alles noch da

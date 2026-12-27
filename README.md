@@ -63,6 +63,7 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
 - **Claude-Zugriff** (links unten, anfangs aus): Claude darf einzeln freigegebene Geräte im Hintergrund ansehen und bedienen, ohne deine Maus und Tastatur. Vor
   jeder Sitzung fragt das Hauptfenster (Bild, Terminal und Dateien auf Wunsch zusammen, mit Haken je Art), danach steht dort, was Claude tut, mit „Beenden“ und „Zusehen“ (Fenster mit dem Bild, das Claude gerade sieht). In die Claude-Desktop-App trägt sich das Programm auf Knopfdruck ein. Einrichtung, Sicherheit und Grenzen: [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md).
 - **RustDesk-Geräte** haben zusätzlich „Dateien“ und „Terminal“, im Detailbereich und per Rechtsklick. Beides öffnet eigene Fenster.
+  Die Liste zeigt, ob ein Gerät gerade **online** ist (grüner Punkt), sonst, soweit bekannt, wann es zuletzt online war ([docs/RUSTDESK.md](docs/RUSTDESK.md) §3.4).
 - **Detailbereich:** Host, Benutzer und Kennwort kopieren, bearbeiten, duplizieren, löschen, Notizen lesen.
 - **Mehrere auf einmal:** Strg- oder Umschalt-Klick, Strg+A; dann „Alle verbinden“, verschieben oder löschen.
 

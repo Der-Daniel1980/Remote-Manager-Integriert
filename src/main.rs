@@ -4,6 +4,7 @@
 mod app;
 mod askpass;
 mod dialogs;
+mod online;
 mod pmui;
 mod rdpui;
 mod rdui;
