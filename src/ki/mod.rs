@@ -43,6 +43,13 @@ impl Art {
             Art::Files => "Dateien",
         }
     }
+    /// Kurz, für Aufzählungen
+    pub fn short(self) -> &'static str {
+        match self {
+            Art::Screen => "Bild",
+            _ => self.label(),
+        }
+    }
 }
 
 /// Was der Nutzer erlaubt hat

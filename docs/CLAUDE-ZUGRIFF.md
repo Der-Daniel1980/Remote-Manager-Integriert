@@ -73,6 +73,11 @@ Die Frage „Darf Claude?“ kommt in jedem Fall. Das Kennwort bleibt dafür nur
 aus) legt es ab, sobald das Gerät es angenommen hat. Ein falsches Kennwort wird nicht wiederholt, auch nicht von den anderen Verbindungen: RustDesk sperrt nach
 mehreren Fehlversuchen. Ein **Einmalkennwort** gilt in RustDesk nur für eine Verbindung; damit fragt das Programm für jede weitere neu.
 
+**Ohne Kennwort** geht es auch: Am Gerät im RustDesk-Fenster auf „Annehmen“ klicken (in RustDesk selbst heißt der Knopf auf Deutsch „Akzeptieren“). Bild, Terminal
+und Dateien sind dort **getrennte Verbindungen**, die gleichzeitig ankommen, und jede ist einzeln anzunehmen. Ist die erste angenommen, verschwindet hier die große Frage nach dem
+Kennwort, und es steht nur noch da, welche Art fehlt. Über „Stattdessen Kennwort eingeben“ kommt das Feld zurück. Eine Anfrage, die niemand annimmt, schließt
+RustDesk 1.5.5 am Gerät nach drei Minuten.
+
 Solange eine Sitzung läuft, stehen dort das Gerät, die letzte Aktion und **Beenden**; auch der Fenstertitel sagt es. Beenden
 trennt sofort. Ebenso enden alle Sitzungen, wenn du den Tresor sperrst, den Schalter ausschaltest, die Freigabe entfernst oder
 eines der beiden Programme schließt, und nach 30 Minuten ohne Benutzung.
@@ -167,7 +172,8 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
   Anmeldebildschirm, Maus, Tastatur, Text mit Umlauten, Terminal mit PowerShell 5.1 und Dateien in beide Richtungen mit gleichen Prüfsummen. **Dort noch nicht
   geprüft** ist alles, was mit 0.12.0 neu ist: das Tippen über RDP mit Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste, „Zusehen“, die
   gemeinsame Rückfrage und das Kennwort aus dem Tresor. Die Änderungen in 0.12.1 sind bisher nur mit den automatischen Tests geprüft,
-  ebenso der Knopf für die Claude-Desktop-App aus 0.12.2 (Tests unter Linux und Windows, noch nicht mit der App selbst).
+  ebenso der Knopf für die Claude-Desktop-App aus 0.12.2 (Tests unter Linux und Windows, noch nicht mit der App selbst) und der Hinweis auf das weitere
+  „Annehmen“ am Gerät.
 
 ## 6. Aufbau
 
@@ -200,6 +206,6 @@ MCP-Server mit Tresorzugriff bräuchte das Master-Passwort. Ein Prozess je Sitzu
 AutomationIds der Bedienelemente: `btnClaude` (Seitenleiste), `dlgClaude`, `swClaude`, `txtClaudeFilter`, `lblClaudeCode`, `btnClaudeCopy`,
 `lblClaudeDesktop`, `btnClaudeDesktop`, `btnClaudeLog`; in der Frage `lblClaudeAsk`, `btnClaudeAllow`, `btnClaudeView`, `btnClaudeDeny`,
 bei mehreren zusammen `chkClaudeScreen`, `chkClaudeScreenView`, `chkClaudeTerminal`, `chkClaudeFiles`, `chkClaudeFilesView`; laufend `lblClaudeRunning`,
-`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `lblClaudeKey`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
+`lblClaudeLast`, `btnClaudeStop`, `btnClaudeWatch`; `btnClaudePassword`, `chkClaudeKeep`, `lblClaudeAccept`, `btnClaudeTypePassword`, `lblClaudeKey`, `btnClaudeTrustOnce`, `btnClaudeTrust`. Das Fenster
 „Zusehen“ ist für Bedienhilfen und Screenreader leer, weil die Fensterbibliothek sie nur im Hauptfenster anbietet. Beenden geht dort
 jederzeit mit `btnClaudeStop`.

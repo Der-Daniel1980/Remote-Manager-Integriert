@@ -48,7 +48,7 @@ fn tools() -> Value {
     let mut all = json!([
         tool("list_connections", "List connections", "List the connections the user has released for Claude, with id, name, folder, type (rdp or rustdesk) and possible modes. Never contains addresses, user names or passwords.", true, json!({}), &[]),
         tool("open_session", "Open session", "Ask the user for permission and connect in the background, without a window. Modes: screen (see and operate the desktop), and for RustDesk devices also terminal (command line) and files (transfer files). \
-Request all modes the task needs in one call: the user then answers one question and enters the password once. The user may allow only some of them; do not ask again for the rest unless the task cannot be done without it. \
+Request all modes the task needs in one call: the user then answers one question and enters the password once. Without the password, Accept has to be clicked at the RustDesk device, once for each mode. The user may allow only some of them; do not ask again for the rest unless the task cannot be done without it. \
 RDP signs in with the stored account: if the same account is already signed in there, that session is taken over. RustDesk shares the real screen of the device. Returns number and state of each session, one per mode.", false,
             json!({
                 "connection": { "type": "string", "description": "Id or exact name from list_connections" },

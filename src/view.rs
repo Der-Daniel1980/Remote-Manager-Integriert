@@ -1600,6 +1600,99 @@ mod tests {
         assert!(!std::fs::read(&path).unwrap().windows(6).any(|w| w == b"geheim"), "nur verschlüsselt");
     }
 
+    /// Am Gerät eine Art ohne Kennwort angenommen: Statt der großen Frage steht nur noch da, was dort fehlt
+    #[test]
+    #[cfg(all(ki_kern, feature = "rustdesk"))]
+    fn claude_waits_for_the_next_accept() {
+        use rmcore::ki::hub::Zustand;
+        use rmcore::ki::leitung::{Meldung, Order, Stand, Start};
+        use rmcore::ki::{Art, Recht};
+        use std::io::{BufRead, BufReader, Write};
+        const QUESTION: &str = "Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):";
+        const INSTEAD: &str = "Stattdessen Kennwort eingeben";
+        const MORE: &str = "„Werkstatt“: Am Gerät noch einmal „Annehmen“ klicken";
+        let mut ui = Ui::new();
+        if !rmcore::session::available() {
+            return;
+        }
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        {
+            let d = &mut ui.app.vault.as_mut().unwrap().data;
+            d.rustdesk_session = rmcore::session::SessionServer { address: "rd.example".into(), key: "KEY=".into(), ..Default::default() };
+            d.connections.push(c.clone());
+        }
+        const ME: &str = "0123456789abcdef";
+        let hub = ui.app.ki.hub().clone();
+        hub.hello(ME, "claude-code");
+        ui.click_text("Claude-Zugriff");
+        ui.claude_switch();
+        ui.click_text("Schließen");
+        ui.app.ki_release(&c, true);
+        ui.frames(2);
+        let (h, id) = (hub.clone(), c.id.clone());
+        let t = std::thread::spawn(move || h.handle(ME, "open_session", &serde_json::json!({"connection": id, "purpose": "Nachsehen", "modes": ["screen", "terminal", "files"]})));
+        let wait = |what: &str, f: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                if f() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("{what}");
+        };
+        wait("Fragen", &|| hub.views().len() == 3);
+        let v = hub.views();
+        hub.decide(v[0].group, &v.iter().map(|v| (v.id, Recht::Control)).collect::<Vec<_>>());
+        ui.frames(2);
+        let state = |art: Art| hub.views().into_iter().find(|v| v.art == art).unwrap().state;
+        // Der Test spielt das Gerät und sieht, was an die Sitzung ging
+        let mut lines = Vec::new();
+        for x in &v {
+            let ((input, to), (from, out)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+            hub.attach_pipes(x.id, &Start::Rdp(Default::default()), Box::new(to), Box::new(BufReader::new(from)), Box::new(()));
+            lines.push((BufReader::new(input).lines(), out));
+        }
+        let mut say = |n: usize, s: Stand| writeln!(lines[n].1, "{}", Meldung::Stand(s).to_line()).unwrap();
+        let password = Stand::Password { wrong: false };
+        (0..3).for_each(|n| say(n, password.clone()));
+        let asked = |art: Art| state(art) == Zustand::Live(password.clone());
+        wait("Kennwortfrage", &|| Art::ALL.into_iter().any(asked));
+        let first = Art::ALL.into_iter().position(asked).unwrap();
+        ui.frames(2);
+        // Beide Wege stehen von Anfang an da
+        assert!(ui.all_text(QUESTION).len() == 1 && ui.find_text(INSTEAD).is_none());
+        assert!(ui.find_text("Oder am Gerät im RustDesk-Fenster auf „Annehmen“ (je nach Fassung „Akzeptieren“) klicken, dann geht es ohne Kennwort.").is_some());
+        assert!(ui.find_text("Jede Art wird dort einzeln angenommen. Noch offen: Bild, Terminal und Dateien").is_some());
+        // Angenommen wird die gefragte: Ihre Aufforderung ist weg, und für die übrigen steht nur der Hinweis da
+        say(first, Stand::Running);
+        wait("angenommen", &|| state(Art::ALL[first]) == Zustand::Live(Stand::Running));
+        let rest: Vec<usize> = (0..3).filter(|n| *n != first).collect();
+        wait("nächste", &|| rest.iter().any(|n| asked(Art::ALL[*n])));
+        ui.frames(2);
+        let open = |all: &[usize]| format!("Noch nicht angenommen: {}", all.iter().map(|n| Art::ALL[*n].short()).collect::<Vec<_>>().join(" und "));
+        assert!(ui.find_text(QUESTION).is_none() && ui.all_text(MORE).len() == 1 && ui.find_text(&open(&rest)).is_some() && ui.find_text(INSTEAD).is_some());
+        // Noch eine: Es bleibt eine übrig
+        let second = *rest.iter().find(|n| asked(Art::ALL[**n])).unwrap();
+        let last = *rest.iter().find(|n| **n != second).unwrap();
+        say(second, Stand::Running);
+        wait("letzte", &|| asked(Art::ALL[last]));
+        ui.frames(2);
+        assert!(ui.find_text(QUESTION).is_none() && ui.find_text(&open(&[last])).is_some());
+        // Das Kennwort bleibt möglich, das Feld hat gleich den Fokus, und Getipptes landet nicht in der Suche
+        ui.click_text(INSTEAD);
+        assert!(ui.find_text(QUESTION).is_some() && ui.find_text(INSTEAD).is_none());
+        ui.text("geheim");
+        assert_eq!(ui.app.search, "");
+        ui.key(Key::Enter, Modifiers::NONE);
+        let sent = lines[last].0.by_ref().map_while(Result::ok).find_map(|l| Order::from_line(&l));
+        assert!(matches!(sent, Some(Order::Answer(rmcore::ki::leitung::Antwort::Password(p))) if p.as_str() == "geheim"));
+        writeln!(lines[last].1, "{}", Meldung::Stand(Stand::Running).to_line()).unwrap();
+        assert_eq!(t.join().unwrap().unwrap().text.matches(": ready").count(), 3);
+        ui.frames(2);
+        assert!(ui.find_text(QUESTION).is_none() && ui.find_text(MORE).is_none() && ui.all_text("Zusehen").len() == 3);
+    }
+
     /// Meldet ein Sitzungsfenster den Schlüssel des Geräts, kommt er zum gespeicherten Kennwort, sonst nirgendwohin
     #[test]
     fn device_keys_belong_to_a_password() {

@@ -43,6 +43,10 @@ struct Eingabe {
     secret: Zeroizing<String>,
     /// Kennwort im Tresor speichern
     keep: bool,
+    /// Kennwortfeld zeigen, obwohl nur noch ein „Annehmen“ am Gerät fehlt; wer schon tippt, behält es
+    by_hand: bool,
+    /// Das Feld ist gerade erst auf Wunsch erschienen und bekommt den Fokus
+    focus: bool,
     /// gemeinsame Rückfrage: was angehakt ist, und davon das, was nur zum Ansehen bzw. Holen erlaubt wird
     picked: HashSet<u64>,
     less: HashSet<u64>,
@@ -623,7 +627,8 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut Eingabe) -> Option<Act> {
                     Recht::Control => format!("Claude bedient „{}“", d.name),
                     Recht::View => format!("Claude sieht „{}“", d.name),
                 },
-                Zustand::Live(Stand::Accept) => format!("„{}“: Am Gerät muss jemand die Verbindung annehmen", d.name),
+                Zustand::Live(Stand::Accept) => format!("„{}“: Am Gerät muss jemand die Verbindung annehmen ({})", d.name, v.art.short()),
+                Zustand::Live(Stand::Password { .. }) if only_accept(v, typed) => format!("„{}“: Am Gerät noch einmal „Annehmen“ klicken", d.name),
                 Zustand::Live(l) if l.asks() => format!("„{}“ für Claude verbinden", d.name),
                 _ => format!("„{}“ wird für Claude verbunden … ({})", d.name, v.art.label()),
             };
@@ -646,7 +651,9 @@ fn card(ui: &mut egui::Ui, v: &Ansicht, typed: &mut Eingabe) -> Option<Act> {
                 });
             });
             if let Zustand::Live(Stand::Password { wrong }) = state {
-                if let Some((p, keep)) = ask_password(ui, *wrong, v, typed) {
+                if only_accept(v, typed) {
+                    ask_accept(ui, v, typed);
+                } else if let Some((p, keep)) = ask_password(ui, *wrong, v, typed) {
                     act = Some(Act::Password(id, p, keep));
                 }
             } else if let Zustand::Live(l) = state {
@@ -668,17 +675,49 @@ fn warning(v: &Ansicht) -> &'static str {
     }
 }
 
-/// Eingabefeld für ein Geheimnis; `true`: mit Enter abgeschickt
-fn field(ui: &mut egui::Ui, text: &mut Zeroizing<String>, hint: &str, hidden: bool) -> bool {
+/// Eingabefeld für ein Geheimnis, auf Wunsch gleich mit dem Fokus; `true`: mit Enter abgeschickt
+fn field(ui: &mut egui::Ui, text: &mut Zeroizing<String>, hint: &str, hidden: bool, focus: bool) -> bool {
     let r = ui.add(egui::TextEdit::singleline(&mut **text).password(hidden).hint_text(hint).desired_width(230.0)).secret();
+    if focus {
+        r.request_focus();
+    }
     // Verbraucht, sonst startete dasselbe Enter die in der Liste gewählte Verbindung
     r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+/// Fehlt nur noch das „Annehmen“ für eine weitere Art? Dann keine große Frage nach dem Kennwort. Wer es gerade tippt, dem wird das Feld nicht
+/// weggenommen: Der Rest landete sonst lesbar in der Suche.
+fn only_accept(v: &Ansicht, typed: &mut Eingabe) -> bool {
+    typed.by_hand |= !typed.secret.is_empty();
+    v.clicked && !typed.by_hand
+}
+
+/// „Bild, Terminal und Dateien“
+fn arts(all: &[Art]) -> String {
+    let names: Vec<&str> = all.iter().map(|a| a.short()).collect();
+    match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} und {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// Eine Art ist am Gerät schon angenommen, andere warten dort noch
+fn ask_accept(ui: &mut egui::Ui, v: &Ansicht, typed: &mut Eingabe) {
+    ui.add(egui::Label::new(format!("Noch nicht angenommen: {}", arts(&v.missing))).wrap()).aid("lblClaudeAccept");
+    hint(ui, "Jede Art ist am Gerät eine eigene Verbindung. Bitte dort im RustDesk-Fenster auch hierfür auf „Annehmen“ (je nach Fassung „Akzeptieren“) klicken.");
+    if ui.button("Stattdessen Kennwort eingeben").aid("btnClaudeTypePassword").clicked() {
+        (typed.by_hand, typed.focus) = (true, true);
+    }
 }
 
 /// Kennwort und ob es gespeichert werden soll
 fn ask_password(ui: &mut egui::Ui, wrong: bool, v: &Ansicht, typed: &mut Eingabe) -> Option<(Zeroizing<String>, bool)> {
     let (mut out, note) = (None, v.note);
     ui.label("Kennwort des RustDesk-Geräts (Claude bekommt es nicht zu sehen):");
+    hint(ui, "Oder am Gerät im RustDesk-Fenster auf „Annehmen“ (je nach Fassung „Akzeptieren“) klicken, dann geht es ohne Kennwort.");
+    if v.missing.len() > 1 || v.clicked {
+        hint(ui, &format!("Jede Art wird dort einzeln angenommen. Noch offen: {}", arts(&v.missing)));
+    }
     if !note.is_empty() || wrong {
         ui.add(egui::Label::new(RichText::new(if note.is_empty() { "Das Kennwort stimmt nicht." } else { note }).color(err_color(ui))).wrap());
     }
@@ -686,7 +725,7 @@ fn ask_password(ui: &mut egui::Ui, wrong: bool, v: &Ansicht, typed: &mut Eingabe
         ui.add(egui::Label::new(RichText::new(format!("Fingerabdruck: {}", v.device_key)).monospace().size(12.0)).wrap()).aid("lblClaudeKey").on_hover_text("RustDesk zeigt ihn am Gerät unter „Über“. Ist es dort ein anderer, meldet sich ein fremdes Gerät.");
     }
     ui.horizontal(|ui| {
-        let enter = field(ui, &mut typed.secret, "Kennwort", true);
+        let enter = field(ui, &mut typed.secret, "Kennwort", true, std::mem::take(&mut typed.focus));
         if (primary_button(ui, "Verbinden").aid("btnClaudePassword").clicked() || enter) && !typed.secret.is_empty() {
             out = Some((std::mem::take(&mut typed.secret), typed.keep));
         }
@@ -706,7 +745,7 @@ fn question(ui: &mut egui::Ui, l: &Stand, ready: bool, typed: &mut Eingabe) -> O
                 ui.colored_label(err_color(ui), "Der Code stimmt nicht.");
             }
             ui.horizontal(|ui| {
-                let enter = field(ui, &mut typed.secret, "Code", false);
+                let enter = field(ui, &mut typed.secret, "Code", false, false);
                 if (primary_button(ui, "Weiter").clicked() || enter) && !typed.secret.is_empty() {
                     out = Some(Antwort::Code(std::mem::take(&mut typed.secret)));
                 }
@@ -722,7 +761,7 @@ fn question(ui: &mut egui::Ui, l: &Stand, ready: bool, typed: &mut Eingabe) -> O
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut typed.user).hint_text("Benutzer").desired_width(200.0));
-                let enter = field(ui, &mut typed.secret, "Kennwort", true);
+                let enter = field(ui, &mut typed.secret, "Kennwort", true, false);
                 if (primary_button(ui, "Anmelden").clicked() || enter) && !typed.user.is_empty() && !typed.secret.is_empty() {
                     out = Some(Antwort::Login { user: typed.user.clone(), password: std::mem::take(&mut typed.secret) });
                 }
@@ -789,10 +828,39 @@ impl Ki {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Nimmt am Gerät jemand eine andere Art an, während hier schon getippt wird, bleibt das Feld
+    #[test]
+    fn a_half_typed_password_keeps_its_field() {
+        let mut v = Ansicht {
+            id: 1,
+            group: 1,
+            client: String::new(),
+            device: Geraet::default(),
+            art: Art::Screen,
+            purpose: String::new(),
+            right: Recht::Control,
+            state: Zustand::Live(Stand::Password { wrong: false }),
+            last: String::new(),
+            since: Instant::now(),
+            note: "",
+            missing: vec![Art::Screen],
+            clicked: false,
+            device_key: String::new(),
+        };
+        let (mut idle, mut typing) = (Eingabe::default(), Eingabe { secret: "ge".to_string().into(), ..Default::default() });
+        assert!(!only_accept(&v, &mut idle) && !only_accept(&v, &mut typing));
+        v.clicked = true;
+        assert!(only_accept(&v, &mut idle) && !only_accept(&v, &mut typing));
+        typing.secret.clear();
+        assert!(!only_accept(&v, &mut typing), "auch nicht, wenn er noch einmal von vorn anfängt");
+        assert_eq!((arts(&[Art::Files]), arts(&Art::ALL)), ("Dateien".into(), "Bild, Terminal und Dateien".into()));
+    }
+
     #[test]
     fn line_for_claude() {
-        use std::path::{Path, PathBuf};
-        let line = super::claude_command(Path::new("/opt/a b/cli"), Some(&PathBuf::from("/t/o'x.rmv")));
+        let line = claude_command(Path::new("/opt/a b/cli"), Some(&PathBuf::from("/t/o'x.rmv")));
         if cfg!(windows) {
             assert_eq!(line, "claude mcp add --scope user remote-manager '--' '/opt/a b/cli' --vault '/t/o''x.rmv' mcp");
         } else {

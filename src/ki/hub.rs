@@ -73,6 +73,10 @@ pub struct Ansicht {
     pub since: Instant,
     /// Hinweis zur Frage nach dem Kennwort
     pub note: &'static str,
+    /// Was von der gemeinsamen Anfrage noch nicht angemeldet ist. Jede Art ist am Gerät eine eigene Verbindung und wird dort einzeln angenommen.
+    pub missing: Vec<Art>,
+    /// Eine Art hat am Gerät schon jemand ohne Kennwort angenommen: Dann ist vermutlich nur das zweite „Annehmen“ übersehen worden
+    pub clicked: bool,
     /// Schlüssel des RustDesk-Geräts (Fingerabdruck), sobald bekannt
     pub device_key: String,
 }
@@ -106,6 +110,8 @@ struct Gruppe {
     good: bool,
     /// Es gab schon eines aus dem Tresor; ein zweites Mal wird es nicht versucht
     offered: bool,
+    /// Siehe [`Ansicht::clicked`]. Gibt der Nutzer danach doch ein Kennwort ein, gilt wieder die gewöhnliche Frage.
+    clicked: bool,
 }
 
 impl Gruppe {
@@ -143,6 +149,10 @@ struct Sitzung {
     signed_in: bool,
     /// Am Gerät musste jemand zustimmen: Das Kennwort hat es dann nicht geprüft
     accepted: bool,
+    /// Ein Kennwort ist unterwegs, das Gerät hat es noch nicht abgelehnt
+    sent: bool,
+    /// Gerade ohne Kennwort angemeldet; [`Inner::passwords`] übernimmt es für die Gruppe
+    clicked: bool,
     /// Der Schlüssel des Geräts stammt aus einer früheren Anmeldung
     known: bool,
     /// ... und wurde an die Oberfläche weitergegeben ([`Hub::take_device_keys`])
@@ -207,6 +217,13 @@ impl Inner {
             }
             if all.iter().all(|s| s.signed_in) {
                 return false;
+            }
+            let missing: Vec<Art> = all.iter().filter(|s| !s.signed_in).map(|s| s.view.art).collect();
+            for s in &mut all {
+                g.clicked |= std::mem::take(&mut s.clicked);
+            }
+            for s in &mut all {
+                (s.view.missing, s.view.clicked) = (missing.clone(), g.clicked);
             }
             // Das gespeicherte bekommt nur das Gerät, zu dem es gehört
             if g.stored && g.trying.is_none() && all.iter().find(|s| s.asked.is_some()).is_some_and(|s| !s.known) {
@@ -383,7 +400,7 @@ impl Hub {
         let group = s.view.group;
         if let Some(g) = i.groups.iter_mut().find(|g| g.id == group) {
             g.forget();
-            (g.password, g.keep, g.trying) = (Some(password), keep, Some(id));
+            (g.password, g.keep, g.trying, g.clicked) = (Some(password), keep, Some(id), false);
         }
         drop(i);
         self.tell();
@@ -552,11 +569,13 @@ impl Hub {
             Meldung::Stand(Stand::Password { .. } | Stand::Code { .. } | Stand::Choose(_)) if s.view.device.rdp => self.end(s, WRONG_QUESTION),
             // Ob und wo gefragt wird, entscheidet die Gruppe
             Meldung::Stand(Stand::Password { .. }) if s.signed_in => self.end(s, "Das Gerät verlangt das Kennwort erneut."),
-            Meldung::Stand(Stand::Password { wrong }) => (s.asked, s.accepted) = (Some(wrong), false),
+            Meldung::Stand(Stand::Password { wrong }) => (s.asked, s.accepted, s.sent) = (Some(wrong), false, false),
             Meldung::Stand(stand) => {
                 s.asked = None;
                 s.accepted |= stand == Stand::Accept;
-                s.signed_in |= matches!(stand, Stand::SignedIn | Stand::Running | Stand::Code { .. } | Stand::Choose(_));
+                if !s.signed_in && matches!(stand, Stand::SignedIn | Stand::Running | Stand::Code { .. } | Stand::Choose(_)) {
+                    (s.signed_in, s.clicked) = (true, s.accepted || !s.sent);
+                }
                 if stand == Stand::Running && s.view.last.is_empty() && self.log.write(&s.view.device.name, "Verbunden").is_err() {
                     return self.end(s, NO_LOG);
                 }
@@ -704,7 +723,7 @@ impl Hub {
             i.next += 1;
             let id = i.next;
             ids.push(id);
-            let view = Ansicht { id, group, client: name.clone(), device: device.clone(), art, purpose: purpose.clone(), right: Recht::View, state: Zustand::Ask, last: String::new(), since: now, note: "", device_key: String::new() };
+            let view = Ansicht { id, group, client: name.clone(), device: device.clone(), art, purpose: purpose.clone(), right: Recht::View, state: Zustand::Ask, last: String::new(), since: now, note: "", missing: vec![], clicked: false, device_key: String::new() };
             i.sessions.push(Sitzung {
                 view,
                 client: client.into(),
@@ -717,6 +736,8 @@ impl Hub {
                 asked: None,
                 signed_in: false,
                 accepted: false,
+                sent: false,
+                clicked: false,
                 known: false,
                 told: false,
                 private: false,
@@ -893,7 +914,7 @@ impl Sitzung {
 
     fn password(&mut self, p: &Zeroizing<String>) {
         self.send(&Order::Answer(Antwort::Password(p.clone())));
-        (self.asked, self.view.note) = (None, "");
+        (self.asked, self.sent, self.view.note) = (None, true, "");
         self.state(Zustand::Live(Stand::Connecting));
     }
 
@@ -938,12 +959,16 @@ impl Sitzung {
             Zustand::Ask => format!("waiting for the user's permission in the Remote Manager window. {ASKED}"),
             Zustand::Allowed | Zustand::Preparing => "permitted, signing in".into(),
             Zustand::Live(l) => match l {
+                // Gefragt wird bei einer anderen Sitzung der Gruppe
+                Stand::Connecting if self.asked.is_some() => "waiting for the password in the Remote Manager window, or for Accept at the remote device".into(),
                 Stand::Connecting => "connecting".into(),
                 Stand::SignedIn => "signed in, waiting for the device".into(),
-                Stand::Password { .. } | Stand::Login { .. } => format!("the user has to enter the password in the Remote Manager window. {ASKED} Never ask the user for the password in the chat."),
+                Stand::Password { .. } => format!("{} {ASKED} Never ask the user for the password in the chat.", accept_or_password(v)),
+                Stand::Login { .. } => format!("the user has to enter the password in the Remote Manager window. {ASKED} Never ask the user for the password in the chat."),
                 Stand::Code { .. } => format!("the user has to enter a security code in the Remote Manager window. {ASKED} Never ask for the code in the chat."),
                 Stand::Choose(_) => format!("the user has to choose a Windows session in the Remote Manager window. {ASKED}"),
                 Stand::Certificate { .. } => format!("the user has to check the server certificate in the Remote Manager window. {ASKED}"),
+                Stand::Accept if v.missing.len() > 1 => "somebody at the remote device has to click Accept, once for each mode".into(),
                 Stand::Accept => "somebody at the remote device has to accept the connection".into(),
                 Stand::Running if v.right == Recht::View => "ready, viewing only".into(),
                 Stand::Running => "ready".into(),
@@ -954,6 +979,16 @@ impl Sitzung {
         };
         format!("Session {} ({}, {}): {state}", v.id, v.device.name, v.art.name())
     }
+}
+
+/// Wie es bei einem RustDesk-Gerät weitergeht, für Claude: Kennwort im Fenster oder „Annehmen“ am Gerät
+fn accept_or_password(v: &Ansicht) -> String {
+    let names = v.missing.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ");
+    if v.clicked {
+        return format!("another mode was accepted at the remote device without a password, but each mode is a connection of its own there. Somebody at the device has to click Accept in its RustDesk window again, once for each of: {names}. Or the user enters the password in the Remote Manager window.");
+    }
+    let each = if v.missing.len() > 1 { format!(" Each mode is a connection of its own there, so Accept has to be clicked once for each of: {names}.") } else { String::new() };
+    format!("the user has to enter the password in the Remote Manager window, or somebody at the remote device has to click Accept in its RustDesk window.{each}")
 }
 
 /// Sitzungsprozess: Mit dem Schließen der Leitung meldet er sich ab und geht. Wer hängt, wird beendet.
@@ -1343,6 +1378,76 @@ pub(crate) mod tests {
             asked.join().unwrap().unwrap();
             std::fs::remove_file(log).unwrap();
         }
+    }
+
+    /// Ohne Kennwort: Jede Art wird am Gerät einzeln angenommen. Ihre Frage verschwindet damit sofort, und für den Rest fehlt nur ein weiteres „Annehmen“.
+    #[test]
+    fn accepting_one_mode_leaves_a_hint_for_the_others() {
+        let (h, log) = hub("annehmen");
+        h.hello(ME, "claude-code");
+        h.set(true, true, vec![device("a", false)]);
+        let asked = open(&h, json!({"connection": "a", "purpose": "x", "modes": ["screen", "terminal", "files"]}));
+        until("Fragen", || h.views().len() == 3);
+        let v = h.views();
+        h.decide(v[0].group, &v.iter().map(|x| (x.id, Recht::Control)).collect::<Vec<_>>());
+        h.take_allowed();
+        let ids: Vec<u64> = v.iter().map(|x| x.id).collect();
+        let password = |wrong| Stand::Password { wrong };
+        let told = |id: u64| h.handle(ME, "session_status", &json!({"session": id})).unwrap().text;
+        let view = |n: usize| h.views().remove(n);
+        for id in &ids {
+            say(&h, *id, Meldung::Stand(Stand::Connecting));
+            say(&h, *id, Meldung::Stand(password(false)));
+        }
+        assert!(view(0).state == Zustand::Live(password(false)) && !view(0).clicked && view(0).missing == Art::ALL);
+        let text = told(ids[0]);
+        assert!(text.contains("enter the password") && text.contains("click Accept") && text.contains("once for each of: screen, terminal, files"), "{text}");
+        assert!(told(ids[1]).contains("or for Accept"), "auch die, bei der die Frage nicht steht");
+        // Angenommen wird eine, bei der sie nicht steht
+        say(&h, ids[1], Meldung::Stand(Stand::SignedIn));
+        assert!(view(1).state == Zustand::Live(Stand::SignedIn) && view(0).state == Zustand::Live(password(false)));
+        assert!(view(0).clicked && view(0).missing == [Art::Screen, Art::Files]);
+        let text = told(ids[0]);
+        assert!(text.contains("accepted at the remote device") && text.contains("once for each of: screen, files"), "{text}");
+        // ... dann die, bei der sie steht: Nur noch eine fehlt, und nichts wurde dabei von selbst geschickt
+        say(&h, ids[0], Meldung::Stand(Stand::Running));
+        assert!(view(0).state == Zustand::Live(Stand::Running) && view(2).state == Zustand::Live(password(false)) && view(2).clicked && view(2).missing == [Art::Files]);
+        assert!(h.lock().groups[0].password.is_none() && !h.lock().sessions[2].signed_in);
+        // Doch ein Kennwort, aber ein falsches: wieder die gewöhnliche Frage
+        h.password(ids[2], "falsch".to_string().into(), true);
+        say(&h, ids[2], Meldung::Stand(password(true)));
+        assert!(view(2).state == Zustand::Live(password(true)) && !view(2).clicked);
+        // und danach angenommen: kein geprüftes Kennwort, also nichts zu speichern
+        say(&h, ids[2], Meldung::Stand(Stand::Running));
+        assert!(h.take_keep().is_empty() && h.lock().groups.is_empty());
+        assert_eq!(told(ids[1]).matches("signed in").count(), 1);
+        h.set(false, true, vec![]);
+        asked.join().unwrap().unwrap();
+        std::fs::remove_file(log).unwrap();
+    }
+
+    /// Mit Kennwort angemeldet heißt nicht angenommen: Nach einem Einmalkennwort wird gewöhnlich weitergefragt
+    #[test]
+    fn a_password_is_not_a_click() {
+        let (h, log) = hub("einmal");
+        h.hello(ME, "claude-code");
+        h.set(true, true, vec![device("a", false)]);
+        let asked = open(&h, json!({"connection": "a", "purpose": "x", "modes": ["screen", "terminal"]}));
+        until("Fragen", || h.views().len() == 2);
+        let v = h.views();
+        h.decide(v[0].group, &[(v[0].id, Recht::Control), (v[1].id, Recht::Control)]);
+        h.take_allowed();
+        v.iter().for_each(|x| say(&h, x.id, Meldung::Stand(Stand::Password { wrong: false })));
+        h.password(v[0].id, "einmal".to_string().into(), false);
+        say(&h, v[0].id, Meldung::Stand(Stand::Connecting));
+        say(&h, v[0].id, Meldung::Stand(Stand::Running));
+        assert_eq!(h.lock().groups[0].trying, Some(v[1].id), "die zweite bekommt es von selbst");
+        say(&h, v[1].id, Meldung::Stand(Stand::Password { wrong: true }));
+        let second = h.views().remove(1);
+        assert!(second.state == Zustand::Live(Stand::Password { wrong: true }) && second.note == ONLY_ONCE && !second.clicked);
+        h.set(false, true, vec![]);
+        asked.join().unwrap().unwrap();
+        std::fs::remove_file(log).unwrap();
     }
 
     /// Ein übernommener Sitzungsprozess kann weder nach fremden Kennwörtern fragen noch den Speicher füllen
