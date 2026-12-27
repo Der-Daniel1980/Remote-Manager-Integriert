@@ -173,7 +173,7 @@ Vor dem Tippen wird die Feststelltaste am Server ausgeschaltet.
   geprüft** ist alles, was mit 0.12.0 neu ist: das Tippen über RDP mit Tastendrücken samt `^`, `´` und `` ` ``, das Abschalten der Feststelltaste, „Zusehen“, die
   gemeinsame Rückfrage und das Kennwort aus dem Tresor. Die Änderungen in 0.12.1 sind bisher nur mit den automatischen Tests geprüft,
   ebenso der Knopf für die Claude-Desktop-App aus 0.12.2 (Tests unter Linux und Windows, noch nicht mit der App selbst) und der Hinweis auf das weitere
-  „Annehmen“ am Gerät.
+  „Annehmen“ am Gerät aus 0.12.3.
 
 ## 6. Aufbau
 
