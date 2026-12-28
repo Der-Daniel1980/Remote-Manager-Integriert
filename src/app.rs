@@ -2,6 +2,7 @@
 //! Nextcloud und OneDrive im Hintergrund.
 
 use crate::dialogs::*;
+use crate::gruppen::Closed;
 use crate::online::{self, Online};
 use crate::pmui::*;
 use crate::rdpui::RdpAsk;
@@ -92,6 +93,8 @@ pub struct App {
     selected_folder: String,
     /// zugeklappte Ordner im Baum
     collapsed: BTreeSet<String>,
+    /// eingeklappte Ordner in der Liste
+    closed: Closed,
     notify: rmcore::launch::Notify,
     // Abgleich
     nc: Option<nextcloud::Config>,
@@ -168,6 +171,7 @@ impl App {
             view: View::Folder,
             selected_folder: String::new(),
             collapsed: BTreeSet::new(),
+            closed: Closed::load(&if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }, &vault_path),
             notify,
             nc: None,
             od: None,
@@ -938,6 +942,7 @@ impl App {
             k.modified = now_after(&k.modified);
         }
         self.save();
+        self.close_groups(std::slice::from_ref(&target), false);
         let what = if ids.len() == 1 { "Verbindung".to_string() } else { format!("{} Verbindungen", ids.len()) };
         self.status = if target.is_empty() { format!("{what} aus dem Ordner genommen") } else { format!("{what} nach „{target}“ verschoben") };
     }
@@ -1687,7 +1692,7 @@ impl App {
             self.step_selection(step, extend);
         }
         if all {
-            self.selected = self.filtered().into_iter().map(|c| c.id).collect();
+            self.selected = self.open_rows().into_iter().map(|c| c.id).collect();
         }
         if esc {
             if self.search.is_empty() {
@@ -1783,6 +1788,7 @@ impl App {
                 }
                 self.selected.clear();
                 self.selected.insert(conn.id.clone());
+                self.close_groups(&[conn.group.clone()], false);
                 if connect {
                     self.connect_selected(None);
                 }

@@ -82,6 +82,8 @@ Links steht der Ordnerbaum (z. B. „Firma Muster“ → „Domaincontroller“,
 gewählten Ordners samt Unterordnern. Ordner anlegen über „Neue Verbindung → Ordner“, das Plus im Baum oder Rechtsklick
 (Unterordner, umbenennen/verschieben, löschen – nur leere). Verbindungen auf einen Ordner ziehen oder per Rechtsklick →
 „Verschieben nach“.
+Ein Klick auf eine Ordner-Überschrift in der Liste klappt ihre Verbindungen ein oder aus, Rechtsklick → „Alle Ordner einklappen“ bzw.
+„ausklappen“ alle auf einmal. Das bleibt auf diesem Rechner gemerkt und wird nicht abgeglichen. Die Suche zeigt auch Treffer aus eingeklappten Ordnern.
 Intern ist der Ordner ein Pfad wie `Firma Muster / Domaincontroller`.
 
 ## RustDesk
@@ -306,7 +308,7 @@ Knöpfe „Ja“ und „Nein“.
 | Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewRustDesk`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnRustDeskDevices`, `btnOwnId` (darin `swShare`, `lblShareState`, `lblShareId`, `btnShareIdCopy`, `lblSharePassword`, `btnSharePasswordCopy`, `btnSharePasswordNew`, `btnShareServer`; für das installierte RustDesk `lblOwnId`, `btnOwnIdCopy`, `btnOwnIdOpen`), `btnRdpClient` (darin `optRdpSystem`, `optRdpBuiltin`), `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
 | Detailbereich (nur wenn etwas gewählt ist) | `btnConnect`, `btnFiles` und `btnTerminal` (nur RustDesk), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnConnMore` – bei mehreren gewählten nur `btnConnect` und `btnDelete` |
 | Seitenleiste | `treeAll`, `treeRecent`, `treeLoose` (ohne Ordner), `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
-| Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …` |
+| Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …`, je Ordner-Überschrift `listGroup:<Pfad>` (Name: „Ordner (Anzahl), ausgeklappt“ bzw. „eingeklappt“; leerer Pfad = „Ohne Ordner“) |
 | Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
 | Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `chkStorePassword`, `txtConnPassword` und `btnShowConnPassword` (nur RustDesk), `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Einstellungen, Reiter RDP | `optRdpSystem`, `optRdpBuiltin`, `cmbDefaultCredentialRdp`, `btnApply` |

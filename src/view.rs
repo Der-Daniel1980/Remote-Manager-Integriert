@@ -23,7 +23,7 @@ const CONN_HEIGHT: f32 = 50.0;
 struct DragConn(String);
 
 enum Row<'a> {
-    Group { name: String, count: usize },
+    Group { group: String, count: usize },
     Conn(&'a Connection),
 }
 
@@ -99,6 +99,27 @@ impl App {
         // Ordner: alphabetisch, „Ohne Ordner“ zuletzt
         list.sort_by_key(|c| (c.group.is_empty(), c.group.to_lowercase()));
         list
+    }
+
+    /// Ordner-Überschriften entfallen, wenn sie nur den Titel wiederholen würden
+    fn headers(&self, list: &[Connection]) -> bool {
+        let searching = !self.search.trim().is_empty();
+        (searching || self.view != View::Recent) && list.iter().any(|c| normalize_folder(&c.group) != self.selected_folder || searching && !c.group.is_empty())
+    }
+
+    /// Gefilterte Liste ohne das, was in eingeklappten Ordnern steckt. Eine Suche zeigt alle Treffer.
+    pub(super) fn open_rows(&self) -> Vec<Connection> {
+        let mut list = self.filtered();
+        if self.search.trim().is_empty() && self.headers(&list) {
+            list.retain(|c| !self.closed.has(&c.group));
+        }
+        list
+    }
+
+    /// Ordner der Liste ein- oder ausklappen
+    pub(super) fn close_groups(&mut self, groups: &[String], closed: bool) {
+        let all: Vec<String> = self.data().connections.iter().map(|c| c.group.clone()).collect();
+        self.closed.set(groups.iter().map(String::as_str), closed, all.iter().map(String::as_str));
     }
 
     pub(super) fn main_screen(&mut self, ui: &mut egui::Ui) {
@@ -304,7 +325,7 @@ impl App {
 
     /// Auswahl mit den Pfeiltasten verschieben; `extend`: bis dorthin erweitern (Umschalt)
     pub(super) fn step_selection(&mut self, step: isize, extend: bool) {
-        let list = self.filtered();
+        let list = self.open_rows();
         if list.is_empty() {
             return;
         }
@@ -312,7 +333,8 @@ impl App {
         let current = at(&self.cursor).filter(|i| self.selected.contains(&list[*i].id)).or_else(|| list.iter().position(|c| self.selected.contains(&c.id)));
         let next = match current {
             Some(i) => i.saturating_add_signed(step).min(list.len() - 1),
-            None if step < 0 => list.len() - 1,
+            // nichts gewählt: Pos1 und Pfeil ab zum Anfang, Ende und Pfeil auf zum Ende
+            None if step == isize::MAX || step < 0 && step != isize::MIN + 1 => list.len() - 1,
             None => 0,
         };
         let id = list[next].id.clone();
@@ -587,19 +609,28 @@ impl App {
             return;
         }
 
-        // Zeilen inkl. Ordner-Überschriften – die entfallen, wenn sie nur den Titel wiederholen würden
+        // Zeilen inkl. Ordner-Überschriften; eingeklappt bleibt nur die Überschrift
         let recent = search.is_empty() && self.view == View::Recent;
-        let headers = !recent && list.iter().any(|c| normalize_folder(&c.group) != self.selected_folder || !search.is_empty() && !c.group.is_empty());
+        let headers = self.headers(&list);
+        let foldable = headers && search.is_empty();
+        let open = self.open_rows();
+        if open.len() < list.len() {
+            // nichts Unsichtbares gewählt lassen, sonst träfe es „Löschen“
+            self.selected.retain(|id| open.iter().any(|c| &c.id == id));
+        }
         let mut rows: Vec<Row> = Vec::new();
         let mut last: Option<&str> = None;
         for c in &list {
             if headers && last != Some(c.group.as_str()) {
                 let count = list.iter().filter(|x| x.group == c.group).count();
-                rows.push(Row::Group { name: if c.group.is_empty() { "Ohne Ordner".into() } else { pretty_path(&c.group) }, count });
+                rows.push(Row::Group { group: c.group.clone(), count });
                 last = Some(c.group.as_str());
             }
-            rows.push(Row::Conn(c));
+            if !(foldable && self.closed.has(&c.group)) {
+                rows.push(Row::Conn(c));
+            }
         }
+        let mut fold: Option<(Vec<String>, bool)> = None;
         let data = self.data().clone();
         let mut clicked: Option<(String, egui::Modifiers)> = None;
         let mut connect: Option<String> = None;
@@ -626,7 +657,23 @@ impl App {
                     continue;
                 }
                 match row {
-                    Row::Group { name, count } => paint_group(ui, rect, name, *count),
+                    Row::Group { group, count } => {
+                        let is_open = foldable.then(|| !self.closed.has(group));
+                        let r = group_row(ui, rect, group, *count, is_open);
+                        if let Some(is_open) = is_open {
+                            if r.clicked() {
+                                fold = Some((vec![group.clone()], is_open));
+                            }
+                            r.context_menu(|ui| {
+                                for (label, close) in [("Alle Ordner einklappen", true), ("Alle Ordner ausklappen", false)] {
+                                    if ui.button(label).clicked() {
+                                        fold = Some((list.iter().map(|c| c.group.clone()).collect(), close));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
                     Row::Conn(c) => {
                         let r = self.conn_row(ui, rect, c, &data, recent);
                         if r.connect {
@@ -648,7 +695,10 @@ impl App {
             }
         });
         if let Some((id, mods)) = clicked {
-            self.click(&list, &id, mods);
+            self.click(&open, &id, mods);
+        }
+        if let Some((groups, close)) = fold {
+            self.close_groups(&groups, close);
         }
         if let Some(id) = connect {
             self.selected.clear();
@@ -976,18 +1026,35 @@ struct ConnRow {
     connect: bool,
 }
 
-/// Überschrift eines Ordners in der Liste
-fn paint_group(ui: &egui::Ui, rect: egui::Rect, name: &str, count: usize) {
+/// Ordner-Überschrift; `open`: ausgeklappt? None = lässt sich nicht einklappen (Suche)
+fn group_row(ui: &egui::Ui, rect: egui::Rect, group: &str, count: usize, open: Option<bool>) -> egui::Response {
     let p = palette(ui);
+    let name = if group.is_empty() { "Ohne Ordner".to_string() } else { pretty_path(group) };
     let y = rect.bottom() - 12.0;
+    let r = ui.interact(egui::Rect::from_x_y_ranges(rect.x_range(), y - 12.0..=y + 12.0), egui::Id::unique(("gruppe", group)), if open.is_some() { egui::Sense::click() } else { egui::Sense::hover() });
     let painter = ui.painter();
+    let active = open.is_some() && (r.hovered() || r.has_focus());
+    if active {
+        painter.rect_filled(r.rect, 8, p.hover);
+    }
+    if r.has_focus() {
+        painter.rect_stroke(r.rect, 8, egui::Stroke::new(1.5, p.accent_text), egui::StrokeKind::Inside);
+    }
+    let color = if active { p.text } else { p.muted };
+    if let Some(open) = open {
+        paint_chevron(painter, egui::pos2(rect.left() + 17.0, y), open, color);
+        let state = if open { "ausgeklappt" } else { "eingeklappt" };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} ({count}), {state}")));
+        set_aid(&r, &format!("listGroup:{group}"));
+    }
     let n = painter.layout_no_wrap(count.to_string(), egui::FontId::new(12.0, egui::FontFamily::Proportional), p.muted);
-    let g = fit(painter, name, egui::FontId::new(12.5, semibold()), p.muted, rect.width() - n.size().x - 40.0);
-    let x = rect.left() + 10.0;
+    let x = rect.left() + if open.is_some() { 30.0 } else { 10.0 };
+    let g = fit(painter, &name, egui::FontId::new(12.5, semibold()), color, rect.right() - x - n.size().x - 30.0);
     let end = x + g.size().x;
-    painter.galley(egui::pos2(x, y - g.size().y / 2.0), g, p.muted);
+    painter.galley(egui::pos2(x, y - g.size().y / 2.0), g, color);
     painter.hline(egui::Rangef::new(end + 12.0, rect.right() - n.size().x - 22.0), y, egui::Stroke::new(1.0, p.border));
     painter.galley(egui::pos2(rect.right() - 12.0 - n.size().x, y - n.size().y / 2.0), n, p.muted);
+    r
 }
 
 /// Angabe im Detailbereich: Beschriftung, darunter der Wert, rechts auf Wunsch ein Kopierknopf; true = kopieren
@@ -1970,6 +2037,57 @@ mod tests {
         assert_eq!(ui.selected(), ["Alpha"]);
         ui.key(Key::A, Modifiers::COMMAND);
         assert_eq!(ui.selected().len(), 4);
+    }
+
+    #[test]
+    fn folders_in_the_list_fold() {
+        let mut ui = Ui::new();
+        let open = |ui: &Ui| ui.app.open_rows().into_iter().map(|c| c.name).collect::<Vec<_>>();
+        // Überschrift; derselbe Text steht auch im Detailbereich
+        let nord = |ui: &Ui| ui.ctx.read_response(egui::Id::unique(("gruppe", "Kunden / Nord"))).unwrap().rect.center();
+        ui.click(ui.row("Alpha"));
+        let at = nord(&ui);
+        ui.click(at);
+        assert_eq!(open(&ui), ["Gamma", "Delta"]);
+        assert!(ui.find_text("Alpha").is_none() && ui.app.selected.is_empty(), "Unsichtbares bleibt nicht gewählt");
+        // Tasten überspringen Eingeklapptes
+        ui.key(Key::Home, Modifiers::NONE);
+        assert_eq!(ui.selected(), ["Gamma"]);
+        ui.app.selected.clear();
+        ui.key(Key::End, Modifiers::NONE);
+        assert_eq!(ui.selected(), ["Delta"]);
+        ui.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(ui.selected(), ["Gamma", "Delta"]);
+        // die Suche findet auch dort, danach ist wieder eingeklappt
+        ui.app.search = "alpha".into();
+        ui.frames(2);
+        assert!(ui.find_text("alpha.example").is_some());
+        ui.app.search.clear();
+        ui.frames(2);
+        assert_eq!(open(&ui), ["Gamma", "Delta"]);
+        // im Ordner selbst gibt es keine Überschrift, also auch nichts Eingeklapptes
+        ui.app.go(View::Folder, "Kunden / Nord");
+        assert_eq!(open(&ui), ["Alpha", "Beta"]);
+        ui.app.go(View::Recent, "");
+        assert_eq!(open(&ui), ["Alpha", "Delta", "Beta"]);
+        ui.app.go(View::Folder, "");
+        ui.frames(2);
+        // hineingeschoben: der Ordner geht auf
+        let gamma = ui.app.data().connections.iter().find(|c| c.name == "Gamma").unwrap().id.clone();
+        ui.app.selected.clear();
+        ui.app.move_selected(&gamma, "Kunden / Nord");
+        ui.frames(2);
+        assert_eq!(open(&ui), ["Alpha", "Beta", "Gamma", "Delta"]);
+        assert_eq!(ui.selected(), ["Gamma"]);
+        // alle auf einmal, und wieder auf
+        ui.app.close_groups(&["Kunden / Nord".into(), String::new()], true);
+        ui.frames(2);
+        assert!(open(&ui).is_empty() && ui.find_text("Ohne Ordner").is_some());
+        ui.key(Key::ArrowDown, Modifiers::NONE);
+        assert!(ui.app.selected.is_empty());
+        let at = nord(&ui);
+        ui.click(at);
+        assert_eq!(open(&ui), ["Alpha", "Beta", "Gamma"]);
     }
 
     #[test]
