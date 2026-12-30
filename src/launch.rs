@@ -5,6 +5,7 @@
 use crate::model::{Connection, Credential};
 #[cfg(windows)]
 use crate::model::{CLEANUP_AFTER_60, CLEANUP_KEEP, LAUNCH_FILE};
+use crate::offen::{Open, Window};
 use crate::options::Resolved;
 use zeroize::Zeroizing;
 use crate::sshpkg::SshPackage;
@@ -88,6 +89,8 @@ pub struct Launcher {
     /// laufende Sitzungen je TERMSRV-Ziel (Windows)
     #[cfg_attr(not(windows), allow(dead_code))]
     active: Arc<Mutex<HashMap<String, Sessions>>>,
+    /// offene Fenster je Verbindung
+    pub open: Open,
 }
 
 #[cfg(windows)]
@@ -242,7 +245,7 @@ pub fn sweep_leftovers() {
 
 impl Launcher {
     pub fn new(tx: Sender<Msg>, notify: Notify) -> Self {
-        Launcher { tx, notify, active: Arc::new(Mutex::new(HashMap::new())) }
+        Launcher { tx, notify, active: Arc::new(Mutex::new(HashMap::new())), open: Open::default() }
     }
 
     fn send(&self, m: Msg) {
@@ -252,6 +255,8 @@ impl Launcher {
 
     pub fn start(&self, job: Job) {
         let me = self.clone();
+        // schon hier, damit auch ein sofort folgender zweiter Start davon weiß; bei allem anderen endet der Eintrag mit dem Thread
+        let window = self.open.enter(&job.conn.id, job.action);
         std::thread::spawn(move || {
             let name = job.conn.name.clone();
             let kind = match job.action {
@@ -264,7 +269,7 @@ impl Launcher {
                 if job.opts.get(crate::options::RDP_CLIENT) != "builtin" {
                     instead = format!(" mit IronRDP, weil {} hier nicht verfügbar ist", rdpsession::SYSTEM_NAME);
                 }
-                rdpsession::Params::new(&job.conn, job.cred.as_ref(), &job.opts).and_then(|p| rdpsession::start(&p))
+                rdpsession::Params::new(&job.conn, job.cred.as_ref(), &job.opts).and_then(|p| rdpsession::start(&p, window.clone()))
             };
             let res = if job.conn.is_rdp() && rdpsession::wanted(&job.opts) {
                 builtin(&job)
@@ -274,7 +279,7 @@ impl Launcher {
                     me.send(Msg::Status(format!("Anmeldung für „{name}“ eingeben")));
                     return me.send(Msg::Ask(Box::new(Ask { job, what: freerdp::Question::Login { error: String::new() } })));
                 }
-                match me.start_rdp(job.clone()) {
+                match me.start_rdp(job.clone(), window.clone()) {
                     Err(RdpError::NoProgram(_)) if rdpsession::available() => builtin(&job),
                     Err(RdpError::NoProgram(e) | RdpError::Other(e)) => Err(e),
                     Ok(()) => Ok(()),
@@ -282,7 +287,7 @@ impl Launcher {
             } else if job.conn.is_rustdesk() && let Some(kind) = session::kind_for(job.action, &job.conn.host) {
                 let params = session::Params { kind, id: job.conn.host.clone(), name: job.conn.name.clone(), server: job.session.clone(), password: job.password.clone(), device_key: job.device_key.clone(), stored: false };
                 let (to, connection, host, server) = (me.clone(), job.conn.id.clone(), job.conn.host.clone(), job.session.key.clone());
-                session::start(&params, move |key| to.send(Msg::DeviceKey(DeviceKey { connection: connection.clone(), host: host.clone(), server: server.clone(), key })))
+                session::start(&params, window.clone(), move |key| to.send(Msg::DeviceKey(DeviceKey { connection: connection.clone(), host: host.clone(), server: server.clone(), key })))
             } else if job.conn.is_rustdesk() {
                 rustdesk::start(&job.conn.host, job.action)
             } else {
@@ -298,7 +303,7 @@ impl Launcher {
     // ---------------- RDP: Windows ----------------
 
     #[cfg(windows)]
-    fn start_rdp(&self, job: Job) -> Result<(), RdpError> {
+    fn start_rdp(&self, job: Job, window: Window) -> Result<(), RdpError> {
         use crate::platform::*;
         use std::os::windows::process::CommandExt;
         let c = &job.conn;
@@ -351,6 +356,7 @@ impl Launcher {
             Err(e) => return Err(RdpError::NoProgram(give_up(format!("mstsc konnte nicht gestartet werden: {e}")))),
         };
 
+        window.started(child.id());
         let active = self.active.clone();
         let after60 = job.cleanup == CLEANUP_AFTER_60;
         std::thread::spawn(move || {
@@ -368,6 +374,7 @@ impl Launcher {
                 let _ = std::fs::remove_file(&f);
                 let _ = f.parent().map(std::fs::remove_dir);
             }
+            drop(window);
         });
         Ok(())
     }
@@ -375,7 +382,7 @@ impl Launcher {
     // ---------------- RDP: Linux (FreeRDP) ----------------
 
     #[cfg(not(windows))]
-    fn start_rdp(&self, job: Job) -> Result<(), RdpError> {
+    fn start_rdp(&self, job: Job, window: Window) -> Result<(), RdpError> {
         use std::io::{BufRead, Write};
         let c = &job.conn;
         if let Some(p) = crate::model::host_problem(&c.host) {
@@ -397,6 +404,7 @@ impl Launcher {
                 let _ = stdin.write_all(format!("{pw}\n").as_bytes());
             }
         }
+        window.started(child.id());
         let me = self.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
@@ -417,6 +425,7 @@ impl Launcher {
                 }
             }
             let code = child.wait().ok().and_then(|s| s.code());
+            drop(window);
             let err = Vec::from(last).join("\n");
             let how = freerdp::Started { nla: with_pw, tofu: job.opts.get("authlevel") == "2", seconds: started.elapsed().as_secs() };
             match freerdp::end(code, &err, &how) {

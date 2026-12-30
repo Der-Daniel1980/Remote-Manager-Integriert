@@ -54,7 +54,9 @@ ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/
 
 ![Hauptfenster](docs/bilder/hauptfenster-hell.png)
 
-- **Verbinden:** Doppelklick, Enter oder der Knopf „Verbinden“ (in der Zeile unter der Maus und im Detailbereich rechts).
+- **Verbinden:** Doppelklick, Enter oder der Knopf „Verbinden“ (in der Zeile unter der Maus und im Detailbereich rechts). Ist zu der Verbindung schon ein Fenster offen,
+  wird vorher gefragt: noch eine neue aufbauen oder (Windows) das offene nach vorn holen. SSH fragt nicht, dort sind mehrere Terminals üblich.
+  Nach einem Neustart des Remote Managers zählen nur Fenster, die er seitdem geöffnet hat.
 - **Suchen:** einfach lostippen. Gesucht wird in allen Ordnern; der erste Treffer ist gleich gewählt, Enter verbindet.
 - **Zuletzt verwendet** (links oben) zeigt die 20 zuletzt geöffneten Verbindungen.
 - **Diesen PC freigeben** (links unten, anfangs aus): Andere verbinden sich mit ihrem RustDesk hierher, ohne dass hier eines installiert ist. Eingeschaltet stehen dort
@@ -317,6 +319,7 @@ Knöpfe „Ja“ und „Nein“.
 | Dateifenster (eigener Prozess) | `lblSessionState`, `chkHidden`, `btnDisconnect`; je Seite mit der Endung `Local` (dieser PC) oder `Remote` (Gerät): `txtPath…`, `btnUp…`, `btnHome…`, `btnNewFolder…`, `btnReload…`, `row…` (je Eintrag), `lblCount…`; `btnUpload`, `btnDownload`; Aufträge: `lblJobs`, `rowJob`, `btnCancelJob`, `btnClearJobs`; vorhandene Datei: `lblOverwritePath`, `chkOverwriteAll`, `btnReplace`, `btnSkip`, `btnCancelJob`; Löschen: `lblDeletePlace`, `lblDeleteNames`, `btnConfirmDelete`, `btnCancel`; Name: `txtName`, `btnOk`, `btnCancel`; Schließen während einer Übertragung: `btnLeave`, `btnCancel` |
 | Terminalfenster (eigener Prozess) | `lblSessionState`, `paneTerminal`, `lblShellTitle`, `lblNotice`, `btnPaste`, `btnCopy`, `btnDisconnect`; mehrere Zeilen einfügen: `btnConfirmPaste`, `btnCancel`; Shell beendet: `lblMessageText`, `btnNewShell`, `btnClose` |
 | Annahmefenster der Freigabe (eigener Prozess) | `lblHostPeer`, `lblHostPeerId`, `btnHostAccept`, `btnHostReject`, `btnHostClose` |
+| Verbindung ist schon offen (`dlgAlreadyOpen`) | `lblAlreadyOpen`, `btnConnectAgain`, `btnShowOpen` (nur Windows), `btnCancel` |
 | Geräte vom RustDesk-Server | `txtDeviceSearch`, `btnDeviceReload`, `chkDeviceAll`, `chkDeviceNew`, `lblDeviceCount`, `deviceItem:<RustDesk-ID>`, `txtDeviceFolder`, `chkDeviceSubfolders`, `lblDeviceNote`, `btnDeviceTake`, `btnDeviceSync`, `btnDeviceSettings` (nur ohne Einrichtung oder bei einem Fehler), `btnClose` |
 | Aus Remote Manager übernehmen | `btnTakeoverOpen`, `txtTakeoverPath` (geladene Datei: `lblTakeoverSource`), `txtTakeoverPassword`, `chkTakeoverSettings` (beim ersten Start `chkTakeoverRemember`), `btnTakeover` |
 | Anmeldung im Browser (Nextcloud, OneDrive) | `btnCopyLoginUrl` |
@@ -405,7 +408,7 @@ Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP
   `rdp` (.rdp für mstsc / Parameter für FreeRDP), `launch` (Start, Aufräumen), `platform` (DPAPI, Anmeldeinformationen, Secret Service),
   `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter),
   `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
-  `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
+  `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `offen` (welche Fenster offen sind), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
 - `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
 - `src/fassung.rs`: welche Module enthalten sind ([docs/MODULE.md](docs/MODULE.md))

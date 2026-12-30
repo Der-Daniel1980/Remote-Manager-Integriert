@@ -3,6 +3,7 @@
 //! Prozess ankommen, der den entsperrten Tresor hält – und damit Sitzungen offen bleiben, wenn das Hauptfenster geschlossen wird.
 //! Die Angaben, auch ein im Tresor gespeichertes Kennwort, gehen über die Standardeingabe, nie über die Befehlszeile.
 
+use crate::offen::Window;
 use crate::rustdesk::Action;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::fs::File;
@@ -221,12 +222,13 @@ pub const fn available() -> bool {
     cfg!(rustdesk_kern)
 }
 
-/// Sitzungsfenster öffnen. `learned` bekommt den Schlüssel des Geräts, sobald die Anmeldung geklappt hat (nur, wenn ein Kennwort mitging)
-pub fn start(p: &Params, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
-    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p, learned)
+/// Sitzungsfenster öffnen. `learned` bekommt den Schlüssel des Geräts, sobald die Anmeldung geklappt hat (nur, wenn ein Kennwort mitging);
+/// `window` gilt als offen, bis das Fenster zu ist
+pub fn start(p: &Params, window: Window, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
+    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p, window, learned)
 }
 
-pub fn start_with(exe: &Path, p: &Params, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
+pub fn start_with(exe: &Path, p: &Params, window: Window, learned: impl Fn(String) + Send + 'static) -> Result<(), String> {
     if let Some(e) = id_problem(&p.id) {
         return Err(e);
     }
@@ -240,12 +242,14 @@ pub fn start_with(exe: &Path, p: &Params, learned: impl Fn(String) + Send + 'sta
         let _ = child.kill();
         return Err(fail(e));
     }
+    window.started(child.id());
     let output = child.stdout.take();
     std::thread::spawn(move || {
         if let Some(o) = output {
             listen(BufReader::new(o), learned);
         }
         let _ = child.wait();
+        drop(window);
     });
     Ok(())
 }
@@ -378,8 +382,8 @@ mod tests {
     #[test]
     fn start_needs_a_server() {
         let p = Params { id: "123456789".into(), ..Default::default() };
-        assert!(start(&p, |_| {}).unwrap_err().contains("Einstellungen → RustDesk"));
+        assert!(start(&p, crate::offen::Open::default().enter("", Action::Control), |_| {}).unwrap_err().contains("Einstellungen → RustDesk"));
         let p = Params { id: "10.0.0.1".into(), server: server("rd.example", "", KEY), ..Default::default() };
-        assert!(start(&p, |_| {}).unwrap_err().contains("installierte RustDesk-Client"));
+        assert!(start(&p, crate::offen::Open::default().enter("", Action::Control), |_| {}).unwrap_err().contains("installierte RustDesk-Client"));
     }
 }

@@ -414,14 +414,18 @@ mod win {
     /// Eigenes Hauptfenster (sichtbar, ohne Besitzer, mit Titel – winits Hilfsfenster „Winit Thread Event Target“ gilt auch als
     /// sichtbar, hat aber keinen) wiederherstellen und nach vorn holen; geht auch aus einem anderen Thread
     pub fn raise_own_window() {
+        raise_window(std::process::id());
+    }
+
+    /// Dasselbe für das Fenster eines anderen Programms. Windows lässt das zu, solange der Benutzer gerade hier geklickt hat.
+    pub fn raise_window(of: u32) {
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
-        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> i32 {
+        unsafe extern "system" fn each(hwnd: HWND, of: LPARAM) -> i32 {
             let mut pid = 0;
             unsafe {
                 GetWindowThreadProcessId(hwnd, &mut pid);
-                if pid != GetCurrentProcessId() || IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() || GetWindowTextLengthW(hwnd) == 0 {
+                if pid != of as u32 || IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() || GetWindowTextLengthW(hwnd) == 0 {
                     return 1;
                 }
                 if IsIconic(hwnd) != 0 {
@@ -432,7 +436,7 @@ mod win {
             0
         }
         unsafe {
-            EnumWindows(Some(each), 0);
+            EnumWindows(Some(each), of as LPARAM);
         }
     }
 }

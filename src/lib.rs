@@ -13,6 +13,7 @@ pub mod launch;
 pub mod merge;
 pub mod model;
 pub mod nextcloud;
+pub mod offen;
 pub mod mremote;
 pub mod onedrive;
 pub mod options;

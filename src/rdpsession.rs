@@ -2,6 +2,7 @@
 //! (`remote-manager-integriert --rdp-session`), aus denselben Gründen wie bei [`crate::session`]. Hier gehört das Kennwort dazu;
 //! es geht wie alles andere über die Standardeingabe, nie über die Befehlszeile oder eine Datei.
 
+use crate::offen::Window;
 use crate::model::{Connection, Credential};
 use crate::options::{RDP_CLIENT, Resolved};
 use crate::rdp;
@@ -108,11 +109,12 @@ pub fn certificates() -> std::path::PathBuf {
     crate::paths::local_dir().join("rdp-zertifikate.txt")
 }
 
-pub fn start(p: &Params) -> Result<(), String> {
-    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p)
+/// `window`: gilt als offen, bis das Fenster zu ist
+pub fn start(p: &Params, window: Window) -> Result<(), String> {
+    start_with(&crate::paths::sibling_exe("remote-manager-integriert"), p, window)
 }
 
-pub fn start_with(exe: &Path, p: &Params) -> Result<(), String> {
+pub fn start_with(exe: &Path, p: &Params, window: Window) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Das RDP-Fenster konnte nicht gestartet werden: {e}");
     let mut child = Command::new(exe).arg(SWITCH).env_remove("SSLKEYLOGFILE").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(fail)?;
     let sent = child.stdin.take().map(|mut s| s.write_all(p.to_json().as_bytes()));
@@ -120,8 +122,10 @@ pub fn start_with(exe: &Path, p: &Params) -> Result<(), String> {
         let _ = child.kill();
         return Err(fail(e));
     }
+    window.started(child.id());
     std::thread::spawn(move || {
         let _ = child.wait();
+        drop(window);
     });
     Ok(())
 }

@@ -56,6 +56,8 @@ pub enum Outcome {
     ChangePassword { current: String, new: String },
     Confirmed(Action),
     WinCredChoice { remove: bool },
+    /// Zur Verbindung ist schon ein Fenster offen: noch eins, oder das offene nach vorn
+    AlreadyOpen { again: bool },
     /// Rückfrage beim Verbinden per RDP beantwortet: Antwort liegt im Dialog selbst (oberster Dialog)
     RdpAnswer,
     /// Nextcloud verbunden (Tresor entsperrt): Master-Passwort wird noch von der App geprüft
@@ -111,6 +113,7 @@ pub enum Dialog {
     ChangePassword { current: String, pw: String, pw2: String, error: String },
     #[cfg_attr(not(windows), allow(dead_code))]
     WinCredConflict { host: String, user: String },
+    AlreadyOpen { name: String, action: rustdesk::Action },
     RdpAsk(Box<RdpAsk>),
     NcConnect(Box<NcConnect>),
     OdConnect(Box<OdConnect>),
@@ -172,6 +175,7 @@ fn dialog_aid(id: &str) -> &'static str {
         "msg" => "dlgMessage",
         "confirm" => "dlgConfirm",
         "wincred" => "dlgWinCredential",
+        "open" => "dlgAlreadyOpen",
         "rdplogin" => "dlgRdpLogin",
         "rdpcert" => "dlgRdpCertificate",
         "rdpnonla" => "dlgRdpNoNla",
@@ -269,6 +273,29 @@ impl Dialog {
                     }
                     if primary_button(ui, "Entfernen und verbinden").clicked() {
                         out = Outcome::WinCredChoice { remove: true };
+                    }
+                });
+                out
+            }),
+            Dialog::AlreadyOpen { name, action } => modal(ctx, "open", 560.0, "Verbindung ist schon offen", |ui| {
+                let window = match action {
+                    rustdesk::Action::Files => "Dateifenster",
+                    rustdesk::Action::Terminal => "Terminalfenster",
+                    _ => "Fenster",
+                };
+                ui.label(format!("Zu „{name}“ ist schon ein {window} offen. Noch eine neue Verbindung aufbauen?")).aid("lblAlreadyOpen");
+                let mut out = Outcome::Keep;
+                footer(ui, |ui| {
+                    if ui.button("Abbrechen").aid("btnCancel").clicked() || escape_pressed(ctx) {
+                        out = Outcome::Close;
+                    }
+                    // fremde Fenster nach vorn holen geht nur unter Windows
+                    let new = if cfg!(windows) { ui.button("Neue Verbindung aufbauen") } else { primary_button(ui, "Neue Verbindung aufbauen") };
+                    if new.aid("btnConnectAgain").clicked() {
+                        out = Outcome::AlreadyOpen { again: true };
+                    }
+                    if cfg!(windows) && primary_button(ui, "Zum offenen Fenster").aid("btnShowOpen").clicked() {
+                        out = Outcome::AlreadyOpen { again: false };
                     }
                 });
                 out
@@ -2258,6 +2285,7 @@ mod tests {
             ("Passwort", "chpw", Dialog::ChangePassword { current: String::new(), pw: String::new(), pw2: String::new(), error: String::new() }, &data),
             ("Anderes Passwort", "syncpw", Dialog::SyncPassword { cloud: Cloud::OneDrive, pw: String::new(), error: String::new() }, &data),
             ("Rückfrage", "confirm", Dialog::Confirm { text: "Löschen?".into(), action: Action::DeleteConnections(Vec::new()) }, &data),
+            ("Schon offen", "open", Dialog::AlreadyOpen { name: "Werkstatt".into(), action: rustdesk::Action::Files }, &data),
             ("Eingabe", "input", Dialog::Input { title: "Neuer Ordner".into(), label: "Name".into(), value: String::new(), kind: InputKind::NewFolder { parent: String::new() }, error: String::new() }, &data),
             ("Meldung", "msg", Dialog::Message { title: "Titel".into(), text: "Text".into() }, &data),
         ];

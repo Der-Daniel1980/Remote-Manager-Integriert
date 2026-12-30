@@ -86,8 +86,8 @@ pub struct App {
     sort_desc: bool,
     clipboard: Option<arboard::Clipboard>,
     clear_clipboard_at: Option<(Instant, String)>,
-    /// Verbindungen, die nach einer Rückfrage (Windows-Anmeldung) noch gestartet werden sollen
-    pending_connect: Vec<(String, Option<Credential>, rustdesk::Action)>,
+    /// Verbindungen, die nach einer Rückfrage (schon offen, Windows-Anmeldung) noch gestartet werden sollen
+    pending_connect: Vec<Pending>,
     view: View,
     /// gewählter Ordner im Baum ("" = alle)
     selected_folder: String,
@@ -1070,21 +1070,26 @@ impl App {
     fn start_selected(&mut self, override_cred: Option<Credential>, action: rustdesk::Action) {
         let ids: Vec<String> = self.data().visible().filter(|c| self.selected.contains(&c.id) && (action == rustdesk::Action::Control || c.is_rustdesk())).map(|c| c.id.clone()).collect();
         for id in ids {
-            self.pending_connect.push((id, override_cred.clone(), action));
+            self.pending_connect.push(Pending { id, cred: override_cred.clone(), action, again: false });
         }
         self.process_pending(None);
     }
 
-    /// Startet wartende Verbindungen; fragt unter Windows nach, wenn mstsc eine eigene Anmeldung für den Host hat
+    /// Startet wartende Verbindungen; fragt nach, wenn eine schon offen ist oder (Windows) mstsc eine eigene Anmeldung für den Host hat
     fn process_pending(&mut self, decision: Option<bool>) {
         let mut decision = decision;
         let mut started = false;
-        while let Some((id, over, action)) = self.pending_connect.first().cloned() {
+        while let Some(Pending { id, cred: over, action, again }) = self.pending_connect.first().cloned() {
             let Some(v) = self.vault.as_mut() else { return };
             let Some(c) = v.data.visible().find(|c| c.id == id).cloned() else {
                 self.pending_connect.remove(0);
                 continue;
             };
+            // mehrere SSH-Terminals nebeneinander sind üblich
+            if !again && (c.is_rdp() || c.is_rustdesk()) && self.launcher.open.find(&c.id, action).is_some() {
+                self.dialogs.push(Dialog::AlreadyOpen { name: c.name.clone(), action });
+                break;
+            }
             let cred = match &over {
                 _ if c.is_rustdesk() => None,
                 Some(o) if o.id.is_empty() => None,
@@ -1717,6 +1722,15 @@ impl App {
 
     // ---------------- Dialog-Ergebnisse ----------------
 
+    /// Obersten Dialog zeichnen und beantworten
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        // nach „Sperren“ gibt es in diesem Bild keinen Tresor mehr
+        if let (Some(v), Some(dialog)) = (&self.vault, self.dialogs.last_mut()) {
+            let out = dialog.show(ctx, &v.data, &self.vault_path.display().to_string());
+            self.handle(out);
+        }
+    }
+
     fn handle(&mut self, out: Outcome) {
         match out {
             Outcome::Keep => {}
@@ -2076,12 +2090,33 @@ impl App {
                     Err(e) => self.dialog_error(e),
                 }
             }
+            Outcome::AlreadyOpen { again } => {
+                self.dialogs.pop();
+                let Some(first) = self.pending_connect.first_mut() else { return };
+                // Ist das Fenster inzwischen zu, wird doch neu verbunden
+                first.again = again || !self.launcher.open.raise(&first.id, first.action);
+                if !first.again {
+                    self.pending_connect.remove(0);
+                }
+                self.process_pending(None);
+            }
             Outcome::WinCredChoice { remove } => {
                 self.dialogs.pop();
                 self.process_pending(Some(remove));
             }
         }
     }
+}
+
+/// Verbindung, die gestartet werden soll
+#[derive(Clone)]
+struct Pending {
+    id: String,
+    /// siehe [`App::connect_selected`]
+    cred: Option<Credential>,
+    action: rustdesk::Action,
+    /// auch wenn dazu schon ein Fenster offen ist
+    again: bool,
 }
 
 /// „Zuletzt verbunden“ kurz (heute/gestern mit Uhrzeit, sonst Datum) und ausführlich für den Hinweis
@@ -2156,13 +2191,7 @@ impl eframe::App for App {
         if self.vault.is_some() && matches!(self.dialogs.last(), Some(Dialog::Ki(_))) {
             return self.ki_dialog(&ctx);
         }
-        // nach „Sperren“ gibt es in diesem Bild keinen Tresor mehr
-        if let (Some(v), false) = (&self.vault, self.dialogs.is_empty()) {
-            let path = self.vault_path.display().to_string();
-            let data = v.data.clone();
-            let out = self.dialogs.last_mut().unwrap().show(&ctx, &data, &path);
-            self.handle(out);
-        }
+        self.show_dialog(&ctx);
         // Kein regelmäßiges Neuzeichnen: Hintergrund-Threads wecken die Oberfläche selbst (Launcher-Notify)
     }
 
@@ -2346,6 +2375,7 @@ mod gallery {
                         "onedrive" => app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(false, None)))),
                         "nextcloud" => app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(false)))),
                         "confirm" => app.dialogs.push(Dialog::Confirm { text: "„DC01 – Domänencontroller“ löschen?\n\nZugangsdaten bleiben erhalten.".into(), action: Action::DeleteConnections(Vec::new()) }),
+                        "offen" => app.dialogs.push(Dialog::AlreadyOpen { name: "DC01 – Domänencontroller".into(), action: rustdesk::Action::Control }),
                         "synced" => states = vec![demo(Cloud::Nextcloud, "abgeglichen 12:04"), demo(Cloud::OneDrive, "abgeglichen 12:04 ⬆")],
                         // Passwortmanager – nur Anzeige, kein Aufruf von bw/passbolt
                         "pm" | "pmpb" => {

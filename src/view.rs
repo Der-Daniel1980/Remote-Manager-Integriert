@@ -1266,6 +1266,9 @@ mod tests {
                 app.ki_tick(ui.ctx());
                 app.main_screen(ui);
                 app.ki_dialog(ui.ctx());
+                if matches!(app.dialogs.last(), Some(Dialog::AlreadyOpen { .. })) {
+                    app.show_dialog(ui.ctx());
+                }
             });
             out.textures_delta.clear();
         }
@@ -1306,6 +1309,9 @@ mod tests {
                 app.ki_tick(ui.ctx());
                 app.main_screen(ui);
                 app.ki_dialog(ui.ctx());
+                if matches!(app.dialogs.last(), Some(Dialog::AlreadyOpen { .. })) {
+                    app.show_dialog(ui.ctx());
+                }
             });
             out.textures_delta.clear();
             let mut all = Vec::new();
@@ -1950,6 +1956,61 @@ mod tests {
         assert!(matches!(ui.app.dialogs.last(), Some(Dialog::Devices(d)) if d.note.is_empty()));
     }
 
+    /// Ist zu einer Verbindung schon ein Fenster offen, wird vor einem weiteren gefragt
+    #[test]
+    fn asks_before_connecting_twice() {
+        let mut ui = Ui::new();
+        // Ohne eingetragenen Server endet der Start einer RustDesk-Verbindung mit einer Meldung, ohne ein Programm zu öffnen
+        let mut c = Connection::new(RUSTDESK);
+        (c.name, c.host) = ("Werkstatt".into(), "123456789".into());
+        let device = c.id.clone();
+        ui.app.vault.as_mut().unwrap().data.connections.push(c);
+        ui.frames(2);
+        let asked = |ui: &Ui| matches!(ui.app.dialogs.last(), Some(Dialog::AlreadyOpen { .. }));
+        ui.click(ui.row("Alpha"));
+        let alpha = ui.app.selected.iter().next().unwrap().clone();
+        let open = ui.app.launcher.open.clone();
+        let window = open.enter(&alpha, rustdesk::Action::Control);
+        ui.app.connect_selected(None);
+        ui.frames(8);
+        assert!(asked(&ui), "{} Dialoge, Status „{}“", ui.app.dialogs.len(), ui.app.status);
+        assert_eq!(ui.app.status, "");
+        assert!(ui.find_text("Zu „Alpha“ ist schon ein Fenster offen. Noch eine neue Verbindung aufbauen?").is_some());
+        // Abbrechen: es bleibt nichts liegen
+        ui.click_text("Abbrechen");
+        assert!(ui.app.dialogs.is_empty() && ui.app.pending_connect.is_empty() && ui.app.status.is_empty());
+        // das offene Fenster genügt
+        ui.app.connect_selected(None);
+        ui.app.handle(Outcome::AlreadyOpen { again: false });
+        assert!(ui.app.dialogs.is_empty() && ui.app.pending_connect.is_empty() && ui.app.status.is_empty());
+        drop(window);
+        if !fassung::RUSTDESK {
+            return;
+        }
+        ui.app.selected = [device.clone()].into();
+        let screen = open.enter(&device, rustdesk::Action::Control);
+        ui.app.connect_selected(None);
+        ui.frames(8);
+        assert!(asked(&ui) && ui.app.status.is_empty());
+        ui.click_text("Neue Verbindung aufbauen");
+        assert!(ui.app.status.starts_with("Starte RustDesk „Werkstatt“") && !asked(&ui), "{}", ui.app.status);
+        // Dateien sind ein anderes Fenster als das Bild: dafür keine Frage
+        ui.app.status.clear();
+        ui.app.dialogs.clear();
+        ui.app.start_selected(None, rustdesk::Action::Files);
+        assert!(!ui.app.status.is_empty() && !asked(&ui));
+        // Fenster zu, während die Frage steht: „Zum offenen Fenster“ verbindet dann neu
+        assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); open.find(&device, rustdesk::Action::Files).is_none() }));
+        ui.app.dialogs.clear();
+        ui.app.connect_selected(None);
+        assert!(asked(&ui));
+        ui.app.status.clear();
+        drop(screen);
+        assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); open.find(&device, rustdesk::Action::Control).is_none() }));
+        ui.app.handle(Outcome::AlreadyOpen { again: false });
+        assert!(ui.app.status.starts_with("Starte RustDesk") && !asked(&ui));
+    }
+
     /// Online-Anzeige in der Liste, im Detailbereich und in der Geräteliste des Servers; ohne Antwort steht dort nichts davon
     #[test]
     fn rustdesk_devices_show_whether_they_are_online() {
@@ -2010,7 +2071,7 @@ mod tests {
         // auch wenn die Id noch irgendwo steht: es startet nichts
         ui.app.selected = [id.clone()].into();
         ui.app.connect_selected(None);
-        ui.app.pending_connect.push((id.clone(), None, rustdesk::Action::Control));
+        ui.app.pending_connect.push(Pending { id: id.clone(), cred: None, action: rustdesk::Action::Control, again: false });
         ui.app.process_pending(None);
         assert!(ui.app.status.is_empty() && ui.app.dialogs.is_empty() && ui.app.pending_connect.is_empty());
         // nur noch RustDesk im Tresor: Startseite statt leerer Liste
