@@ -881,7 +881,7 @@ impl eframe::App for TerminalWindow {
         let ctx = ui.ctx().clone();
         let p = palette(ui);
         let s = self.link.status();
-        let ready = self.link.ready(&s);
+        let ready = self.link.ready(&ctx, &s);
         if !ready {
             // Nach dem Wiederverbinden gibt es eine neue Shell
             self.told = None;

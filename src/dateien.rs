@@ -896,7 +896,7 @@ impl eframe::App for FileWindow {
         let ctx = ui.ctx().clone();
         let p = palette(ui);
         let s = self.link.status();
-        let ready = self.link.ready(&s);
+        let ready = self.link.ready(&ctx, &s);
         self.receive(&ctx);
         if ready && !self.connected {
             let path = self.remote.path.clone();

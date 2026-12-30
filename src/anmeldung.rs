@@ -104,6 +104,16 @@ impl Stored {
     }
 }
 
+/// So lange (Sekunden) muss nach dem Annehmen am Gerät hier Ruhe sein: ohne und mit angefangenem Kennwort
+const QUIET: f64 = 0.5;
+const QUIET_TYPED: f64 = 2.0;
+
+/// Tippt oder klickt hier gerade jemand?
+fn typing(e: &egui::Event) -> bool {
+    use egui::Event::*;
+    matches!(e, Key { .. } | Text(_) | Paste(_) | Ime(_) | PointerButton { .. })
+}
+
 /// Verbindung eines Fensters samt den Fragen, die dazugehören
 pub struct Link {
     pub params: Params,
@@ -113,8 +123,8 @@ pub struct Link {
     stored: Stored,
     /// Kennwort oder Code gefragt und noch nicht abgeschickt
     asked: bool,
-    /// Am Gerät angenommen, während hier gefragt wurde: erst nach einem Klick weiter
-    hold: bool,
+    /// Am Gerät angenommen, während hier gefragt wurde: weiter ab dieser Zeit (egui), jede Eingabe schiebt sie hinaus
+    hold: Option<f64>,
     pub closing: bool,
     /// Um den Schlüssel des Geräts hat sich [`Link::ready`] gekümmert
     remembered: bool,
@@ -133,7 +143,7 @@ impl Link {
         };
         let wake = ctx.clone();
         let viewer = Viewer::connect(kind, &params.id, params.server.always_relay, &params.device_key, move || wake.request_repaint());
-        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), stored, asked: false, hold: false, closing: false, remembered: false, trusted: false }
+        Link { params, viewer, password: Zeroizing::new(String::new()), code: Zeroizing::new(String::new()), stored, asked: false, hold: None, closing: false, remembered: false, trusted: false }
     }
 
     pub fn status(&self) -> Status {
@@ -144,14 +154,23 @@ impl Link {
     }
 
     /// Angemeldet, und der Schlüssel des Geräts ist der bekannte
-    pub fn ready(&mut self, s: &Status) -> bool {
+    pub fn ready(&mut self, ctx: &egui::Context, s: &Status) -> bool {
+        let (now, busy) = ctx.input(|i| (i.time, i.events.iter().any(typing)));
         if self.asked && !matches!(s.phase, Phase::Password { .. } | Phase::SecondFactor { .. }) {
-            // Am Gerät angenommen, während hier noch getippt wird: Der Rest des Kennworts darf nicht in der Shell landen
-            (self.asked, self.hold) = (false, true);
+            // Am Gerät angenommen, während hier vielleicht noch getippt wird: Der Rest des Kennworts darf nicht in der Shell landen
+            let typed = busy || !self.password.is_empty() || !self.code.is_empty();
+            (self.asked, self.hold) = (false, Some(now + if typed { QUIET_TYPED } else { QUIET }));
             self.password = Zeroizing::new(String::new());
             self.code = Zeroizing::new(String::new());
         }
-        let ready = s.phase == Phase::Running && !s.key_changed && !self.hold;
+        if let Some(until) = self.hold {
+            let until = if busy { until.max(now + QUIET_TYPED) } else { until };
+            self.hold = (now < until).then_some(until);
+            if self.hold.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            }
+        }
+        let ready = s.phase == Phase::Running && !s.key_changed && self.hold.is_none();
         if ready && !self.remembered && let Ok(v) = &self.viewer {
             // Nimmt ein noch unbekanntes Gerät die Verbindung an, ohne nach dem gespeicherten Kennwort zu fragen, bekäme es das sonst beim
             // nächsten Mal ungefragt
@@ -184,6 +203,7 @@ impl Link {
         match s.phase {
             Phase::Connecting => waiting(ui, &format!("Verbinde mit {} …", grouped(&self.params.id))),
             Phase::WaitForAccept => waiting(ui, "Bitte die Verbindung am Gerät annehmen."),
+            Phase::WaitForImage | Phase::Running if self.hold.is_some() => waiting(ui, "Am Gerät angenommen – gleich geht es weiter …"),
             Phase::WaitForImage => waiting(ui, "Angemeldet – warte auf das Bild …"),
             _ => {}
         }
@@ -238,12 +258,6 @@ impl Link {
             Phase::Insecure { text, known } => self.insecure(ctx, text, *known),
             Phase::Failed { title, text, relay } => return self.failed(ctx, title, text, *relay),
             Phase::Closed => self.closing = true,
-            Phase::WaitForImage | Phase::Running if self.hold => {
-                modal(ctx, "accepted", 420.0, "Verbindung angenommen", |ui| {
-                    ui.label("Die Verbindung wurde am Gerät angenommen, das Kennwort ist nicht mehr nötig.");
-                    footer(ui, |ui| self.hold = !primary_button(ui, "Weiter").aid("btnContinue").clicked());
-                });
-            }
             _ => {}
         }
         false
@@ -297,7 +311,7 @@ impl Link {
             });
             answer
         });
-        // Nimmt inzwischen jemand am Gerät an, geht es erst nach einem Klick weiter
+        // Nimmt inzwischen jemand am Gerät an, darf ein Klick auf diese Frage nicht mehr dort landen
         self.asked = answer.is_none();
         match (answer, &self.viewer) {
             (Some(true), Ok(v)) => {
@@ -380,7 +394,7 @@ impl Link {
         match (answer, &mut self.viewer) {
             (Some((true, via_relay)), Ok(v)) => {
                 v.reconnect(via_relay || self.params.server.always_relay);
-                (self.remembered, self.hold, self.asked, self.trusted) = (false, false, false, false);
+                (self.remembered, self.hold, self.asked, self.trusted) = (false, None, false, false);
                 return true;
             }
             (Some(_), _) => self.closing = true,
@@ -494,7 +508,7 @@ mod tests {
             code: Zeroizing::default(),
             stored: Stored::new("geheim".to_string().into()),
             asked: false,
-            hold: false,
+            hold: None,
             closing: false,
             remembered: false,
             trusted: false,
@@ -529,6 +543,49 @@ mod tests {
         assert!(!link.trusted && !link.stored.sent && !link.closing);
         frame(&mut link, press(egui::Key::Escape));
         assert!(link.closing && !link.stored.sent);
+    }
+
+    /// Am Gerät angenommen, während hier das Kennwort gefragt ist: von selbst weiter, aber nicht mitten im Tippen
+    #[test]
+    fn accepted_at_the_device_goes_on_by_itself() {
+        let ctx = egui::Context::default();
+        let new = |password: &str| Link {
+            params: Params { id: "123456789".into(), ..Default::default() },
+            viewer: Err("ohne Kern".into()),
+            password: password.to_string().into(),
+            code: Zeroizing::default(),
+            stored: Stored::default(),
+            asked: true,
+            hold: None,
+            closing: false,
+            remembered: false,
+            trusted: false,
+        };
+        let at = |link: &mut Link, phase: Phase, time: f64, events: Vec<egui::Event>| {
+            let s = Status { phase, encrypted: Some(true), ..Default::default() };
+            let mut ready = false;
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), events, focused: true, ..Default::default() }, |ui| {
+                ready = link.ready(ui.ctx(), &s);
+                link.dialogs(ui.ctx(), &s);
+            });
+            out.textures_delta.clear();
+            ready
+        };
+        let key = || vec![egui::Event::Text("x".into())];
+
+        let mut link = new("");
+        assert!(!at(&mut link, Phase::Password { wrong: false }, 1.0, vec![]) && link.asked && link.hold.is_none());
+        assert!(!at(&mut link, Phase::WaitForImage, 2.0, vec![]) && !at(&mut link, Phase::Running, 2.3, vec![]));
+        assert!(at(&mut link, Phase::Running, 2.6, vec![]) && at(&mut link, Phase::Running, 2.7, key()), "danach zählt Tippen nicht mehr");
+
+        let mut link = new("gehe");
+        assert!(!at(&mut link, Phase::Running, 10.0, vec![]) && link.password.is_empty(), "angefangenes Kennwort ist weg");
+        assert!(!at(&mut link, Phase::Running, 11.9, key()) && !at(&mut link, Phase::Running, 13.8, vec![]), "Tippen schiebt es hinaus");
+        assert!(at(&mut link, Phase::Running, 14.0, vec![]) && !link.closing);
+
+        let mut link = new("");
+        link.asked = false;
+        assert!(at(&mut link, Phase::Running, 20.0, vec![]), "ohne Frage sofort");
     }
 
     #[test]

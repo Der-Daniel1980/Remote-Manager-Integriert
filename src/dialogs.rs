@@ -192,7 +192,6 @@ fn dialog_aid(id: &str) -> &'static str {
         "claude" => "dlgClaude",
         "ask" => "dlgLogin",
         "insecure" => "dlgInsecure",
-        "accepted" => "dlgAccepted",
         "otherkey" => "dlgOtherKey",
         "winsession" => "dlgWindowsSession",
         "failed" => "dlgFailed",

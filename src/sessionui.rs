@@ -284,7 +284,7 @@ impl eframe::App for SessionWindow {
                 .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(12, 7)))
                 .show(ui, |ui| self.toolbar(ui, &s));
         }
-        let running = self.link.ready(&s);
+        let running = self.link.ready(&ctx, &s);
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(if running { Color32::BLACK } else { p.bg })).show(ui, |ui| {
             if !running {
                 self.leave();

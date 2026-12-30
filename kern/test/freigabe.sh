@@ -52,11 +52,10 @@ ok "zufällige ID, Kennwort mit 8 Zeichen" test "${#ID}${#WORD}" = 108
 # Kennt der Server die ID schon und wurde neu gestartet, dauert es etwas
 ok "Anfrage kommt an" connect || for _ in 1 2 3; do connect && break; done
 picture "$A" 1-frage
-ok "Annehmen" button RustDesk-Anfrage 60; sleep 3
-ok "angenommen" accepted
-# der Gast war beim Kennwort: Tasten gehen erst nach „Weiter“ an diesen PC
-g type --delay 60 'geheim'; sleep 0.7; ok "vor „Weiter“ keine Taste" test ! -s getippt
-g mousemove 872 536 click 1; sleep 0.7
+# Der Gast tippt gerade ein Kennwort, während hier angenommen wird: ohne Klick weiter, und nichts davon kommt an (sonst stünde es vor „Hallo Welt“)
+g mousemove 700 480; g type --delay 150 'geheimgeheimgeheim' & TYPING=$!; sleep 0.8
+ok "Annehmen" button RustDesk-Anfrage 60; wait $TYPING; sleep 3
+ok "angenommen" accepted; picture "$B" 1-gast
 g mousemove 300 300 click 1; sleep 0.7; g type --delay 60 'Hallo Welt'; g key Return; sleep 1
 ok "Maus und Tastatur" grep -qx "Hallo Welt" getippt
 picture "$A" 2-host; picture "$B" 2-gast
