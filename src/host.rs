@@ -238,6 +238,10 @@ impl Host {
     }
 
     /// Ist der Prozess weg, steht der Grund schon in `state`
+    pub fn pid(&self) -> u32 {
+        lock(&self.child).id()
+    }
+
     pub fn send(&mut self, order: Order) {
         let _ = self.write(&order.to_line());
     }

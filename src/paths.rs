@@ -4,10 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-const APP: &str = "RemoteManagerIntegriert";
-#[cfg(not(windows))]
-const APP: &str = "remote-manager-integriert";
+/// Ordnername; der Testbau für Updates (docs/UPDATE.md §5) hat eigene Ordner und berührt nichts von einer echten Installation
+pub const APP: &str = match (cfg!(windows), cfg!(feature = "updatetest")) {
+    (true, false) => "RemoteManagerIntegriert",
+    (false, false) => "remote-manager-integriert",
+    (true, true) => "RemoteManagerIntegriert-Updatetest",
+    (false, true) => "remote-manager-integriert-updatetest",
+};
 
 fn ensure(p: PathBuf) -> PathBuf {
     if !p.exists() {

@@ -2,16 +2,18 @@
 # Baut Remote Manager Integriert unter Linux. Mit „install“ zusätzlich nach ~/.local (Programm, KDE-Startmenü, Symbol).
 #   ./build-linux.sh            -> target/release/remote-manager-integriert (+ remote-manager-integriert-ssh, remote-manager-integriert-cli)
 #   ./build-linux.sh install    -> zusätzlich ~/.local/bin, ~/.local/share/applications, Symbol
-#   ./build-linux.sh [install] --ohne-rustdesk   -> Fassung ohne RustDesk (docs/MODULE.md), braucht weniger Pakete
+#   ./build-linux.sh paket      -> dist/RemoteManagerIntegriert-Linux-x86_64.tar.gz für ein Release (docs/UPDATE.md §4)
+#   ./build-linux.sh [install|paket] --ohne-rustdesk   -> Fassung ohne RustDesk (docs/MODULE.md), braucht weniger Pakete
 set -euo pipefail
 cd "$(dirname "$0")"
 
-install= rustdesk=1 module=()
+install= paket= rustdesk=1 module=()
 for a in "$@"; do
     case "$a" in
         install) install=1 ;;
+        paket) paket=1 ;;
         --ohne-rustdesk) rustdesk= module=(--no-default-features --features rdp,mcp) ;;
-        *) echo "Aufruf: $0 [install] [--ohne-rustdesk]" >&2; exit 2 ;;
+        *) echo "Aufruf: $0 [install] [paket] [--ohne-rustdesk]" >&2; exit 2 ;;
     esac
 done
 [[ "$(uname -m)" == x86_64 ]] || rustdesk= # nur dort gibt es die eingebauten Fenster für RustDesk und RDP
@@ -56,24 +58,39 @@ if [[ -n "$rustdesk" ]]; then
     fi
 fi
 
+if [[ -n "$paket" ]]; then
+    [[ "$(uname -m)" == x86_64 ]] || { echo "Das Paket gibt es nur für x86_64." >&2; exit 1; }
+    # Keine Pfade dieses Rechners (Benutzername) in die Programme übernehmen
+    export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/remote-manager-integriert"
+    export CFLAGS_x86_64_unknown_linux_gnu="-ffile-prefix-map=$HOME=/build" CXXFLAGS_x86_64_unknown_linux_gnu="-include cstdint -ffile-prefix-map=$HOME=/build"
+fi
 cargo build --release --locked --bins "${module[@]}"
 target="${CARGO_TARGET_DIR:-target}/release"
 
-if [[ -n "$install" ]]; then
-    install -Dm755 "$target/remote-manager-integriert"      "$HOME/.local/bin/remote-manager-integriert"
-    install -Dm755 "$target/remote-manager-integriert-ssh"  "$HOME/.local/bin/remote-manager-integriert-ssh"
-    install -Dm755 "$target/remote-manager-integriert-cli"  "$HOME/.local/bin/remote-manager-integriert-cli"
-    install -Dm644 packaging/remote-manager-integriert.desktop   "$HOME/.local/share/applications/remote-manager-integriert.desktop"
-    # Voller Pfad: Nicht jede Sitzung sucht in ~/.local/bin, das Startmenü fände das Programm sonst nicht
-    sed -i "s|^Exec=.*|Exec=\"$HOME/.local/bin/remote-manager-integriert\"|" "$HOME/.local/share/applications/remote-manager-integriert.desktop"
-    install -Dm644 packaging/remote-manager-integriert.png       "$HOME/.local/share/icons/hicolor/256x256/apps/remote-manager-integriert.png"
-    install -Dm644 -t "$HOME/.local/share/doc/remote-manager-integriert" LICENSE packaging/licenses/*
-    if [[ "${#module[@]}" -gt 0 ]]; then
-        sed -i -e 's/, SSH- und RustDesk-Verb/ und SSH-Verb/' -e 's/, SSH und RustDesk verw/ und SSH verw/' -e 's/RustDesk;//' "$HOME/.local/share/applications/remote-manager-integriert.desktop"
-        install -m644 packaging/licenses-ohne-rustdesk/bibliotheken.txt "$HOME/.local/share/doc/remote-manager-integriert/bibliotheken.txt"
+if [[ -n "$install$paket" ]]; then
+    # Inhalt des Pakets; „install“ benutzt denselben
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    stage="$tmp/remote-manager-integriert"
+    install -Dm755 -t "$stage" "$target"/remote-manager-integriert{,-ssh,-cli} packaging/linux/installieren.sh
+    install -Dm644 -t "$stage" README.md LICENSE packaging/remote-manager-integriert.{desktop,png}
+    install -Dm644 -t "$stage/licenses" packaging/licenses/*
+    if ((${#module[@]})); then
+        sed -i -e 's/, SSH- und RustDesk-Verb/ und SSH-Verb/' -e 's/, SSH und RustDesk verw/ und SSH verw/' -e 's/RustDesk;//' "$stage/remote-manager-integriert.desktop"
+        install -m644 packaging/licenses-ohne-rustdesk/bibliotheken.txt "$stage/licenses/bibliotheken.txt"
     fi
-    command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
-    echo "Installiert: ~/.local/bin/remote-manager-integriert (Startmenü: „Remote Manager Integriert“)."
+fi
+
+if [[ -n "$paket" ]]; then
+    tools/kern-pruefen.sh "$( ((${#module[@]})) && echo ohne || echo mit )" x86_64-unknown-linux-gnu "$stage"/remote-manager-integriert{,-ssh,-cli}
+    archiv="dist/RemoteManagerIntegriert$( ((${#module[@]})) && echo -ohne-RustDesk || true )-Linux-x86_64.tar.gz"
+    mkdir -p dist
+    tar -C "$tmp" --owner=0 --group=0 --numeric-owner --sort=name -czf "$archiv" remote-manager-integriert
+    echo "Fertig: $archiv (braucht glibc $(grep -aohE 'GLIBC_2\.[0-9]+' "$stage"/remote-manager-integriert{,-ssh,-cli} | sort -Vu | tail -1 | cut -d_ -f2) oder neuer)"
+fi
+
+if [[ -n "$install" ]]; then
+    bash "$stage/installieren.sh"
 fi
 
 missing=()

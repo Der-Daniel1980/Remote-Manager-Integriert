@@ -7248,7 +7248,7 @@ checksum = "2b15c43186be67a4fd63bee50d0303afffcef381492ebe2c5d87f324e1b8815c"
 
 [[package]]
 name = "remote-manager-integriert"
-version = "0.12.7"
+version = "0.13.0"
 dependencies = [
  "aes 0.9.4",
  "alacritty_terminal",
@@ -7260,6 +7260,7 @@ dependencies = [
  "dirs",
  "eframe",
  "egui",
+ "flate2",
  "hmac 0.13.0",
  "image",
  "libc",
@@ -7272,6 +7273,7 @@ dependencies = [
  "rm-rdp",
  "serde_json 1.0.157",
  "sha2 0.11.1",
+ "tar",
  "windows-sys 0.61.2",
  "winit",
  "zeroize",
@@ -8666,6 +8668,16 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
 
 [[package]]
 name = "target_build_utils"

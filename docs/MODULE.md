@@ -14,8 +14,8 @@ Voreingestellt sind alle drei. Der Tresor, SSH, Abgleich, Passwortmanager und Ko
 
 | Fassung | Bau | Setup |
 |---|---|---|
-| mit RustDesk | `cargo build` | `RemoteManagerIntegriert-Setup-<Version>.exe` |
-| ohne RustDesk | `cargo build --no-default-features --features rdp,mcp` | `RemoteManagerIntegriert-ohne-RustDesk-Setup-<Version>.exe` |
+| mit RustDesk | `cargo build` | `RemoteManagerIntegriert-Setup.exe` |
+| ohne RustDesk | `cargo build --no-default-features --features rdp,mcp` | `RemoteManagerIntegriert-ohne-RustDesk-Setup.exe` |
 
 Beide sind dasselbe Programm mit gleichem Namen, Installationsordner und Datenordner: **Die eine ersetzt beim Installieren die andere**,
 Tresor und Einstellungen bleiben. Unter „Apps“ steht bei der kleineren „(ohne RustDesk)“, im Programm unter „Info“ ebenso.
@@ -37,7 +37,7 @@ Die Lizenz ist für beide die AGPL-3.0. Die Listen der einkompilierten Bibliothe
 python3 tools/licenses.py         # beide Lizenzlisten
 ```
 
-`build-installer.ps1` baut danach beide Setups und schreibt beide Prüfsummen nach `dist\SHA256SUMS.txt`. `tools/kern-pruefen.sh` läuft beim Windows-Bau
+`build-installer.ps1` baut danach beide Setups und schreibt beide Prüfsummen nach `dist\SHA256SUMS`. `tools/kern-pruefen.sh` läuft beim Windows-Bau
 mit und bricht ab, wenn in der Fassung ohne RustDesk doch Teile des Kerns stecken oder er in der anderen fehlt.
 
 Tests immer in beiden Fassungen: `cargo test` und `cargo test --no-default-features --features rdp,mcp`.

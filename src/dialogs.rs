@@ -10,6 +10,7 @@ use rmcore::model::*;
 use rmcore::onedrive;
 use rmcore::options;
 use rmcore::pm::{self, Provider};
+use rmcore::update::Updater;
 use rmcore::{fassung, rdserver, rustdesk};
 use std::path::PathBuf;
 use std::process::Command;
@@ -1300,6 +1301,9 @@ pub struct DefaultsEditor {
     /// mstsc bzw. FreeRDP auf diesem Rechner
     rdp_system: Option<String>,
     login: RdLogin,
+    /// Updates gelten für diesen Rechner und stehen nicht im Tresor
+    updater: Option<Updater>,
+    auto_update: bool,
     pub error: String,
 }
 
@@ -1314,12 +1318,28 @@ pub const TAB_RUSTDESK: u8 = 2;
 impl DefaultsEditor {
     pub fn new(d: &VaultData) -> Self {
         let client = rustdesk::configured_path();
-        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: if fassung::RUSTDESK { rustdesk::detect() } else { None }, rdp_system: rmcore::rdpsession::system_client(), login: RdLogin::default(), error: String::new() }
+        DefaultsEditor { tab: 0, values: DefaultValues::of(d), original: DefaultValues::of(d), client_original: client.clone(), client, client_found: if fassung::RUSTDESK { rustdesk::detect() } else { None }, rdp_system: rmcore::rdpsession::system_client(), login: RdLogin::default(), updater: None, auto_update: true, error: String::new() }
     }
 
     pub fn on_tab(mut self, tab: u8) -> Self {
         self.tab = tab;
         self
+    }
+
+    pub fn with_updates(mut self, updater: Updater) -> Self {
+        self.auto_update = updater.auto();
+        self.updater = Some(updater);
+        self
+    }
+
+    /// „Automatisch aktualisieren“ umgestellt: neuer Wert
+    pub fn auto_changed(&self) -> Option<bool> {
+        self.updater.as_ref().filter(|u| u.auto() != self.auto_update).map(|_| self.auto_update)
+    }
+
+    /// Nichts geändert, der Dialog darf ohne Rückfrage zugehen
+    pub fn untouched(&self) -> bool {
+        !self.changed() && !self.client_changed() && self.auto_changed().is_none()
     }
 
     /// Hat der Benutzer den Pfad des Clients geändert?
@@ -1474,6 +1494,10 @@ impl DefaultsEditor {
                     options_ui(ui, &format!("def-{kind}"), options::for_kind(kind), values, false, &|k| options::find(kind, k).map(|o| o.factory.to_string()).unwrap_or_default());
                 }
                 _ => {
+                    let blocked = !self.untouched();
+                    if let Some(u) = &self.updater {
+                        crate::app::updateui::section(ui, u, &mut self.auto_update, blocked);
+                    }
                     let v = &mut self.values;
                     if cfg!(windows) {
                         header(ui, "RDP-Anmeldedaten");
@@ -1540,6 +1564,8 @@ impl DefaultsEditor {
                                 client_found: None,
                                 rdp_system: None,
                                 login: RdLogin::default(),
+                                updater: self.updater.clone(),
+                                auto_update: self.auto_update,
                                 error: String::new(),
                             }))
                         }
@@ -2185,6 +2211,8 @@ mod tests {
         ssh_defaults.tab = 1;
         let mut general_defaults = DefaultsEditor::new(&data);
         general_defaults.tab = 3;
+        let mut general_defaults = general_defaults.with_updates(Updater::new(&std::env::temp_dir().join("rm-gibt-es-nicht"), false));
+        general_defaults.auto_update = false;
         let mut with_server = data.clone();
         with_server.rustdesk_server = "http://rustdesk.example:21114".into();
         with_server.rustdesk_token = "x".into();

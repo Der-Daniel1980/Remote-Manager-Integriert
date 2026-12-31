@@ -273,6 +273,11 @@ impl App {
         self.ki.watching.clear();
     }
 
+    /// Arbeitet Claude gerade auf einem Gerät?
+    pub(super) fn ki_in_use(&self) -> bool {
+        self.ki.hub.views().iter().any(is_open)
+    }
+
     pub(super) fn ki_exit(&mut self) {
         self.ki.hub.set(false, false, vec![]);
         self.ki.kanal = None;

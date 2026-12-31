@@ -1,4 +1,5 @@
-# Baut beide Windows-Setups (docs/KERN.md §5). Veröffentlicht nichts: Das Ergebnis liegt 14 Tage als Artefakt „setups“ beim Lauf.
+# Baut alles für ein Release (docs/UPDATE.md §4): beide Windows-Setups, beide Linux-Pakete und SHA256SUMS.
+# Veröffentlicht nichts: Das Ergebnis liegt 14 Tage als Artefakt „setups“ beim Lauf.
 name: Setups
 
 on:
@@ -66,8 +67,44 @@ jobs:
           python3 tools/licenses.py
           git diff --stat --exit-code -- packaging
 
+  linux:
+    # älteste angebotene Version: Das Programm läuft auf Systemen mit dieser oder einer neueren glibc
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - fassung: mit
+          - fassung: ohne
+            schalter: --ohne-rustdesk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends cmake ninja-build nasm pkg-config libclang-dev libssl-dev libx11-dev libxi-dev libxtst-dev \
+            libxcb-shm0-dev libxcb-randr0-dev libxkbcommon-dev libasound2-dev
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Paket bauen
+        run: CARGO_BUILD_JOBS="$(nproc)" ./build-linux.sh paket ${{ matrix.schalter }}
+      - name: Programme starten
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "$("$RUNNER_TEMP/remote-manager-integriert/remote-manager-integriert" --version-nennen)" = "$version"
+          "$RUNNER_TEMP/remote-manager-integriert/remote-manager-integriert-cli" --vault "$RUNNER_TEMP/gibt-es-nicht.rmv" status | grep no_vault
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programme-linux-${{ matrix.fassung }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   setups:
-    needs: programme
+    needs: [programme, linux]
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -97,18 +134,21 @@ jobs:
       - name: Setups still installieren
         shell: powershell
         run: |
-          foreach ($s in Get-ChildItem dist\RemoteManagerIntegriert-*Setup-*.exe) {
+          foreach ($s in Get-ChildItem dist\RemoteManagerIntegriert*-Setup.exe) {
             $p = Start-Process $s.FullName -ArgumentList '/S', '/NOSTART' -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "$($s.Name): $($p.ExitCode)" }
             $out = & "$env:LOCALAPPDATA\Programs\RemoteManagerIntegriert\remote-manager-integriert-cli.exe" --vault "$env:RUNNER_TEMP\gibt-es-nicht.rmv" status
             if ("$out" -notmatch 'no_vault') { throw "$($s.Name): installiertes Programm startet nicht: $out" }
           }
+          $sums = @(Get-Content dist\SHA256SUMS)
+          if ($sums.Count -ne 4) { throw "SHA256SUMS nennt nicht genau vier Dateien: $sums" }
           exit 0 # ohne Tresor endet die CLI mit 3, das gälte sonst als Fehlschlag
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: setups
           path: |
             dist/*.exe
-            dist/SHA256SUMS.txt
+            dist/*.tar.gz
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14

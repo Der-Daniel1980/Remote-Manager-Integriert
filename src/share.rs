@@ -83,6 +83,22 @@ impl Share {
         }
     }
 
+    /// Freigabe-Prozess; er endet mit diesem Fenster
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.host.as_ref().map(Host::pid)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_in_use(&mut self) {
+        self.on = true;
+        self.state.peers.push(host::Peer { accepted: true, ..Default::default() });
+    }
+
+    /// Steuert gerade jemand diesen PC?
+    pub(super) fn in_use(&self) -> bool {
+        self.state.peers.iter().any(|p| p.accepted)
+    }
+
     fn send(&mut self, order: Order) {
         if let Some(h) = &mut self.host {
             h.send(order);
@@ -169,8 +185,7 @@ impl App {
             Some(Act::Close(conn)) => self.share.send(Order::Close(conn)),
             Some(Act::Server) => {
                 egui::Popup::close_all(ui.ctx());
-                let e = DefaultsEditor::new(self.data()).on_tab(TAB_RUSTDESK);
-                self.dialogs.push(Dialog::Defaults(Box::new(e)));
+                self.open_defaults(TAB_RUSTDESK);
             }
             Some(Act::OpenInstalled) => {
                 egui::Popup::close_all(ui.ctx());

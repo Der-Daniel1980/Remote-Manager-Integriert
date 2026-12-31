@@ -379,8 +379,7 @@ impl App {
             }
             let r = nav_row(ui, NavIcon::Line(Icon::Sliders), 0, None, false, "Einstellungen", None).resp.aid("btnDefaults").on_hover_text(if fassung::RUSTDESK { "Standard-Einstellungen für RDP und SSH, RustDesk-Server und -Client" } else { "Standard-Einstellungen für RDP und SSH" });
             if r.clicked() {
-                let e = DefaultsEditor::new(self.data());
-                self.dialogs.push(Dialog::Defaults(Box::new(e)));
+                self.open_defaults(0);
             }
             let r = nav_row(ui, NavIcon::Line(Icon::Dots), 0, None, false, "Mehr", None).resp.aid("btnMore");
             egui::Popup::menu(&r).align(egui::RectAlign::TOP_START).show(|ui| self.more_menu(ui));
@@ -1237,7 +1236,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("test.rmv");
             let ctx = egui::Context::default();
-            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), path.clone());
+            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), path.clone(), rmcore::update::Updater::new(path.parent().unwrap(), false), Vec::new());
             let mut v = Vault::create(&path, "Nur-ein-Test-1").unwrap();
             for (name, group, kind, used) in [("Alpha", "Kunden / Nord", RDP, 3), ("Beta", "Kunden / Nord", SSH, 1), ("Gamma", "Zentrale", RDP, 0), ("Delta", "", RDP, 2)] {
                 let mut c = Connection::new(kind);
@@ -2262,7 +2261,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("rm-start-{}", new_id()));
             std::fs::create_dir_all(&dir).unwrap();
             let ctx = egui::Context::default();
-            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), dir.join("neu.rmv"));
+            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), dir.join("neu.rmv"), rmcore::update::Updater::new(&dir, false), Vec::new());
             app.look = Look { theme: egui::ThemePreference::Light, zoom: 1.0 };
             app.look.apply(&ctx);
             // Tests fassen den Schlüsselspeicher des Systems nicht an
@@ -2324,6 +2323,44 @@ mod tests {
             assert!(self.app.nc.is_none() && self.app.od.is_none(), "nichts wird mit der Datei des Remote Managers abgeglichen");
             assert_eq!(std::fs::read(OLD_VAULT).unwrap(), old);
         }
+    }
+
+    /// „Jetzt aktualisieren“ startet nur neu, wenn nichts offen ist, und der Hinweis nach dem Update verschwindet wieder
+    #[test]
+    fn update_waits_for_the_user() {
+        use rmcore::update::{Version, View};
+        let version = Version::parse("99.0.0").unwrap();
+        let mut s = Start::new();
+        s.app.vault = Some(Vault::create(&s.dir.join("neu.rmv"), "Nur-ein-Test-1").unwrap());
+        s.app.update.updater.show(View::Ready(version));
+        s.frames(START_SIZE, 3);
+        assert!(s.app.dialogs.is_empty(), "von selbst geschieht nichts");
+        let press = |s: &Start| s.app.update.updater.fetch_now(&(std::sync::Arc::new(|| {}) as rmcore::launch::Notify));
+
+        // ein offener Dialog könnte Eingaben enthalten
+        s.app.dialogs.push(Dialog::Message { title: "Offen".into(), text: "bleibt".into() });
+        press(&s);
+        s.frames(START_SIZE, 3);
+        assert_eq!(s.app.dialogs.len(), 1);
+        s.app.dialogs.clear();
+        s.frames(START_SIZE, 2);
+        // hier liegt nichts Echtes bereit: Meldung statt Neustart
+        assert!(matches!(s.app.dialogs.as_slice(), [Dialog::Message { title, .. }] if title == "Nicht aktualisiert"));
+        s.app.dialogs.clear();
+
+        // Gegenstelle verbunden: Es bleibt alles, wie es ist
+        if fassung::RUSTDESK {
+            s.app.share.pretend_in_use();
+            press(&s);
+            s.frames(START_SIZE, 2);
+            assert!(matches!(s.app.dialogs.as_slice(), [Dialog::Message { title, text }] if title == "Noch nicht aktualisiert" && text.contains("verbunden")));
+        }
+
+        // Einstellungen: der Schalter gilt erst mit „Übernehmen“ und ist eine Änderung
+        s.app.dialogs.clear();
+        s.app.open_defaults(0);
+        let Some(Dialog::Defaults(e)) = s.app.dialogs.last() else { panic!() };
+        assert!(e.untouched() && e.auto_changed().is_none());
     }
 
     /// Der Knopf auf dem Startbildschirm ist auch im kleinsten Fenster erreichbar, und die Übernahme legt den Tresor an

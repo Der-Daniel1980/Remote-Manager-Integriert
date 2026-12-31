@@ -90,18 +90,87 @@ mod win {
 
     /// Text aus HKEY_LOCAL_MACHINE lesen (64-Bit-Sicht); None = nicht vorhanden
     pub fn registry_text(key: &str, value: &str) -> Option<String> {
-        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        registry_read(windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE, key, value)
+    }
+
+    fn registry_read(root: windows_sys::Win32::System::Registry::HKEY, key: &str, value: &str) -> Option<String> {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
         let (k, v) = (wide(key), wide(value));
         let mut buf = vec![0u16; 1024];
         let mut len = (buf.len() * 2) as u32;
         // SAFETY: Puffer und Länge gehören zusammen; RegGetValueW schließt den Text immer mit 0 ab
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) };
+        let r = unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) };
         if r != 0 {
             return None;
         }
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         let s = String::from_utf16_lossy(&buf[..n]).trim().to_string();
         (!s.is_empty()).then_some(s)
+    }
+
+    /// Text aus HKEY_CURRENT_USER lesen; None = nicht vorhanden
+    pub fn registry_user_text(key: &str, value: &str) -> Option<String> {
+        registry_read(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, key, value)
+    }
+
+    /// Text in einem vorhandenen Schlüssel unter HKEY_CURRENT_USER ändern
+    pub fn set_registry_user_text(key: &str, value: &str, text: &str) -> bool {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+        let (k, v, t) = (wide(key), wide(value), wide(text));
+        // SAFETY: alle Texte enden mit 0, die Länge zählt in Bytes samt der 0
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), REG_SZ, t.as_ptr().cast(), (t.len() * 2) as u32) == 0 }
+    }
+
+    /// Laufende Prozesse, deren Programm eine dieser Dateien ist
+    pub fn running_programs(files: &[std::path::PathBuf]) -> Vec<u32> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        // Kurznamen und Verweise auflösen; eine fehlende Datei kann nicht laufen
+        let files: Vec<std::path::PathBuf> = files.iter().filter_map(|f| std::fs::canonicalize(f).ok()).collect();
+        let names: Vec<String> = files.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().to_lowercase())).collect();
+        let mut found = Vec::new();
+        // SAFETY: Handles werden geschlossen, Puffer und Längen gehören zusammen
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut e) != 0;
+            while more {
+                if names.contains(&from_wide(e.szExeFile.as_ptr()).to_lowercase()) {
+                    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
+                    if !h.is_null() {
+                        let mut buf = vec![0u16; 32768];
+                        let mut len = buf.len() as u32;
+                        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                            let path = String::from_utf16_lossy(&buf[..len as usize]);
+                            if std::fs::canonicalize(path).is_ok_and(|p| files.contains(&p)) {
+                                found.push(e.th32ProcessID);
+                            }
+                        }
+                        CloseHandle(h);
+                    }
+                }
+                more = Process32NextW(snap, &mut e) != 0;
+            }
+            CloseHandle(snap);
+        }
+        found
+    }
+
+    pub fn end_process(pid: u32) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        // SAFETY: Handle wird geprüft und geschlossen
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !h.is_null() {
+                TerminateProcess(h, 1);
+                CloseHandle(h);
+            }
+        }
     }
 
     /// DPAPI mit Entropie "RemoteManagerIntegriert|<Zweck>"
@@ -452,6 +521,23 @@ mod unix {
     pub fn restrict_dir_to_user(p: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
+    }
+
+    /// Laufende Prozesse, deren Programm eine dieser Dateien ist
+    pub fn running_programs(files: &[std::path::PathBuf]) -> Vec<u32> {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let files: Vec<_> = files.iter().filter_map(|f| id(f)).collect();
+        let Ok(all) = std::fs::read_dir("/proc") else { return Vec::new() };
+        // Prozesse anderer Benutzer lassen sich nicht nachsehen und zählen nicht
+        all.flatten().filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, id(&e.path().join("exe"))?))).filter(|(_, exe)| files.contains(exe)).map(|(pid, _)| pid).collect()
+    }
+
+    pub fn end_process(pid: u32) {
+        // SAFETY: einfacher Systemaufruf; 0 und Werte jenseits von i32 meinten mehrere Prozesse
+        if let Some(pid) = i32::try_from(pid).ok().filter(|p| *p > 0) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
     }
 
     /// Schreibsperre am Tresor für „lesen → zusammenführen → schreiben“ (docs/AUTOMATION.md §1): Dateisperre auf

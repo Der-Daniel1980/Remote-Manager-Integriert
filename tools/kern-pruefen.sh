@@ -17,6 +17,11 @@ for p in "$@"; do
     echo "  $(basename "$p"): $n Kennzeichen des RustDesk-Kerns"
     spuren=$((spuren + n))
 done
+# Eine andere Update-Adresse und eigene Testordner gibt es nur in Testbauten (docs/UPDATE.md §5)
+if [[ -z "${RM_UPDATETEST_BAU:-}" ]] && grep -aqiE 'RM_UPDATETEST|integriert-updatetest' "$@"; then
+    echo "FEHLER: Das ist ein Testbau (Feature updatetest)." >&2
+    exit 1
+fi
 if [[ "$fassung" == mit ]]; then
     [[ -n "$plan" && "$spuren" -gt 0 ]] || { echo "FEHLER: Der RustDesk-Kern fehlt." >&2; exit 1; }
 else

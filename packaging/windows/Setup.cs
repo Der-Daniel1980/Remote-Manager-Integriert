@@ -29,23 +29,29 @@ static class Setup
 #else
     public const string Edition = "", Kinds = "RDP-, SSH- und RustDesk-Verbindungen verwalten";
 #endif
+    // Zum Prüfen der Updates (docs\UPDATE.md §5): eigener Ordner und eigener Eintrag, berührt nichts von einer echten Installation
+#if UPDATETEST
+    const string Folder = "RemoteManagerIntegriert-Updatetest";
+#else
+    const string Folder = "RemoteManagerIntegriert";
+#endif
     const string MainExe = "remote-manager-integriert.exe";
-    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteManagerIntegriert";
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Folder;
     // Alles, was die Installation in den Programmordner legt – nur das entfernt die Deinstallation wieder
     static readonly string[] Files = { MainExe, "remote-manager-integriert-ssh.exe", "remote-manager-integriert-cli.exe", "README.md", "LICENSE", "Uninstall.exe" };
     static readonly string[] Folders = { "docs", "licenses" };
 
     public static string DefaultDir
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RemoteManagerIntegriert"); }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Folder); }
     }
     static string VaultDir
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteManagerIntegriert"); }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Folder); }
     }
     static string LocalDir
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteManagerIntegriert"); }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Folder); }
     }
     // Nur eigene Namen: die Verknüpfungen des Remote Managers ohne RustDesk („Remote Manager.lnk“) bleiben unberührt.
     // Zweiter Name, falls unter dem ersten schon die Verknüpfung eines anderen Programms liegt.
@@ -152,26 +158,27 @@ static class Setup
             throw new Exception("Der Ordner enthält schon andere Dateien. Bitte einen leeren oder neuen Ordner wählen:\n" + dir);
         Directory.CreateDirectory(dir);
         RemoveLeftovers(dir);
+        string uninstall = Path.Combine(dir, "Uninstall.exe");
         log("Entpacke Programmdateien …");
         using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
         using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
         {
-            foreach (ZipArchiveEntry e in zip.Entries)
+            // Das Hauptprogramm zuletzt: Bricht es vorher ab, startet weiter die alte Version (docs\UPDATE.md §3)
+            var entries = new List<ZipArchiveEntry>(zip.Entries);
+            ZipArchiveEntry main = zip.GetEntry(MainExe);
+            entries.Remove(main);
+            entries.Add(main);
+            foreach (ZipArchiveEntry e in entries)
             {
+                if (e == main)
+                    using (Stream u = Assembly.GetExecutingAssembly().GetManifestResourceStream("Uninstall.exe")) Put(u, uninstall);
                 string target = Path.GetFullPath(Path.Combine(dir, e.FullName));
                 if (!target.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 if (e.Name.Length == 0) { Directory.CreateDirectory(target); continue; }
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
-                // erst daneben entpacken: bricht das ab, bleibt die alte Datei stehen
-                string part = target + ".neu";
-                e.ExtractToFile(part, true);
-                RemoveFile(target);
-                File.Move(part, target);
+                using (Stream from = e.Open()) Put(from, target);
             }
         }
-        string uninstall = Path.Combine(dir, "Uninstall.exe");
-        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Uninstall.exe"))
-        using (var f = File.Create(uninstall)) s.CopyTo(f);
 
         string exe = Path.Combine(dir, MainExe);
         log("Erstelle Verknüpfungen …");
@@ -195,6 +202,26 @@ static class Setup
         }
         log("Installation abgeschlossen.");
         if (o.Start) Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = dir });
+    }
+
+    const int ReplaceExisting = 1, WriteThrough = 8;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string from, string to, int flags);
+
+    /// Datei ersetzen: daneben schreiben, auf den Datenträger bringen, dann in einem Schritt umbenennen. Unter dem Namen liegt so immer eine
+    /// vollständige Datei, auch wenn mittendrin der Strom ausfällt.
+    static void Put(Stream from, string target)
+    {
+        string part = target + ".neu";
+        using (var f = File.Create(part)) { from.CopyTo(f); f.Flush(true); }
+        // Virenscanner halten ein eben beendetes Programm manchmal noch kurz fest
+        for (int i = 0; i < 10; i++)
+        {
+            if (MoveFileEx(part, target, ReplaceExisting | WriteThrough)) return;
+            Thread.Sleep(100);
+        }
+        RemoveFile(target);
+        File.Move(part, target);
     }
 
     static void CreateLink(Environment.SpecialFolder folder, string exe, string dir)

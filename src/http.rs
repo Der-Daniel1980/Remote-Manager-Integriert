@@ -77,11 +77,19 @@ pub struct Request<'a> {
     pub form: Option<String>,
     /// Weiterleitungen folgen (nur https) – ausschließlich für Abrufe ohne Anmeldung gedacht
     pub follow_redirects: bool,
+    /// Programmkennung statt der üblichen
+    pub agent: Option<String>,
+    /// Antwort in diese Datei schreiben; `Resp::body` bleibt dann leer
+    pub file: Option<&'a Path>,
+    pub max_bytes: u64,
+    pub max_secs: u32,
+    /// nur https, auch wenn die Adresse anderes sagt (http bleibt allein zum eigenen Rechner möglich)
+    pub https_only: bool,
 }
 
 impl<'a> Request<'a> {
     pub fn new(method: &'a str, url: &'a str) -> Self {
-        Request { method, url, auth: None, headers: Vec::new(), body: None, form: None, follow_redirects: false }
+        Request { method, url, auth: None, headers: Vec::new(), body: None, form: None, follow_redirects: false, agent: None, file: None, max_bytes: 64 * 1024 * 1024, max_secs: 120, https_only: false }
     }
 
     /// Anmeldung mit Zugriffstoken (`Authorization: Bearer …`)
@@ -104,11 +112,22 @@ pub fn send(r: &Request) -> Result<Resp, String> {
 }
 
 fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
-    let (body_in, body_out, head_out) = (dir.join("body.in"), dir.join("body.out"), dir.join("headers.out"));
+    if r.https_only && !r.url.starts_with("https://") && !is_local_http(r.url) {
+        return Err("Nur verschlüsselte Adressen (https) sind erlaubt".into());
+    }
+    let (body_in, head_out) = (dir.join("body.in"), dir.join("headers.out"));
+    let body_out = r.file.map_or_else(|| dir.join("body.out"), Path::to_path_buf);
     let mut cfg = String::new();
     cfg += &format!("url = {}\nrequest = {}\n", q(r.url)?, q(r.method)?);
     // globoff: Klammern in Adressen (IPv6, vorab signierte Download-Adressen) wörtlich nehmen
-    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-time = 120\nmax-filesize = 67108864\nproto = \"=https,http\"\nuser-agent = \"RemoteManagerIntegriert\"\n";
+    cfg += "silent\nshow-error\ngloboff\nconnect-timeout = 15\n";
+    cfg += &format!("max-time = {}\nmax-filesize = {}\n", r.max_secs, r.max_bytes);
+    cfg += if r.https_only && !is_local_http(r.url) { "proto = \"=https\"\ntlsv1.2\n" } else { "proto = \"=https,http\"\n" };
+    cfg += &format!("user-agent = {}\n", q(r.agent.as_deref().unwrap_or("RemoteManagerIntegriert"))?);
+    if r.max_secs > 120 {
+        // lange Übertragung: aufgeben, sobald eine Minute lang fast nichts mehr kommt
+        cfg += "speed-limit = 1000\nspeed-time = 60\n";
+    }
     // wie curl: die kleingeschriebene Variable hat Vorrang, eine leere zählt nicht
     let no_proxy = ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
     cfg += &format!("noproxy = {}\n", q(&no_proxy_list(no_proxy.as_deref()))?);
@@ -172,10 +191,10 @@ fn send_in(r: &Request, dir: &Path) -> Result<Resp, String> {
         .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
         .collect();
     // „max-filesize“ greift bei älteren curl-Fassungen nur, wenn der Server die Größe nennt
-    if std::fs::metadata(&body_out).is_ok_and(|m| m.len() > 64 * 1024 * 1024) {
+    if std::fs::metadata(&body_out).is_ok_and(|m| m.len() > r.max_bytes) {
         return Err("nicht erreichbar: Die Antwort ist zu groß".into());
     }
-    let body = std::fs::read(&body_out).unwrap_or_default();
+    let body = if r.file.is_some() { Vec::new() } else { std::fs::read(&body_out).unwrap_or_default() };
     Ok(Resp { status, headers, body })
 }
 

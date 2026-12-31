@@ -1,6 +1,6 @@
 [package]
 name = "remote-manager-integriert"
-version = "0.12.7"
+version = "0.13.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "Verbindungsmanager für RDP, SSH und RustDesk mit verschlüsseltem Tresor (RDP mit mstsc, FreeRDP oder eingebaut)"
@@ -31,6 +31,8 @@ rustdesk = ["dep:rm-kern", "dep:alacritty_terminal"]
 rdp = ["dep:rm-rdp", "dep:bytemuck"]
 # Claude-Zugriff (docs/CLAUDE-ZUGRIFF.md)
 mcp = ["dep:image"]
+# Nur zum Prüfen der Updates: eigene Ordner und eine andere Update-Adresse (docs/UPDATE.md §5). Nie in einem Release
+updatetest = []
 
 [dependencies]
 aes = "0.9.4"
@@ -53,6 +55,9 @@ zeroize = "1.9.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Update aus dem tar.gz des Releases (src/update/einspielen.rs)
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
 
 # Sitzungskern aus RustDesk, Version in kern/STAND (docs/KERN.md), und RDP mit IronRDP. Dieselbe Bedingung steht in build.rs
 [target.'cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))'.dependencies]
@@ -84,6 +89,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

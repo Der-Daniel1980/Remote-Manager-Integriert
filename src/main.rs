@@ -32,6 +32,7 @@ mod sessionui;
 mod terminal;
 mod widgets;
 
+use rmcore::update::{Updater, einspielen};
 use std::path::PathBuf;
 
 fn main() {
@@ -40,6 +41,14 @@ fn main() {
     // Von ssh als SSH_ASKPASS aufgerufen
     if std::env::var_os("RM_ASKPASS_PORT").is_some() && args.len() >= 2 && args[1] != "--vault" {
         std::process::exit(askpass::run(&args[1..].join(" ")));
+    }
+
+    // Updates (docs/UPDATE.md): kurze Aufrufe durch den Helfer und der Helfer selbst
+    if args.get(1).is_some_and(|a| a == einspielen::SAY_VERSION) {
+        return println!("{}", env!("CARGO_PKG_VERSION"));
+    }
+    if args.get(1).is_some_and(|a| a == einspielen::SWITCH) {
+        return einspielen::run_helper(&rmcore::paths::local_dir(), &args);
     }
 
     // Fenster einer eingebauten RustDesk-Sitzung: eigener Prozess, ohne Tresor
@@ -66,6 +75,15 @@ fn main() {
         return hostwin::run();
     }
 
+    if args.get(1).is_some_and(|a| a == einspielen::PROBE) {
+        return probe();
+    }
+
+    let updater = Updater::new(&rmcore::paths::local_dir(), true);
+    if einspielen::wait_for_helper(updater.place(), &args) {
+        return;
+    }
+
     let mut vault_path = rmcore::paths::default_vault();
     if let Some(i) = args.iter().position(|a| a == "--vault") {
         if let Some(p) = args.get(i + 1) {
@@ -82,7 +100,7 @@ fn main() {
     #[cfg(windows)]
     match rmcore::platform::claim_instance(&vault_path) {
         // läuft schon und holt sein Fenster selbst nach vorn
-        Err(()) => return,
+        Err(()) => return updater.confirm(),
         Ok(Some(activation)) if lock.is_some() => {
             std::thread::spawn(move || {
                 while activation.wait() {
@@ -93,22 +111,48 @@ fn main() {
         Ok(_) => {}
     }
     let Some(_lock) = lock else {
+        updater.confirm();
         info("Remote Manager Integriert läuft für diesen Tresor bereits.");
         return;
     };
+    if einspielen::at_start(updater.place(), &args) {
+        return;
+    }
+    // ein dabei verworfenes Update soll nicht mehr angeboten werden
+    let updater = Updater::new(&rmcore::paths::local_dir(), true);
 
     std::thread::spawn(rmcore::launch::sweep_leftovers);
 
-    let options = eframe::NativeOptions {
+    let _ = eframe::run_native("remote-manager-integriert", options(true), Box::new(move |cc| Ok(Box::new(app::App::new(cc, vault_path, updater, args)))));
+}
+
+fn options(visible: bool) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(widgets::WINDOW_TITLE)
             .with_app_id("remote-manager-integriert")
             .with_inner_size(widgets::START_SIZE)
             .with_min_inner_size(widgets::MIN_SIZE)
-            .with_icon(widgets::app_icon()),
+            .with_icon(widgets::app_icon())
+            .with_visible(visible),
         ..Default::default()
-    };
-    let _ = eframe::run_native("remote-manager-integriert", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, vault_path)))));
+    }
+}
+
+/// Startet das Programm auf diesem Rechner? Fenster und Grafik werden angelegt, aber nie gezeigt; es gibt keinen Tresor und keine Anfrage
+/// ins Netz. Scheitert etwas, bleibt die Version ungenannt.
+fn probe() {
+    let nothing = std::env::temp_dir().join(format!("rm-probestart-{}", rmcore::model::new_id()));
+    let updater = Updater::new(&nothing, false);
+    let _ = eframe::run_native(
+        "remote-manager-integriert",
+        options(false),
+        Box::new(move |cc| {
+            drop(app::App::new(cc, nothing.join("leer.rmv"), updater, Vec::new()));
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0)
+        }),
+    );
 }
 
 fn info(text: &str) {

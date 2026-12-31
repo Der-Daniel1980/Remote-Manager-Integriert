@@ -40,15 +40,22 @@ Standard-Einstellungen. Die Datei wird dabei nur gelesen. Ein zweiter Lauf holt 
 
 | Setup | Inhalt |
 |---|---|
-| `RemoteManagerIntegriert-Setup-<Version>.exe` | RDP, SSH und RustDesk |
-| `RemoteManagerIntegriert-ohne-RustDesk-Setup-<Version>.exe` | RDP und SSH, ohne jeden Teil von RustDesk |
+| `RemoteManagerIntegriert-Setup.exe` | RDP, SSH und RustDesk |
+| `RemoteManagerIntegriert-ohne-RustDesk-Setup.exe` | RDP und SSH, ohne jeden Teil von RustDesk |
 
 Eines davon starten (selbst bauen: siehe „Windows bauen“). Die eine Fassung ersetzt die andere, der Tresor bleibt: Vorhandene RustDesk-Verbindungen
 bleiben auch ohne RustDesk erhalten und sind nach einem Wechsel zurück wieder da ([docs/MODULE.md](docs/MODULE.md)). Installiert wird nur für das eigene
 Benutzerkonto (`%LOCALAPPDATA%\Programs\RemoteManagerIntegriert`, keine
 Administratorrechte); ein Update geht genauso. Ein vorhandener Tresor bleibt bei Installation, Update und Deinstallation
 unverändert. Das Setup ist nicht signiert – Windows SmartScreen warnt deshalb eventuell („Weitere Informationen → Trotzdem
-ausführen“); die Prüfsumme steht in `SHA256SUMS.txt`. Still installieren: `/S`, dazu `/D=<Ordner>`, `/NODESKTOP`, `/NOSTART`.
+ausführen“); die Prüfsumme steht in `SHA256SUMS`. Still installieren: `/S`, dazu `/D=<Ordner>`, `/NODESKTOP`, `/NOSTART`.
+
+## Updates
+
+Ab Version 0.13.0 aktualisiert sich das Programm selbst: Höchstens einmal täglich sieht es bei GitHub nach, lädt eine neue Version im Hintergrund, prüft
+ihre Prüfsumme und spielt sie beim Beenden ein, nie während einer Verbindung. Startet die neue Version nicht, kommt von selbst die alte zurück.
+Schalter, „Jetzt suchen“ und „Jetzt aktualisieren“: „Einstellungen → Allgemein“. An GitHub geht nur die Anfrage mit Programmname und Version.
+Installationen vor 0.13.0 einmal von Hand aktualisieren. Einzelheiten, Sicherheit und Ablauf eines Releases: [docs/UPDATE.md](docs/UPDATE.md).
 
 ## Bedienung
 
@@ -307,13 +314,14 @@ Knöpfe „Ja“ und „Nein“.
 
 | Bereich | AutomationIds |
 |---|---|
-| Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewRustDesk`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnRustDeskDevices`, `btnOwnId` (darin `swShare`, `lblShareState`, `lblShareId`, `btnShareIdCopy`, `lblSharePassword`, `btnSharePasswordCopy`, `btnSharePasswordNew`, `btnShareServer`; für das installierte RustDesk `lblOwnId`, `btnOwnIdCopy`, `btnOwnIdOpen`), `btnRdpClient` (darin `optRdpSystem`, `optRdpBuiltin`), `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
+| Hauptfenster | `txtSearch`, `btnNew` (Menü: `btnNewRdp`, `btnNewSsh`, `btnNewRustDesk`, `btnNewFolder`), `btnTheme`, `btnLock`, `lblListTitle`, `btnSort`, `btnRustDeskDevices`, `btnOwnId` (darin `swShare`, `lblShareState`, `lblShareId`, `btnShareIdCopy`, `lblSharePassword`, `btnSharePasswordCopy`, `btnSharePasswordNew`, `btnShareServer`; für das installierte RustDesk `lblOwnId`, `btnOwnIdCopy`, `btnOwnIdOpen`), `btnRdpClient` (darin `optRdpSystem`, `optRdpBuiltin`), `btnCredentials`, `btnDefaults`, `btnMore`, `lblStatus`, `lnkUpdate` (nur wenn es eine neue Version gibt), `lblSyncNextcloud`, `lblSyncOneDrive`, `lblVault` |
 | Detailbereich (nur wenn etwas gewählt ist) | `btnConnect`, `btnFiles` und `btnTerminal` (nur RustDesk), `btnEdit`, `btnDuplicate`, `btnDelete`, `btnConnMore` – bei mehreren gewählten nur `btnConnect` und `btnDelete` |
 | Seitenleiste | `treeAll`, `treeRecent`, `treeLoose` (ohne Ordner), `treeFolder:<Pfad>` (Name: „Ordner (Anzahl)“), `btnTreeNewFolder` |
 | Verbindungsliste | je Zeile `connItem:<Id>` mit dem Namen `Name: …; Ordner: …; Host: …; Typ: …; Anmeldung: …`, je Ordner-Überschrift `listGroup:<Pfad>` (Name: „Ordner (Anzahl), ausgeklappt“ bzw. „eingeklappt“; leerer Pfad = „Ohne Ordner“) |
 | Zugangsdaten | `credItem:<Id>` (Name: „Bezeichnung (Benutzer)“), `btnCredNew`, `btnCredDuplicate`, `btnCredDelete`, `txtCredLabel`, `txtCredUser`, `txtCredDomain`, `txtCredPassword`, `chkCredShowPassword`, `btnCredKeyImport`, `btnCredKeyGenerate`, `btnCredKeyCopyPublic`, `btnCredKeyTake`, `btnCredKeyRemove`, `txtCredKeyFile`, `btnCredKeyBrowse`, `txtCredPassphrase`, `txtCredNotes`, `lblCredAssigned`, `btnCredApply`, `btnCredCancel` |
 | Verbindung | `optConnRdp`, `optConnSsh`, `optConnRustDesk`, `txtConnName`, `txtConnHost`, `txtConnPort`, `txtConnFolder`, `chkStorePassword`, `txtConnPassword` und `btnShowConnPassword` (nur RustDesk), `cmbConnCredential`, `btnConnCredentials`, `txtConnNotes`, `btnConnSave`, `btnConnSaveConnect`, `btnConnCancel` |
 | Einstellungen, Reiter RDP | `optRdpSystem`, `optRdpBuiltin`, `cmbDefaultCredentialRdp`, `btnApply` |
+| Einstellungen, Reiter Allgemein | `lblVersion`, `chkAutoUpdate`, `btnSearchUpdate`, `btnUpdateNow` (nur wenn es eine neue Version gibt), `lblUpdate`, `btnApply` |
 | Einstellungen, Reiter RustDesk | `chkUseRustDesk` (ausgeschaltet gibt es die übrigen Felder nicht), `txtRustDeskServer`, `chkRustDeskHttp`, `btnRustDeskLogin` (bei mehreren Anmeldediensten `btnRustDeskLogin:<Dienst>`), `btnRustDeskLoginCancel`, `btnCopyLoginUrl`, `btnRustDeskLoginForm`, `txtRustDeskUser`, `txtRustDeskPassword`, `btnRustDeskPasswordLogin`, `lblRustDeskLogin`, `txtRustDeskToken`, `txtRustDeskIdServer`, `txtRustDeskRelay`, `txtRustDeskKey`, `chkRustDeskRelay`, `txtRustDeskClient`, `btnApply` |
 | Sitzungsfenster (eigener Prozess) | `lblSessionState`, `cmbZoom`, `optDisplay1` … `optDisplay4` (ab fünf Bildschirmen `cmbDisplay`), `btnCtrlAltDel`, `chkClipboard`, `btnFullscreen`, `btnDisconnect`; im Vollbild zusätzlich `btnMinimize` und bei eingeklappter Leiste `btnShowBar`; Anmeldung: `txtRemotePassword` bzw. `txtRemoteCode`, `btnLogin`, `btnCancel`; Fehler: `btnReconnect`, `btnRelay`, `btnClose`; unverschlüsselt: `btnInsecure`, `btnCancel`; anderer Schlüssel: `lblOldKey`, `lblNewKey`, `btnTrustKey`, `btnCancel`; Gerät noch nicht bekannt: `lblNewKey`, `btnSendPassword`, `btnCancel`; Windows-Sitzung wählen: `optSession<Nummer>`, `btnCancel`. Anmeldung und Rückfragen sind in den beiden folgenden Fenstern dieselben |
 | Dateifenster (eigener Prozess) | `lblSessionState`, `chkHidden`, `btnDisconnect`; je Seite mit der Endung `Local` (dieser PC) oder `Remote` (Gerät): `txtPath…`, `btnUp…`, `btnHome…`, `btnNewFolder…`, `btnReload…`, `row…` (je Eintrag), `lblCount…`; `btnUpload`, `btnDownload`; Aufträge: `lblJobs`, `rowJob`, `btnCancelJob`, `btnClearJobs`; vorhandene Datei: `lblOverwritePath`, `chkOverwriteAll`, `btnReplace`, `btnSkip`, `btnCancelJob`; Löschen: `lblDeletePlace`, `lblDeleteNames`, `btnConfirmDelete`, `btnCancel`; Name: `txtName`, `btnOk`, `btnCancel`; Schließen während einer Übertragung: `btnLeave`, `btnCancel` |
@@ -336,7 +344,16 @@ Gewählte Einträge (Listenzeile, Ordner, Reiter) tragen die Beschreibung „aus
 [agent-desktop](https://github.com/vercel-labs/agent-desktop) an einem Test-Tresor: Zugangsdaten öffnen, Eintrag wählen,
 „Löschen“, Rückfrage lesen, „Ja“, „Übernehmen“ – jeder Schritt per `Invoke`, ohne Zeitüberschreitung.
 
-## Linux (KDE) bauen und installieren
+## Linux (KDE) installieren
+
+Fertige Programme für x86_64 (glibc 2.35 oder neuer, z. B. Ubuntu 22.04, Debian 12, Fedora 36) liegen bei jedem Release:
+
+```bash
+tar -xzf RemoteManagerIntegriert-Linux-x86_64.tar.gz     # oder …-ohne-RustDesk-Linux-x86_64.tar.gz
+./remote-manager-integriert/installieren.sh              # nach ~/.local, ohne root; startet auch direkt aus dem Ordner
+```
+
+Selbst bauen:
 
 ```bash
 ./build-linux.sh install
@@ -378,7 +395,7 @@ Das läuft in WSL oder unter Linux (zig und `cargo-zigbuild`, kein Visual Studio
 Ergebnis: `remote-manager-integriert.exe`, `-ssh.exe` und `-cli.exe` in `dist\windows` und ohne RustDesk in `dist\windows-ohne-rustdesk` (alle drei im selben
 Ordner lassen; `./build-windows-wsl.sh mit` bzw. `ohne` baut nur eine Fassung).
 Direkt unter Windows lässt sich diese Fassung nicht mehr bauen: Der Sitzungskern braucht C-Bibliotheken, die das Skript selbst übersetzt.
-Danach erzeugt `build-installer.ps1` unter Windows beide Setups und `dist\SHA256SUMS.txt`. Nach Änderungen an
+Danach erzeugt `build-installer.ps1` unter Windows beide Setups und `dist\SHA256SUMS`. Nach Änderungen an
 `Cargo.lock` vorher `python3 tools/licenses.py` ausführen (Lizenztexte der einkompilierten Bibliotheken).
 Beides zusammen erledigt auf GitHub der Ablauf `Setups` (`.github/workflows/setups.yml`) für Zweige `release/…`, siehe [docs/KERN.md](docs/KERN.md) §5.
 `build.rs` bettet das Programmsymbol als `.res` ein (liest das lld aus zig).
@@ -408,9 +425,9 @@ Tests des Sitzungskerns (`cargo test --features selbsttest` in `kern/`), des RDP
   `rdp` (.rdp für mstsc / Parameter für FreeRDP), `launch` (Start, Aufräumen), `platform` (DPAPI, Anmeldeinformationen, Secret Service),
   `sshpkg` (Übergabe an den SSH-Helfer), `mremote` (Import aus mRemoteNG – ohne Kennwörter),
   `sync` + `merge` (Abgleich mit einem Ziel), `remote` (Schnittstelle eines Ziels), `nextcloud`, `onedrive`, `http` (curl),
-  `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `offen` (welche Fenster offen sind), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
+  `update` (Updates aus den GitHub-Releases, [docs/UPDATE.md](docs/UPDATE.md)), `session` und `rdpsession` (Angaben zusammenstellen, Start der Sitzungsfenster), `offen` (welche Fenster offen sind), `rustdesk` (Start des installierten Clients), `host` (Freigabe dieses PCs), `rdserver` (Geräteliste und Adressbücher), `takeover` (Übernahme aus dem Remote Manager),
   `secrets` (App-Passwort/Refresh-Token, Passwortmanager-Geheimnisse im Systemspeicher), `pm` (Bitwarden/Passbolt über ihre CLIs)
-- `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
+- `src/main.rs`, `app.rs`, `view.rs`, `dialogs.rs`, `rdui.rs`, `pmui.rs`, `updateui.rs`, `widgets.rs`: Oberfläche (egui); `sessionui.rs` und `rdpwin.rs`: Sitzungsfenster für RustDesk und RDP, gemeinsamer Teil in `fernbild.rs`; `dateien.rs` und `terminal.rs`: Datei- und Terminalfenster, Anmeldung dazu in `anmeldung.rs`; `share.rs`, `hostrun.rs`, `hostwin.rs`: Freigabe dieses PCs; `askpass.rs`: SSH_ASKPASS-Modus
 - `src/fassung.rs`: welche Module enthalten sind ([docs/MODULE.md](docs/MODULE.md))
 - `src/ki/`, `kisitzung.rs` mit `kisitzung/`, `kibild.rs`, `kiui.rs`, `kiblick.rs`: Claude-Zugriff mit MCP-Server, siehe [docs/CLAUDE-ZUGRIFF.md](docs/CLAUDE-ZUGRIFF.md)
 - `src/icon.rs`: Programmsymbol (gezeichnet; Fenster, EXE über `build.rs`, Linux-Startmenü über `packaging/remote-manager-integriert.png`)

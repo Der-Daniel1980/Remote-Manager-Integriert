@@ -1,9 +1,13 @@
-﻿# Baut aus den fertigen Programmen beide Setups (docs\MODULE.md) und dist\SHA256SUMS.txt:
-#   dist\windows               -> dist\RemoteManagerIntegriert-Setup-<Version>.exe
-#   dist\windows-ohne-rustdesk -> dist\RemoteManagerIntegriert-ohne-RustDesk-Setup-<Version>.exe
-# Vorher bauen: build-windows.cmd (Rust unter Windows) oder ./build-windows-wsl.sh (Rust in WSL/Linux).
+﻿# Baut aus den fertigen Programmen beide Setups (docs\MODULE.md) und dist\SHA256SUMS:
+#   dist\windows               -> dist\RemoteManagerIntegriert-Setup.exe
+#   dist\windows-ohne-rustdesk -> dist\RemoteManagerIntegriert-ohne-RustDesk-Setup.exe
+# Die Namen bleiben bei jeder Version gleich: Das eingebaute Update sucht genau danach (docs\UPDATE.md). Linux-Pakete, die schon in dist
+# liegen (build-linux.sh paket), kommen mit in die Prüfsummen.
+# Vorher bauen: ./build-windows-wsl.sh (Rust in WSL/Linux).
 # Braucht nur das .NET Framework 4.x (csc.exe, in Windows enthalten).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build-installer.ps1
+#   -Updatetest: nur zum Prüfen der Updates (docs\UPDATE.md §5), eigener Ordner und eigener Eintrag unter „Apps“
+param([switch]$Updatetest)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Core') { throw 'Bitte mit Windows PowerShell 5.1 (powershell.exe) ausführen.' }
 $root = $PSScriptRoot
@@ -32,6 +36,7 @@ foreach ($f in 'Setup.cs', 'app.manifest') {
 # 3. Je Fassung: Inhalt zusammenstellen, Uninstall.exe und Setup.exe
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Build-Setup([string]$programs, [string]$name, [string[]]$define, [string]$licenses) {
+  if ($Updatetest) { $define += '/define:UPDATETEST' }
   $work = Join-Path $out $name
   $stage = Join-Path $work 'stage'
   New-Item -ItemType Directory -Force $stage, (Join-Path $stage 'docs') | Out-Null
@@ -49,7 +54,7 @@ function Build-Setup([string]$programs, [string]$name, [string[]]$define, [strin
   $uninst = Join-Path $work 'Uninstall.exe'
   & $csc @common /define:UNINSTALLER "/out:$uninst" $src | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'Kompilieren von Uninstall.exe fehlgeschlagen' }
-  $setup = Join-Path $root "dist\$name-$version.exe"
+  $setup = Join-Path $root "dist\$name.exe"
   & $csc @common "/out:$setup" "/resource:$zip,payload.zip" "/resource:$uninst,Uninstall.exe" $src | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'Kompilieren von Setup.exe fehlgeschlagen' }
   $setup
@@ -60,6 +65,7 @@ $setups = @(
 )
 
 # 4. Prüfsummen
-$sums = foreach ($s in $setups) { "$((Get-FileHash -Algorithm SHA256 $s).Hash.ToLower())  $(Split-Path -Leaf $s)`n" }
-[IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS.txt'), ($sums -join ''))
-foreach ($s in $setups) { Write-Host "Fertig: $s ($([math]::Round((Get-Item $s).Length / 1MB, 1)) MB)" }
+$packages = @(Get-ChildItem (Join-Path $root 'dist') -Filter 'RemoteManagerIntegriert*-Linux-x86_64.tar.gz' | ForEach-Object { $_.FullName })
+$sums = foreach ($s in $setups + $packages) { "$((Get-FileHash -Algorithm SHA256 $s).Hash.ToLower())  $(Split-Path -Leaf $s)`n" }
+[IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS'), ($sums -join ''))
+foreach ($s in $setups) { Write-Host "Fertig: $s, Version $version ($([math]::Round((Get-Item $s).Length / 1MB, 1)) MB)" }

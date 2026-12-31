@@ -38,6 +38,10 @@ impl Open {
         Window(Arc::new(Guard { list: self.clone(), number }))
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     /// Programm des zuletzt geöffneten Fensters dieser Art
     pub fn find(&self, connection: &str, action: Action) -> Option<u32> {
         self.lock().iter().rev().find(|e| e.connection == connection && e.action == action).map(|e| e.pid)

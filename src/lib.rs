@@ -31,5 +31,6 @@ pub mod session;
 pub mod sshpkg;
 pub mod sync;
 pub mod takeover;
+pub mod update;
 pub mod vault;
 pub mod xml;

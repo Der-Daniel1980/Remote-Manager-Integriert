@@ -29,6 +29,8 @@ mod kiblick;
 mod kiui;
 #[path = "share.rs"]
 mod share;
+#[path = "updateui.rs"]
+pub(crate) mod updateui;
 #[path = "view.rs"]
 mod view;
 pub use kiui::KiDialog;
@@ -120,6 +122,7 @@ pub struct App {
     share: share::Share,
     online: Online,
     ki: kiui::Ki,
+    update: updateui::Update,
     // Passwortmanager (docs/PASSWORTMANAGER.md)
     /// entsperrte Passwortmanager dieser Sitzung (Bitwarden-Sitzungsschlüssel, Passbolt-Passphrase)
     pm_access: HashMap<Provider, pm::Access>,
@@ -141,7 +144,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, vault_path: PathBuf) -> Self {
+    /// `args`: Angaben, mit denen das Programm gestartet wurde (für den Neustart nach einem Update)
+    pub fn new(cc: &eframe::CreationContext<'_>, vault_path: PathBuf, updater: rmcore::update::Updater, args: Vec<String>) -> Self {
         let (tx, rx) = channel();
         let ctx = cc.egui_ctx.clone();
         let notify: rmcore::launch::Notify = std::sync::Arc::new(move || ctx.request_repaint());
@@ -190,6 +194,7 @@ impl App {
             share: share::Share::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }),
             online: Online::default(),
             ki: kiui::Ki::new(if cfg!(test) { vault_path.parent().map(PathBuf::from).unwrap_or_default() } else { rmcore::paths::local_dir() }, &vault_path, app_notify),
+            update: updateui::Update::new(updater, args),
             icon: Some(cc.egui_ctx.load_texture("app-icon", icon, egui::TextureOptions::LINEAR)),
             pm_access: HashMap::new(),
             pm_tx,
@@ -843,6 +848,7 @@ impl App {
                     let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.5, if s.error { p.err } else if s.busy { p.accent_text } else { p.ok });
                 }
+                self.update_link(ui);
             },
         );
     }
@@ -1011,6 +1017,11 @@ impl App {
         let d = self.data();
         let empty = d.connections.is_empty() && d.credentials.is_empty();
         self.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::new(empty, takeover::default_file()))));
+    }
+
+    fn open_defaults(&mut self, tab: u8) {
+        let e = DefaultsEditor::new(self.data()).on_tab(tab).with_updates(self.update.updater.clone());
+        self.dialogs.push(Dialog::Defaults(Box::new(e)));
     }
 
     /// Meldung im offenen Dialog der Geräteliste
@@ -1852,6 +1863,12 @@ impl App {
                         return;
                     }
                 }
+                if let Some(on) = e.auto_changed() {
+                    if let Err(err) = self.update.updater.set_auto(on) {
+                        self.dialog_error(err);
+                        return;
+                    }
+                }
                 self.dialogs.pop();
                 // wie bei den Zugangsdaten: nur übernehmen, wenn der Benutzer etwas geändert hat
                 if e.changed() {
@@ -1873,8 +1890,7 @@ impl App {
                 }
             }
             Outcome::OpenRustDeskSettings => {
-                let e = DefaultsEditor::new(self.data()).on_tab(TAB_RUSTDESK);
-                self.dialogs.push(Dialog::Defaults(Box::new(e)));
+                self.open_defaults(TAB_RUSTDESK);
             }
             Outcome::TakeDevices { devices, folder, subfolders } => {
                 let n = rdserver::take(&mut self.vault.as_mut().unwrap().data, &devices, &folder, subfolders);
@@ -2160,6 +2176,7 @@ impl eframe::App for App {
         self.share_tick(ctx);
         self.online_tick(ctx);
         self.ki_tick(ctx);
+        self.update_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2177,6 +2194,7 @@ impl eframe::App for App {
             self.min_size_zoom = ctx.zoom_factor();
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_SIZE.into()));
         }
+        self.update_confirm();
         if self.vault.is_none() {
             self.lock_screen(ui);
             // Dialoge ohne Tresor (Nextcloud/OneDrive laden, Meldungen)
@@ -2187,6 +2205,7 @@ impl eframe::App for App {
             }
             return;
         }
+        self.update_note();
         self.main_screen(ui);
         if self.vault.is_some() && matches!(self.dialogs.last(), Some(Dialog::Ki(_))) {
             return self.ki_dialog(&ctx);
@@ -2196,6 +2215,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // vor `ki_exit`: danach sähe es aus, als hätte Claude nichts offen
+        self.update_exit();
         self.clear_pending_clipboard();
         self.ki_exit();
         self.save();
@@ -2341,7 +2362,12 @@ mod gallery {
             "remote-manager-integriert-gallery",
             options,
             Box::new(move |cc| {
-                let mut app = App::new(cc, PathBuf::from(vault));
+                let updater = rmcore::update::Updater::new(&PathBuf::from(&vault).with_file_name("lokal"), false);
+                let ready = var("RM_GALLERY_UPDATE");
+                if let Some(v) = rmcore::update::Version::parse(&ready) {
+                    updater.show(rmcore::update::View::Ready(v));
+                }
+                let mut app = App::new(cc, PathBuf::from(vault), updater.clone(), Vec::new());
                 app.look.theme = match theme.as_str() {
                     "hell" => egui::ThemePreference::Light,
                     "dunkel" => egui::ThemePreference::Dark,
@@ -2371,6 +2397,7 @@ mod gallery {
                         "devices" => app.open_devices(&cc.egui_ctx),
                         "takeover" => app.dialogs.push(Dialog::Takeover(Box::new(TakeoverDlg::new(true, Some("C:/Demo/RemoteManager/vault.rmv".into()))))),
                         "defaults" => app.dialogs.push(Dialog::Defaults(Box::new(DefaultsEditor::new(&data)))),
+                        "updates" => app.open_defaults(TAB_RUSTDESK + 1),
                         "claude" => app.dialogs.push(Dialog::Ki(Box::default())),
                         "onedrive" => app.dialogs.push(Dialog::OdConnect(Box::new(OdConnect::new(false, None)))),
                         "nextcloud" => app.dialogs.push(Dialog::NcConnect(Box::new(NcConnect::new(false)))),
